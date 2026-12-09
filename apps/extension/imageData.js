@@ -11,4 +11,3 @@ export async function imageData(source) {
     reader.readAsDataURL(blob)
   })
 }
-
