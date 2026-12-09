@@ -2,6 +2,7 @@ import {openLinkedDraft} from './openLinkedDraft.js'
 import {withDraftTab} from './draftTabs.js'
 import {wechatDraft,openWechatEditor} from './wechat.js'
 import {startWechatJob,wechatJobStatus} from './wechatJobs.js'
+import {communityDraft} from './communityDraft.js'
 import {csdnDraft} from './csdn.js'
 import {AwsClient} from './vendor/aws4fetch.js'
 
@@ -130,6 +131,8 @@ async function fillOfficialEditor(title,markdown,coverUrl,excerpt){
 async function deliverArticle(message,report=()=>{}){
   switch(message.platform??'juejin'){
     case 'wechat':return wechatDraft(message,report)
+    case 'tencent':
+    case '51cto':return communityDraft(message,report)
     case 'csdn':return csdnDraft(message,report)
     case 'juejin':return {url:await distribute(message,report)}
     default:throw new Error('该平台尚未接入')
@@ -153,7 +156,7 @@ chrome.runtime.onConnectExternal.addListener(port=>{
 })
 chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
   if (!studio.has(sender.origin) || sender.frameId!==0) return
-  if(message.type==='capabilities'){reply({platforms:['wechat','csdn','juejin'],quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
+  if(message.type==='capabilities'){reply({platforms:['wechat','csdn','juejin','tencent','51cto'],quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
   if(message.type==='openLinkedDraft'){
     openLinkedDraft(message.platform,message.url,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
     return true

@@ -18,7 +18,10 @@
     "https://juejin.cn/*",
     "https://*.vodupload.com/*",
     "https://mp.weixin.qq.com/*",
-    "https://editor.csdn.net/*"
+    "https://editor.csdn.net/*",
+    "https://cloud.tencent.com/*",
+    "https://developer.cloud.tencent.com/*",
+    "https://blog.51cto.com/*"
   ],
   "externally_connectable": {
     "matches": [
