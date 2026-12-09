@@ -1,0 +1,11 @@
+* { box-sizing:border-box }
+body { margin:0; color:#242421; background:#f6f8fb url("assets/paper.webp"); font:17px/1.7 "Microsoft YaHei","PingFang SC",system-ui,sans-serif }
+main { width:min(100% - 40px,720px); margin:clamp(32px,8vh,90px) auto }
+nav { font-size:15px; color:#58616b }
+a { color:inherit; text-underline-offset:.22em }
+h1 { width:fit-content; font-size:clamp(29px,5vw,46px); line-height:1.3; margin:1.3em 0 .5em; background:linear-gradient(transparent 78%,#ffe4a4 78%); }
+p,li span,.guide-links span { color:#505357 }
+li { padding:8px 0 12px 6px } li::marker { color:#517f9a; font-weight:bold } li span,.guide-links span { display:block }
+.guide-action { display:inline-block; margin-top:16px; padding:8px 18px; background:#ffe5a7; border-radius:22px; text-decoration:none }
+.guide-links a { display:block; text-decoration:none; padding:20px 0; border-bottom:1px solid #d4dce0 }
+a:hover { color:#9f3c27 } a:focus-visible { outline:3px solid #397fab; outline-offset:3px }
