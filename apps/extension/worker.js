@@ -1,3 +1,4 @@
+import {importNotionImage} from './notionImage.js'
 import {openLinkedDraft} from './openLinkedDraft.js'
 import {withDraftTab} from './draftTabs.js'
 import {wechatDraft,openWechatEditor} from './wechat.js'
@@ -161,6 +162,10 @@ chrome.runtime.onConnectExternal.addListener(port=>{
 chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
   if (!studio.has(sender.origin) || sender.frameId!==0) return
   if(message.type==='capabilities'){reply({platforms:['wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu'],quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
+  if(message.type==='importNotionImage'){
+    importNotionImage(message.url,message.blockId,message.spaceId).then(reply,error=>reply({error:error.message}))
+    return true
+  }
   if(message.type==='openLinkedDraft'){
     openLinkedDraft(message.platform,message.url,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
     return true

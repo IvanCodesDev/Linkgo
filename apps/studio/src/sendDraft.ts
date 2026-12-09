@@ -3,7 +3,7 @@ import {checkHeadingStructure,distributionMarkdown,renderDraftBody} from './mark
 import {reportProgress,type DeliveryProgress} from './deliveryProgress'
 import {saveTask, saveTaskResult, type DeliveryResult,type Target,type LocalTask} from './tasks'
 
-type Reply = {mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:{mediaId?:string,error?:string},unknown?:boolean}
+type Reply = {data?:string,mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:{mediaId?:string,error?:string},unknown?:boolean}
 type StreamMessage={progress?:DeliveryProgress,result?:Reply}
 type ExtensionPort={
   postMessage:(message:unknown)=>void
@@ -64,6 +64,11 @@ function sendExtensionMessage(message:unknown,connectionError:string){
       else resolve(reply)
     })
   })
+}
+export async function readNotionImage(url:string,blockId:string,spaceId:string){
+  const reply=await sendExtensionMessage({type:'importNotionImage',url,blockId,spaceId},'读取受限图片需要 LinkGo 扩展')
+  if(!reply.data?.startsWith('data:image/'))throw new Error('未收到 Notion 原图')
+  return reply.data
 }
 const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
 async function readWechatReceipt(taskId:string,onProgress:(value:DeliveryProgress)=>void):Promise<Reply|null>{

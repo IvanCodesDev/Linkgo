@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LinkGo 文章分发",
-  "version": "0.2.0",
+  "version": "0.5.4",
   "minimum_chrome_version": "106",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0eV19LS7ja5XGxoiuNIbytSOeTaWQ1ionTzJI9sX6SeiXx5hdLg7emDwxjvGyeszmjKIE1laysmMKlq9T0Iks9261SPSZbBUC5A4oOb9Yf+sWMo6AQovUXo60M9mEHIvnC1JmF6nh3xq9FfyW6FWHI8xwexvkQQMKTrW8D9N8tdxRvOy4ovscnI9zvbQvxmtHeHI7auYTM0CQeO6AVkCiObOoX9FYKPU/elzL8Lq//e3wBWe8+SovyWHn5evhVu2lB/smvdl/UoZWw+lvSdcrVkAi58qA5/PIfPPO6OKydvaztI2DpauZFWfOndjLTc/gk9mQQXauuKiUlWu25jB6wIDAQAB",
   "background": {
@@ -24,7 +24,19 @@
     "https://blog.51cto.com/*",
     "https://zhuanlan.zhihu.com/*",
     "https://xie.infoq.cn/*",
-    "https://creator.xiaohongshu.com/*"
+    "https://creator.xiaohongshu.com/*",
+    "https://notion.so/*",
+    "https://www.notion.so/*",
+    "https://notion.com/*",
+    "https://app.notion.com/*",
+    "https://img.notionusercontent.com/*",
+    "https://www.notion.com/*",
+    "https://*.notion.site/*",
+    "https://file.notion.so/*",
+    "https://secure.notion-static.com/*",
+    "https://prod-files-secure.s3.us-west-2.amazonaws.com/*",
+    "https://s3.us-west-2.amazonaws.com/*",
+    "https://s3-us-west-2.amazonaws.com/*"
   ],
   "externally_connectable": {
     "matches": [
