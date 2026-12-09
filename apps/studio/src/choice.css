@@ -1,0 +1,10 @@
+.choice { position:relative; display:inline-block; flex:0 0 auto; max-width:100%; vertical-align:middle }
+.choice > button,.choice-menu > button { display:flex; align-items:center; justify-content:space-between; gap:12px; font:inherit; font-size:13px; line-height:20px; height:auto; white-space:nowrap; text-align:left; color:#253445; background:transparent }
+.choice > button { width:auto; max-width:100%; min-width:68px; padding:4px 8px; border-radius:6px }
+.choice svg { flex:none; width:13px; height:13px; color:#677989 }
+.choice button span { overflow:hidden; text-overflow:ellipsis }
+.choice-menu { position:absolute; top:calc(100% + 5px); left:0; z-index:12; display:grid; width:max-content; min-width:max(100%,136px); max-width:min(260px,70vw); max-height:225px; overflow:auto; padding:5px; border:1px solid #dce3e9; border-radius:10px; background:white; box-shadow:0 4px 14px #23394b12 }
+.choice-menu > button { width:100%; padding:7px 10px; min-width:0; border-radius:5px }
+.choice-menu [aria-selected=true] { font-weight:600 }
+.option-fields .choice { display:block; width:fit-content; margin-top:7px }
+.category .choice,.option-fields .choice { border:1px solid #d9e2ea; border-radius:7px; background:#fff }
