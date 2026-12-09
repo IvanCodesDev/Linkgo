@@ -1,20 +1,37 @@
 import {cleanBody, type Draft} from './data'
-import {pastedMarkdown} from './markdown'
-import {saveTask, saveJuejinResult, type LocalTask} from './tasks'
+import {checkHeadingStructure,distributionMarkdown,renderDraftBody} from './markdown'
+import {reportProgress,type DeliveryProgress} from './deliveryProgress'
+import {saveTask, saveTaskResult, type DeliveryResult,type Target,type LocalTask} from './tasks'
 
-type Reply = {url?:string,error?:string}
+type Reply = {mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:{mediaId?:string,error?:string},unknown?:boolean}
+type StreamMessage={progress?:DeliveryProgress,result?:Reply}
+type ExtensionPort={
+  postMessage:(message:unknown)=>void
+  disconnect:()=>void
+  onMessage:{addListener:(listener:(message:StreamMessage)=>void)=>void}
+  onDisconnect:{addListener:(listener:()=>void)=>void}
+}
 type ExtensionRuntime = {
+  connect?:(id:string,options:{name:string})=>ExtensionPort
   sendMessage:(id:string,message:unknown,callback:(result?:Reply)=>void)=>void
   lastError?:{message?:string}
 }
 
-async function imageSource(src:string){
+async function imageSource(src:string,platform:Target){
+  if(platform==='wechat' && src.startsWith('data:image/svg+xml')){
+    const {imageFile}=await import('./sendWechat')
+    const blob=await imageFile(src)
+    if(typeof blob!=='string')return readImage(blob)
+  }
   const url=new URL(src,location.href)
   if(url.origin!==location.origin)return url.href
   const response=await fetch(url)
   if(!response.ok)throw new Error('无法读取稿件图片')
   const blob=await response.blob()
   if(!blob.type.startsWith('image/'))throw new Error('稿件包含无法读取的图片')
+  return readImage(blob)
+}
+function readImage(blob:Blob){
   return new Promise<string>((resolve,reject)=>{
     const reader=new FileReader()
     reader.onload=()=>resolve(String(reader.result))
@@ -23,19 +40,160 @@ async function imageSource(src:string){
   })
 }
 
-export async function sendDraft(article:Draft){
-  const task:LocalTask={id:crypto.randomUUID(),created:Date.now(),article:{...article,body:cleanBody(article.body)}}
-  const juejin=article.targets.includes('juejin')
-  if(juejin)task.juejin={state:'sending'}
-  await saveTask(task)
-  if(!juejin)return task.id
-  let result:NonNullable<LocalTask['juejin']>
+export const targets={
+  wechat:{name:'微信公众号',login:'https://mp.weixin.qq.com/',editor:'https://mp.weixin.qq.com'},
+  csdn:{name:'CSDN',login:'https://passport.csdn.net/login',editor:'https://editor.csdn.net'},
+  juejin:{name:'掘金',login:'https://juejin.cn/login',editor:'https://juejin.cn'},
+  tencent:{name:'腾讯云开发者社区',login:'https://cloud.tencent.com/login',editor:'https://cloud.tencent.com'},
+  '51cto':{name:'51CTO',login:'https://home.51cto.com/index',editor:'https://blog.51cto.com'},
+  infoq:{name:'InfoQ',login:'https://xie.infoq.cn/',editor:'https://xie.infoq.cn'},
+  zhihu:{name:'知乎',login:'https://www.zhihu.com/signin',editor:'https://zhuanlan.zhihu.com'},
+  xiaohongshu:{name:'小红书',login:'https://creator.xiaohongshu.com/login',editor:'https://creator.xiaohongshu.com'},
+}
+export function isTarget(id:string):id is Target{return Object.hasOwn(targets,id)}
+type ExtensionStatus={state:'connected',platforms:string[],quietDelivery:boolean,backgroundDelivery:boolean,progressStream:boolean,wechatJobs:boolean,wechatEditor:boolean,wechatPageSave:boolean}|{state:'unreachable'}|{state:'wrongPage'}
+const extensionId='egkcbefkcbmbenjgccnggaadcpfejplj'
+const runtimeApi=()=>(window as Window & {chrome?:{runtime?:ExtensionRuntime}}).chrome?.runtime
+function sendExtensionMessage(message:unknown,connectionError:string){
+  const runtime=runtimeApi()
+  return new Promise<Reply>((resolve,reject)=>{
+    if(!runtime?.sendMessage){reject(new Error(connectionError));return}
+    runtime.sendMessage(extensionId,message,reply=>{
+      if(runtime.lastError||!reply)reject(new Error(/message length|message size/i.test(runtime.lastError?.message||'')?'稿件超过扩展单次传输大小限制':connectionError))
+      else if(reply.error)reject(new Error(reply.error))
+      else resolve(reply)
+    })
+  })
+}
+const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
+async function readWechatReceipt(taskId:string,onProgress:(value:DeliveryProgress)=>void):Promise<Reply|null>{
+  let interruptions=0
+  for(;;){
+    let status:Reply
+    try{
+      status=await sendExtensionMessage({type:'wechatStatus',taskId},'暂时无法读取公众号任务回执')
+      interruptions=0
+    }catch{
+      if(++interruptions>=3)throw new Error('公众号任务回执暂时不可用，请恢复扩展连接后继续分发以核对结果')
+      await pause(1000)
+      continue
+    }
+    if(status.result?.error||status.result?.mediaId)return status.result
+    if(status.unknown)return null
+    if(!status.progress)throw new Error('公众号任务回执格式无效')
+    onProgress(status.progress)
+    await pause(750)
+  }
+}
+async function sendWechatJob(message:object,taskId:string,onProgress:(value:DeliveryProgress)=>void){
+  let startError:unknown
+  try{await sendExtensionMessage({...message,type:'wechatStart',taskId},'扩展没有确认接收公众号任务')}
+  catch(error){startError=error}
+  const result=await readWechatReceipt(taskId,onProgress)
+  if(!result)throw startError??new Error('公众号任务在提交草稿前中断，可以继续分发')
+  if(result.error)throw new Error(result.error)
+  return result
+}
+export async function recoverWechatTask(task:LocalTask){
+  const extension=await checkExtension()
+  if(extension.state==='wrongPage')throw new Error('请在独立标签页打开本机 5176 端口的工作台')
+  if(extension.state==='unreachable')throw new Error('工作台尚未连上扩展，请刷新当前标签页后重试')
+  if(!extension.wechatJobs||!extension.wechatEditor)throw new Error('当前加载的扩展不支持公众号回执和编辑页，请加载 LinkGo 0.3.5 或更高版本')
   try{
-    const runtime=(window as Window & {chrome?:{runtime?:ExtensionRuntime}}).chrome?.runtime
-    const missing='请在工作台所在浏览器加载 LinkGo 掘金草稿扩展，并登录掘金'
-    if(!runtime?.sendMessage)throw new Error(missing)
+    const reply=await readWechatReceipt(task.id,value=>reportProgress(task.id,'wechat',value))
+    if(reply?.error){
+      await saveTaskResult({...task,wechat:{state:'error',message:reply.error}},'wechat')
+      return
+    }
+    if(!reply?.mediaId)throw new Error('扩展没有这条任务的回执，请先核对公众号草稿箱')
+    const recovered:LocalTask={...task,wechat:{state:'created',mediaId:reply.mediaId}}
+    await saveTaskResult(recovered,'wechat')
+  }finally{reportProgress(task.id,'wechat')}
+}
+function sendWithProgress(message:unknown,stream:boolean,onProgress:(progress:DeliveryProgress)=>void){
+  const interrupted='未收到分发结果，请先核对平台草稿箱'
+  const runtime=runtimeApi()
+  if(!stream||!runtime?.connect)return sendExtensionMessage(message,interrupted)
+  return new Promise<Reply>((resolve,reject)=>{
+    const port=runtime.connect!(extensionId,{name:'linkgo-delivery'})
+    port.onDisconnect.addListener(()=>{void runtime.lastError;reject(new Error(interrupted))})
+    port.onMessage.addListener(({progress,result})=>{
+      if(progress)onProgress(progress)
+      if(result){
+        if(result.error)reject(new Error(result.error))
+        else resolve(result)
+        port.disconnect()
+      }
+    })
+    port.postMessage(message)
+  })
+}
+export async function checkExtension():Promise<ExtensionStatus>{
+  if(!['http://127.0.0.1:5176','http://localhost:5176'].includes(location.origin)||window.top!==window)return {state:'wrongPage'}
+  let timeout:number|undefined
+  try{
+    const reply=await Promise.race([
+      sendExtensionMessage({type:'capabilities'},'扩展未响应'),
+      new Promise<never>((_,reject)=>{timeout=window.setTimeout(()=>reject(new Error('扩展未响应')),5000)})
+    ])
+    return Array.isArray(reply.platforms)?{state:'connected',platforms:reply.platforms,quietDelivery:reply.quietDelivery===true,backgroundDelivery:reply.backgroundDelivery===true,progressStream:reply.progressStream===true,wechatJobs:reply.wechatJobs===true,wechatEditor:reply.wechatEditor===true,wechatPageSave:reply.wechatPageSave===true}:{state:'unreachable'}
+  }catch{return {state:'unreachable'}}
+  finally{window.clearTimeout(timeout)}
+}
+export function allDraftsReady(task:LocalTask){
+  return !task.cancelledAt && task.article.targets.length>0 && task.article.targets.every(id=>isTarget(id)&&task[id]?.state==='created')
+}
+
+export function needsLogin(message:string){
+  return /^(?:请(?:先|重新)?(?:在当前浏览器)?登录|尚未登录|未登录|会话(?:已)?过期)|，请重新登录/.test(message)
+}
+
+export async function openSavedDraft(task:LocalTask,platform:Target){
+  const saved=task[platform]
+  if(!allDraftsReady(task)||saved?.state!=='created')return
+  let editorError:string|undefined
+  try{
+    const extension=await checkExtension()
+    if(extension.state!=='connected')throw new Error('请在已连接 LinkGo 扩展的工作台打开编辑页')
+    if(!extension.quietDelivery)throw new Error('请重新加载 LinkGo 扩展 0.5.2 或更高版本')
+    const message=platform==='wechat' && saved.mediaId?{type:'wechatOpenEditor',mediaId:saved.mediaId,title:task.article.title}
+      :platform==='xiaohongshu' && saved.mediaId?{type:'openRedDraft',mediaId:saved.mediaId,title:task.article.title}
+      :{type:'openLinkedDraft',platform,url:saved.url}
+    const reply=await sendExtensionMessage(message,'未收到编辑页打开确认')
+    if(!reply.opened)throw new Error('未收到编辑页打开确认')
+  }catch(error){editorError=error instanceof Error?error.message:'编辑页打开失败'}
+  if(editorError!==saved.editorError)await saveTaskResult({...task,[platform]:{...saved,editorError}},platform)
+}
+
+export function extensionIssue(result:DeliveryResult|undefined){
+  // Older saved tasks only recorded a description of the previous attempt.
+  return result?.state==='error' && (result.reason==='extension'||/请安装或更新 LinkGo 浏览器扩展|请在工作台所在浏览器加载 LinkGo|WECHAT_APP_(ID|SECRET)/i.test(result.message))
+}
+export async function deliver(task:LocalTask,platform:Target,confirmedNoDraft=false){
+  const article=task.article
+  let result:DeliveryResult
+  let finished=false
+  const progress=(value:DeliveryProgress)=>{if(!finished)reportProgress(task.id,platform,value)}
+  progress({percent:0,label:'连接扩展'})
+  const extension=await checkExtension()
+  if(extension.state!=='connected'||!extension.platforms.includes(platform)){
+    result={state:'error',reason:'extension',message:extension.state==='connected'?'当前扩展未支持该平台':'工作台尚未连接扩展'}
+  }else if(!extension.quietDelivery){
+    result={state:'error',reason:'extension',message:'后台分发需要 LinkGo 扩展 0.5.2 或更高版本'}
+  }else if(platform==='wechat'&&!extension.wechatPageSave){
+    result={state:'error',reason:'extension',message:'保存公众号草稿需要 LinkGo 扩展 0.3.6 或更高版本'}
+  }else try{
     const fragment=document.createElement('template')
-    fragment.innerHTML=task.article.body
+    progress({percent:8,label:'准备正文'})
+    const body=renderDraftBody(article)
+    fragment.innerHTML=platform==='wechat'?(await import('./formulaBody')).formulaBody(body):body
+    if(platform==='wechat'){
+      for(const el of fragment.content.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')){
+        el.style.cssText='display:block;font-weight:600;line-height:1.45;margin:1.4em 0 .6em;font-size:'+['1.65em','1.4em','1.2em','1.12em','1.06em','1em'][Number(el.tagName.slice(1))-1]
+      }
+      for(const el of fragment.content.querySelectorAll<HTMLElement>('p'))el.style.cssText='margin:0 0 1em;line-height:1.8'
+    }
+    if(platform!=='juejin' && fragment.content.querySelector('video,audio,a[download]'))throw new Error('当前平台暂不支持此稿件中的音视频或附件')
     const markers=new Map<string,string>()
     function marker(src:string){
       if(!src)throw new Error('正文含空图片地址')
@@ -44,17 +202,36 @@ export async function sendDraft(article:Draft){
     }
     for(const image of fragment.content.querySelectorAll('img'))image.setAttribute('src',marker(image.getAttribute('src')||''))
     const cover=article.cover?marker(article.cover):undefined
-    const images=await Promise.all(Array.from(markers,async ([src,marker])=>({marker,source:await imageSource(src)})))
-    const message={type:'distribute',title:article.title,markdown:pastedMarkdown(fragment.innerHTML),images,cover,excerpt:article.excerpt}
-    const url=await new Promise<string>((resolve,reject)=>{
-      runtime.sendMessage('egkcbefkcbmbenjgccnggaadcpfejplj',message,reply=>{
-        if(runtime.lastError)reject(new Error(runtime.lastError.message?.includes('Receiving end')?missing:'扩展连接中断，请在掘金草稿箱核对结果'))
-        else if(reply?.url && /^https:\/\/juejin\.cn\/editor\/drafts\/\d+$/.test(reply.url))resolve(reply.url)
-        else reject(new Error(reply?.error||'未收到草稿地址，请检查掘金草稿箱'))
-      })
-    })
-    result={state:'created',url}
+    let prepared=0
+    const images=await Promise.all(Array.from(markers,async ([src,marker])=>{
+      const source=await imageSource(src,platform)
+      progress({percent:10+Math.floor(15*++prepared/markers.size),label:'准备图片 '+prepared+'/'+markers.size})
+      return {marker,source}
+    }))
+    const message={type:'distribute',taskId:task.id,platform,html:fragment.innerHTML,title:article.title,markdown:platform==='wechat'?'':distributionMarkdown(article.markdown,fragment.innerHTML),images,cover,excerpt:article.excerpt}
+    if(platform!=='wechat'&&message.markdown!==article.markdown)checkHeadingStructure(fragment.content,message.markdown)
+    progress({percent:30,label:'等待平台处理'})
+    const reply=platform==='wechat'&&extension.wechatJobs
+      ?await sendWechatJob({...message,confirmedNoDraft},task.id,progress)
+      :await sendWithProgress(message,extension.progressStream,progress)
+    if((platform==='wechat'||platform==='xiaohongshu') && reply.mediaId)result={state:'created',mediaId:reply.mediaId}
+    else if(reply.url && (new URL(reply.url).origin===targets[platform].editor || platform==='tencent' && new URL(reply.url).origin==='https://developer.cloud.tencent.com'))result={state:'created',url:reply.url}
+    else throw new Error('未收到草稿编号，请核对平台草稿箱')
   }catch(error){result={state:'error',message:error instanceof Error?error.message:'分发失败'}}
-  await saveJuejinResult(task,result)
+  finished=true
+  task[platform]=result
+  try{await saveTaskResult(task,platform)}
+  finally{reportProgress(task.id,platform)}
+  return result
+}
+
+export async function sendDraft(article:Draft,onCreated?:(id:string)=>void){
+  const task:LocalTask={id:crypto.randomUUID(),created:Date.now(),article:{...article,body:cleanBody(article.body)}}
+  const selected=[...new Set(article.targets.filter(isTarget))]
+  for(const platform of selected)task[platform]={state:'sending'}
+  await saveTask(task)
+  onCreated?.(task.id)
+  const results=await Promise.allSettled(selected.map(platform=>deliver(task,platform)))
+  for(const result of results)if(result.status==='rejected')throw result.reason
   return task.id
 }

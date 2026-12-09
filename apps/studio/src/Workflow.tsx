@@ -1,3 +1,8 @@
+import {checkExtension,deliver,extensionIssue,isTarget,allDraftsReady,needsLogin,openSavedDraft,recoverWechatTask,targets} from './sendDraft'
+import type {DeliveryResult,Target} from './tasks'
+import {ArticleBody} from './ArticleBody'
+import {useDeliveryProgress} from './deliveryProgress'
+import {TaskSnapshot} from './TaskSnapshot'
 import {Choice} from './Choice'
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {ArrowLeft, ArrowRight, ChevronRight, Clock3, Image as Photo, Plus, Search, Trash2} from 'lucide-react'
@@ -82,38 +87,85 @@ function ArticleSteps({page,article,update}:{page:'content'|'targets',article:Dr
 
     try {
       const {sendDraft}=await import('./sendDraft')
-      const id=await sendDraft(article)
-      if(location.hash===path)location.hash='task/'+id
+      await sendDraft(article,id=>{if(location.hash===path)location.hash='task/'+id})
     } catch {
       setError('任务保存失败，请检查浏览器存储后重试。')
     } finally { submitting.current=false; setSaving(false) }
   }
   if(page==='content')return <section className="sheet reading"><article>
     <h2>{article.title||'未命名文章'}</h2><div className="meta"><span>工作台草稿</span><span><Photo/>{info.count} 张图片</span>{info.files>0&&<span>{info.files} 个媒体或附件</span>}</div>
-    <div className="article-body" dangerouslySetInnerHTML={{__html:cleanBody(article.body)}}/></article>
+    <ArticleBody body={article.body}/></article>
     <ArticleOptions article={article} images={info.pictures} update={update}/>
     {report}
     {!hasContent&&<p className="subline">请先补全文章标题和正文。</p>}
     <footer><a href={'#editor/'+article.id}>继续编辑</a>{ready&&<a className="action-btn" href={'#targets/'+article.id}>选择目标平台<ArrowRight/></a>}</footer>
   </section>
-  return <section className="sheet workflow"><h2>{article.title||'未命名文章'}</h2><p className="subline">掘金草稿通过当前浏览器的 LinkGo 扩展创建。</p>
+  return <section className="sheet workflow"><h2>{article.title||'未命名文章'}</h2><p className="subline">勾选本次分发的目标平台。</p>
     {problems.length>0&&<a className="text-action" href={'#content/'+article.id}>返回内容确认</a>}{report}
     <div className="target-list">{platforms.map(([id,name,icon])=><div className="target" key={id}>
-      <label><input type="checkbox" checked={article.targets.includes(id)} onChange={e=>update({targets:e.target.checked?[...article.targets,id]:article.targets.filter(t=>t!==id)})}/><img className="brand-icon" alt="" src={'/assets/platforms/'+icon}/><strong>{name}</strong></label><span className="account-state">{id==='juejin'?'草稿':id==='zhihu'?'候选 · 待验证':'待接入'}</span>
+      <label><input type="checkbox" checked={article.targets.includes(id)} onChange={e=>update({targets:e.target.checked?[...article.targets,id]:article.targets.filter(t=>t!==id)})}/><img className="brand-icon" alt="" src={'/assets/platforms/'+icon}/><strong>{name}</strong></label>{!isTarget(id)&&<span className="account-state">待接入</span>}
     </div>)}</div>
     {article.targets.length>0&&<details className="article-options"><summary>账号与格式检查</summary>
-      <dl className="check-list"><dt>目标账号</dt><dd>尚未连接平台账号</dd><dt>正文格式</dt><dd>{info.files?'视频、音频与附件的目标平台支持情况待验证':'平台接入后可核对转换差异'}</dd><dt>正文图片</dt><dd>{info.count} 张{article.cover?'，已选择封面':''}</dd></dl>
+      <dl className="check-list"><dt>目标账号</dt><dd>使用当前浏览器的平台账号</dd><dt>正文格式</dt><dd>{info.files?'视频、音频与附件的目标平台支持情况待验证':'平台接入后可核对转换差异'}</dd><dt>正文图片</dt><dd>{info.count} 张{article.cover?'，已选择封面':''}</dd></dl>
     </details>}
     {error&&<p role="alert">{error}</p>}
     <footer><span>已选择 {article.targets.length} 个平台</span><button className="action-btn" disabled={saving||!ready||!article.targets.length} onClick={submit}>{saving?'正在处理…':'创建分发任务'}</button></footer>
   </section>
 }
+function taskState(task:LocalTask){
+  if(task.cancelledAt)return '已取消'
+  const results=task.article.targets.filter(isTarget).map(id=>task[id])
+  if(results.some(r=>r?.state==='error'))return '需要处理'
+  if(results.some(r=>r?.state==='sending'))return '待确认'
+  const count=results.filter(r=>r?.state==='created').length
+  return count?count+' 个平台已建稿':'未发送'
+}
 function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
+  const running=useDeliveryProgress()
   const [tasks,setTasks]=useState<LocalTask[]|null>(null)
   const [historyPage,setHistoryPage]=useState(1)
 
   const [failed,setFailed]=useState(false)
   const [actionError,setActionError]=useState('')
+  const [retrying,setRetrying]=useState<Target|null>(null)
+  const [connection,setConnection]=useState<Awaited<ReturnType<typeof checkExtension>>|null>(null)
+  const [probeAttempt,setProbeAttempt]=useState(0)
+  const task=tasks?.find(t=>t.id===id)
+  const checkConnection=page==='task' && !!task && !task.cancelledAt && (task.article.targets.includes('wechat')||task.article.targets.some(id=>isTarget(id)&&extensionIssue(task[id])))
+  useEffect(()=>{
+    if(!checkConnection)return
+    let generation=0
+    async function refresh(){
+      const request=++generation
+      setConnection(null)
+      const status=await checkExtension()
+      if(request===generation)setConnection(status)
+    }
+    void refresh()
+    window.addEventListener('focus',refresh)
+    return ()=>{generation++;window.removeEventListener('focus',refresh)}
+  },[checkConnection,probeAttempt])
+  const activeRetry=useRef(false)
+  async function openOrCheckDraft(task:LocalTask,platform:Target='wechat'){
+    if(activeRetry.current)return
+    activeRetry.current=true;setRetrying(platform);setActionError('')
+    try{
+      if(task[platform]?.state==='created')await openSavedDraft(task,platform)
+      else if(platform==='wechat')await recoverWechatTask(task)
+    }
+    catch(error){setActionError(error instanceof Error?error.message:'无法核对公众号任务回执')}
+    finally{activeRetry.current=false;setRetrying(null)}
+  }
+  async function retry(task:LocalTask,id:Target,confirmedNoDraft=false){
+    if(activeRetry.current)return
+    activeRetry.current=true;setRetrying(id);setActionError('')
+    try{
+      const next={...task}
+      const result=await deliver(next,id,confirmedNoDraft)
+      if(extensionIssue(result))setProbeAttempt(n=>n+1)
+    }catch{setActionError('无法更新任务记录，请核对平台草稿箱')}
+    finally{activeRetry.current=false;setRetrying(null)}
+  }
   async function cancel(id:string){
     try {
       const updated=await cancelTask(id)
@@ -121,9 +173,20 @@ function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
     } catch {setActionError('取消失败，请刷新后重试。')}
   }
   useEffect(()=>{
-    let current=true
-    readTasks().then(list=>{if(current)setTasks(list)}).catch(()=>{if(current)setFailed(true)})
-    return ()=>{current=false}
+    let generation=0
+    let loaded=false
+    const refresh=()=>{
+      const request=++generation
+      readTasks().then(list=>{if(request===generation){loaded=true;setTasks(list)}}).catch(()=>{if(request===generation)setFailed(true)})
+    }
+    refresh()
+    function update(event:Event){
+      if(!loaded){refresh();return}
+      const {id,platform,result}=(event as CustomEvent<{id:string,platform:Target,result:DeliveryResult}>).detail
+      setTasks(list=>list?.map(task=>task.id===id?{...task,[platform]:result}:task)??null)
+    }
+    window.addEventListener('linkgo-task-updated',update)
+    return ()=>{generation++;window.removeEventListener('linkgo-task-updated',update)}
   },[page,id])
   if(!tasks)return <section className="sheet">{failed?'无法读取本地任务记录。':'正在读取记录…'}</section>
   if(page==='cleanup')return <HistoryCleanup tasks={tasks}/>
@@ -131,7 +194,7 @@ function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
   const current=Math.min(historyPage,last)
   if(page==='history')return <section className="sheet list-card"><div className="list-top"><h2>分发记录 <small>{tasks.length}</small></h2><a className="text-action" href="#cleanup">清理记录</a></div>
     <div className="history-head"><span>文章</span><span>目标平台</span><span>创建时间</span><span>状态</span><span/></div>
-    {tasks.slice((current-1)*6,current*6).map(task=><a className="history-row" key={task.id} href={'#task/'+task.id}><strong>{task.article.title}</strong><span className="icons">{task.article.targets.map(p=><Icon key={p} id={p}/>)}</span><time>{dateFormat.format(task.created)}</time><span className="muted">{task.cancelledAt?'已取消':task.juejin?.state==='created'?'掘金已建稿':task.juejin?.state==='error'?'分发异常':task.juejin?'等待确认':'未发送'}</span><ChevronRight/></a>)}
+    {tasks.slice((current-1)*6,current*6).map(task=><a className="history-row" key={task.id} href={'#task/'+task.id}><strong>{task.article.title}</strong><span className="icons">{task.article.targets.map(p=><Icon key={p} id={p}/>)}</span><time>{dateFormat.format(task.created)}</time><span className="muted">{taskState(task)}</span><ChevronRight/></a>)}
     {last>1&&<footer className="pagination"><span>共 {tasks.length} 条</span><div>
       <button disabled={current===1} onClick={()=>setHistoryPage(current-1)}>上一页</button>
       <span aria-live="polite">{current} / {last}</span>
@@ -139,26 +202,66 @@ function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
     </div></footer>}
     {!tasks.length&&<p className="empty">暂无分发记录</p>}
   </section>
-  const task=tasks.find(t=>t.id===id)
   if(!task)return <section className="sheet">当前浏览器中未找到这条任务记录。</section>
-  const imageCount=summary(task.article.body).count
-  return <section className="sheet workflow"><h2>{task.article.title}</h2><div className="meta"><span><Clock3/>{dateFormat.format(task.created)}</span><span>{task.article.targets.length} 个目标平台</span></div>
-    <p className="subline">{task.cancelledAt?'任务已取消，稿件快照保留在历史记录中。':task.juejin?'本次分发结果如下。':'任务已保存在本地，尚未发送到目标平台。'}</p>
-    <div className="task-list">{task.article.targets.map(id=><div className="task-row" key={id}><Icon id={id}/><div><strong>{platforms.find(p=>p[0]===id)?.[1]||id}</strong>{id==='juejin'&&task.juejin?<p>{task.juejin.state==='created'?<a href={task.juejin.url} target="_blank" rel="noreferrer">打开掘金草稿</a>:task.juejin.state==='error'?task.juejin.message:'尚未收到结果，请核对掘金草稿箱'}</p>:<p>已上传图片 0 / {imageCount} · 草稿尚未生成</p>}</div><span className="muted">{id==='juejin'&&task.juejin?(task.juejin.state==='created'?'已建稿':'待核对'):task.cancelledAt?'已取消':'等待接入'}</span></div>)}</div>
-    <details className="article-options"><summary>查看本次稿件</summary><div className="snapshot">
-      {task.article.cover&&<img className="cover-swatch" src={task.article.cover} alt="稿件封面"/>}
-      {task.article.excerpt&&<p className="snapshot-excerpt">{task.article.excerpt}</p>}
-      <div className="article-body" dangerouslySetInnerHTML={{__html:cleanBody(task.article.body)}}/>
-    </div></details>
+  const wechatOutdated=connection?.state==='connected'&&(task.wechat?.state==='created'?!connection.wechatEditor:task.wechat?.state==='sending'?!connection.wechatJobs:!connection.wechatPageSave)
+  const needsUpdate=connection?.state==='connected' && task.article.targets.some(id=>id==='wechat'&&wechatOutdated||isTarget(id)&&extensionIssue(task[id])&&(!connection.quietDelivery||!connection.platforms.includes(id)))
+
+  const selected=task.article.targets.filter(isTarget)
+  const active=selected.some(id=>running[task.id+'/'+id])
+  const complete=allDraftsReady(task)&&!active
+  const totalProgress=selected.length?Math.floor(selected.reduce((sum,id)=>{
+    const live=running[task.id+'/'+id]
+    const state=task[id]?.state
+    return sum+(live?.percent??(state==='created'||state==='error'?100:0))
+  },0)/selected.length):0
+  const footer=<footer><a href="#history"><ArrowLeft/>历史记录</a>{!task.cancelledAt&&!selected.some(platform=>task[platform])&&<button className="text-action" onClick={()=>cancel(task.id)}>取消待发送任务</button>}</footer>
+  return <TaskSnapshot article={task.article} footer={footer}><h2>{task.article.title}</h2><div className="meta"><span><Clock3/>{dateFormat.format(task.created)}</span><span>{task.article.targets.length} 个目标平台</span></div>
+    {(active||complete)&&<div className="task-progress"><label htmlFor="task-progress">分发进度 <span>{totalProgress}%</span></label><progress id="task-progress" max={100} value={totalProgress}/></div>}
+    {task.cancelledAt&&<p className="subline">任务已取消</p>}
+    <div className="delivery-list">{task.article.targets.map(id=>{
+      const target=isTarget(id)?id:null
+      const result=target?task[target]:undefined
+      const live=running[task.id+'/'+id]
+      const message=result?.state==='error'?result.message:''
+      const legacyCtoUpload=id==='51cto'&&message.includes('编辑器未提供图片上传参数')
+      const issue=extensionIssue(result)
+      const checkDraft=id==='wechat'&&/草稿箱|未收到分发结果|回执暂时不可用/.test(message)
+      const checkCommunityDraft=(id==='51cto'||id==='tencent')&&/回执中断|未收到|草稿箱|请先检查已打开的草稿/.test(message)
+      const login=needsLogin(message) && !issue
+      let status=result?.state==='created'?'已建稿':task.cancelledAt?'已取消':result?.state==='sending'?'待确认':login?'需登录':message?'需要处理':target?'未发送':'尚未接入'
+      if(issue&&!task.cancelledAt){
+        if(connection?.state==='connected')status=connection.quietDelivery&&connection.platforms.includes(id)?'待继续分发':'需更新扩展'
+        else status=connection?'扩展未连接':'正在检测'
+      }
+      const blockedWechat=id==='wechat'&&!task.cancelledAt&&(!connection||connection.state!=='connected'||wechatOutdated)
+      if(blockedWechat&&result?.state!=='created')status=!connection?'正在检测':wechatOutdated?'需更新扩展':'扩展未连接'
+      return <div className="delivery-row" key={id}>
+        <div className="delivery-platform"><Icon id={id}/><strong>{platforms.find(p=>p[0]===id)?.[1]||id}</strong></div>
+        <span className="delivery-status">{live?live.percent+'%':active&&result?.state==='sending'?'等待分发':status}</span>
+        {live?<span className="delivery-stage">{live.label}</span>:blockedWechat?null:result?.state==='created'?complete&&target?<div className="delivery-actions">
+          <button className="action-btn" disabled={retrying!==null} onClick={()=>openOrCheckDraft(task,target)}>{retrying===target?'正在打开…':'打开草稿编辑页'}</button>
+        </div>:null
+        :id==='wechat'&&result?.state==='sending'&&!active&&!task.cancelledAt?<div className="delivery-actions"><button disabled={retrying!==null} onClick={()=>openOrCheckDraft(task)}>核对结果</button></div>
+        :target&&!task.cancelledAt&&result?.state!=='sending'?<div className="delivery-actions">
+          {checkDraft&&<button disabled={active||retrying!==null} onClick={()=>openOrCheckDraft(task)}>核对分发结果</button>}
+          {login&&<a className="action-btn" href={targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a>}
+          <button disabled={active||retrying!==null||!!(issue&&connection?.state==='connected'&&(!connection.quietDelivery||!connection.platforms.includes(id)))} onClick={()=>retry(task,target,checkDraft)}>{checkDraft||checkCommunityDraft?'已确认无草稿，继续分发':result?'继续分发':'开始分发'}</button>
+        </div>:null}
+        {message&&!blockedWechat&&!issue&&!login&&<p className="delivery-error">{legacyCtoUpload?'上次分发使用了旧版图片上传方式。请重新加载 LinkGo 0.5.1 或更高版本，再继续分发。':message}{legacyCtoUpload&&<> · <a href="/downloads/linkgo-extension.zip" download>下载更新</a></>}</p>}
+        {complete&&target&&result?.state==='created'&&result.editorError&&<p className="delivery-error">{result.editorError}{needsLogin(result.editorError)&&<> · <a href={targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a></>}{result.editorError.includes('版本')&&<> · <a href="/downloads/linkgo-extension.zip" download>下载扩展</a></>}</p>}
+      </div>
+    })}</div>
+    {checkConnection&&connection?.state==='wrongPage'&&<p className="extension-help">请在启用扩展的浏览器中，以独立标签页打开 localhost:5176 或 127.0.0.1:5176 的工作台。</p>}
+    {checkConnection&&connection?.state==='unreachable'&&<p className="extension-help">工作台暂未收到扩展响应。请确认扩展已在当前浏览器启用，刷新工作台后重试。 <button className="text-action" onClick={()=>setProbeAttempt(n=>n+1)}>重新检测</button></p>}
+    {checkConnection&&needsUpdate&&<p className="extension-help">{!connection.quietDelivery?'请加载 LinkGo 0.5.2 或更高版本以使用后台并行分发。':wechatOutdated&&task.article.targets.includes('wechat')?'请在扩展管理页加载 LinkGo 0.3.6 或更高版本，再刷新工作台。':'已连接的扩展尚未支持标注的平台。'}<a href="/downloads/linkgo-extension.zip" download>下载更新</a></p>}
     {actionError&&<p role="alert">{actionError}</p>}
-    <footer><a href="#history"><ArrowLeft/>历史记录</a>{!task.cancelledAt&&!task.juejin&&<button className="text-action" onClick={()=>cancel(task.id)}>取消待发送任务</button>}</footer>
-  </section>
+  </TaskSnapshot>
 }
 export function Workflow({view,drafts,update,create,saved,remove}:{remove:(id:string)=>boolean,saved:boolean,view:Route,drafts:Draft[],update:(id:string,change:Partial<Draft>)=>void,create:()=>void}){
   const {page,id}=view
   const article=drafts.find(d=>d.id===id)
   const back=page==='task'||page==='cleanup'?'history':page==='targets'?'content/'+id:'library'
-  return <main><div className="workspace-head">
+  return <main className={page==='task'?'task-main':undefined}><div className="workspace-head">
     {['content','targets','task','cleanup'].includes(page)&&<a className="back-link" href={'#'+back} aria-label="返回上一级"><ArrowLeft/></a>}
     <h1>{titles[page]}</h1>{!saved&&<span className="muted" role="alert">稿件保存失败，请检查本地存储。</span>}{page==='library'&&<button className="new" onClick={create}><Plus/>新建文章</button>}
   </div>

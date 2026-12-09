@@ -1,12 +1,13 @@
 import type { Draft } from './data'
 
+export type Target='juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'
+export type DeliveryResult={state:'sending'}|{state:'error',message:string,reason?:'extension'}|{state:'created',url?:string,mediaId?:string,editorError?:string}
 export type LocalTask = {
   id: string
   created: number
   article: Draft
-  juejin?: {state:'sending'} | {state:'error',message:string} | {state:'created',url:string}
   cancelledAt?: number
-}
+} & Partial<Record<Target, DeliveryResult>>
 
 function openTasks(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -29,15 +30,18 @@ export async function saveTask(task: LocalTask) {
   } finally { db.close() }
 }
 
-export async function saveJuejinResult(task:LocalTask,juejin:NonNullable<LocalTask['juejin']>){
+export async function saveTaskResult(task:LocalTask,platform:Target){
   const db=await openTasks()
   try{
     await new Promise<void>((resolve,reject)=>{
       const tx=db.transaction('tasks','readwrite')
       tx.oncomplete=()=>resolve()
       tx.onabort=()=>reject(tx.error)
-      tx.objectStore('tasks').put({...task,juejin})
+      const store=tx.objectStore('tasks')
+      const get=store.get(task.id)
+      get.onsuccess=()=>{if(get.result)store.put({...get.result,[platform]:task[platform]});else tx.abort()}
     })
+    window.dispatchEvent(new CustomEvent('linkgo-task-updated',{detail:{id:task.id,platform,result:task[platform]}}))
   }finally{db.close()}
 }
 

@@ -2,6 +2,7 @@ import {lazy, Suspense, useEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {Bell, SquarePen, Layers, Search, Plus, Check, X, History} from 'lucide-react'
 import {freshDraft, loadWorkspace, platforms, storageKey, type Draft} from './data'
+import {isTarget} from './sendDraft'
 import './style.css'
 import './markdown.css'
 import {Workflow, readRoute} from './Workflow'
@@ -69,14 +70,14 @@ function App(){
   async function distribute(){
     if(!draft.title.trim()){setNotice('请先填写文章标题');title.current?.focus();return}
     if(!draft.body.replace(/<[^>]+>/g,'').trim() && !/<img\b/i.test(draft.body)){setNotice('请先填写文章正文');return}
-    if(draft.targets.includes('juejin')){
+    if(draft.targets.some(isTarget)){
       if(sending.current)return
       sending.current=true
       setBusy(true)
       try{
         const {sendDraft}=await import('./sendDraft')
-        location.hash='task/'+await sendDraft(draft)
-      }catch{setNotice('任务记录保存失败，请检查本地存储和掘金草稿箱')}
+        await sendDraft(draft,id=>{location.hash='task/'+id})
+      }catch{setNotice('任务记录保存失败，请检查本地存储和目标平台草稿箱')}
       finally{sending.current=false;setBusy(false)}
       return
     }
