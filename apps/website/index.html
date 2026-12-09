@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f5f7fa">
+  <title>InkyGo · 多平台内容分发</title>
+  <link rel="stylesheet" href="home.css?v=ee223a1e6f">
+</head>
+<body>
+  <svg class="svg-library" aria-hidden="true"><defs><symbol id="gh" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.57.1.78-.25.78-.55v-2.14c-3.18.69-3.85-1.35-3.85-1.35-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.75 1.18 1.75 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.52-2.54-.29-5.21-1.27-5.21-5.65 0-1.25.45-2.27 1.18-3.07-.12-.29-.51-1.45.11-3.02 0 0 .96-.31 3.14 1.17a10.9 10.9 0 0 1 5.72 0c2.18-1.48 3.14-1.17 3.14-1.17.62 1.57.23 2.73.11 3.02.74.8 1.18 1.82 1.18 3.07 0 4.39-2.68 5.35-5.23 5.64.41.36.78 1.05.78 2.12v3.14c0 .31.2.66.79.55A11.4 11.4 0 0 0 12 .8Z"/></symbol></defs></svg>
+  <header>
+      <a href="./" class="brand" aria-label="Linkgo 首页">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 194.78 56" aria-hidden="true"><g id="linkgo-wordmark">
+  <path fill="#ff6146" d="M7 5h7a5 5 0 0 1 5 5v23a5 5 0 0 0 5 5h23a5 5 0 0 1 5 5v7H23C11 50 2 41 2 29V10a5 5 0 0 1 5-5Z"/>
+  <path fill="#70b8ed" d="M29 5h18a5 5 0 0 1 5 5v18h-8V19L29 34l-7-7 15-14h-8Z"/>
+  <g fill="#202b37">
+    <path d="M82.876953125 41.0H65.36328125V11.591796875H71.9873046875V35.626953125H82.876953125Z"/>
+<path d="M88.78046875 16.677734375Q87.13984375 16.677734375 86.0939453125 15.70361328125Q85.048046875 14.7294921875 85.048046875 13.314453125Q85.048046875 11.8583984375 86.0939453125 10.935546875Q87.13984375 10.0126953125 88.78046875 10.0126953125Q90.4416015625 10.0126953125 91.47724609375 10.935546875Q92.512890625 11.8583984375 92.512890625 13.314453125Q92.512890625 14.791015625 91.47724609375 15.734375Q90.4416015625 16.677734375 88.78046875 16.677734375ZM91.9796875 41.0H85.49921875V20.0H91.9796875Z"/>
+<path d="M117.0169921875 41.0H110.55703125V29.3310546875Q110.55703125 24.4501953125 107.070703125 24.4501953125Q105.3890625 24.4501953125 104.3021484375 25.7421875Q103.215234375 27.0341796875 103.215234375 29.0234375V41.0H96.734765625V20.0H103.215234375V23.322265625H103.297265625Q105.6146484375 19.4873046875 110.0443359375 19.4873046875Q117.0169921875 19.4873046875 117.0169921875 28.1416015625Z"/>
+<path d="M142.48496093749998 41.0H134.71249999999998L128.00644531249998 30.58203125H127.92441406249999V41.0H121.44394531249999V9.91015625H127.92441406249999V29.7001953125H128.00644531249998L134.26132812499998 20.0H141.95175781249998L134.42539062499998 29.8642578125Z"/>
+<path d="M164.815234375 38.6005859375Q164.815234375 44.4453125 161.4314453125 47.65478515625Q158.04765625 50.8642578125 151.6287109375 50.8642578125Q147.38359375 50.8642578125 144.9021484375 49.654296875V44.19921875Q148.1423828125 46.0859375 151.444140625 46.0859375Q154.725390625 46.0859375 156.530078125 44.35302734375Q158.334765625 42.6201171875 158.334765625 39.646484375V37.9853515625H158.252734375Q156.037890625 41.5126953125 151.7107421875 41.5126953125Q147.6912109375 41.5126953125 145.3328125 38.6826171875Q142.9744140625 35.8525390625 142.9744140625 31.0947265625Q142.9744140625 25.7626953125 145.5994140625 22.625Q148.2244140625 19.4873046875 152.510546875 19.4873046875Q156.3455078125 19.4873046875 158.252734375 22.4404296875H158.334765625V20.0H164.815234375ZM158.416796875 30.91015625V29.2490234375Q158.416796875 27.259765625 157.23759765625 25.85498046875Q156.0583984375 24.4501953125 154.1716796875 24.4501953125Q152.018359375 24.4501953125 150.787890625 26.1318359375Q149.557421875 27.8134765625 149.557421875 30.869140625Q149.557421875 33.494140625 150.7263671875 35.02197265625Q151.8953125 36.5498046875 153.9255859375 36.5498046875Q155.9353515625 36.5498046875 157.17607421875 35.00146484375Q158.416796875 33.453125 158.416796875 30.91015625Z"/>
+<path d="M179.537109375 41.5126953125Q174.287109375 41.5126953125 171.28271484375 38.56982421875Q168.2783203125 35.626953125 168.2783203125 30.58203125Q168.2783203125 25.373046875 171.3955078125 22.43017578125Q174.5126953125 19.4873046875 179.82421875 19.4873046875Q185.0537109375 19.4873046875 188.02734375 22.43017578125Q191.0009765625 25.373046875 191.0009765625 30.212890625Q191.0009765625 35.4423828125 187.93505859375 38.4775390625Q184.869140625 41.5126953125 179.537109375 41.5126953125ZM179.701171875 24.4501953125Q177.404296875 24.4501953125 176.1328125 26.029296875Q174.861328125 27.6083984375 174.861328125 30.5Q174.861328125 36.5498046875 179.7421875 36.5498046875Q184.3974609375 36.5498046875 184.3974609375 30.3359375Q184.3974609375 24.4501953125 179.701171875 24.4501953125Z"/>
+  </g>
+</g></svg>
+      </a>
+      <button class="menu-toggle" type="button" aria-label="导航菜单" aria-expanded="false" aria-controls="primary-nav">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <nav id="primary-nav" aria-label="主导航">
+        <a class="active" href="#home" aria-current="location">首页<svg class="nav-ink" preserveAspectRatio="none" viewBox="0 0 74 12" aria-hidden="true"><path fill="#ff5539" d="M2 5Q3 2 13 2l12 1 9-2 15 1 13-1q12 1 11 5-1 4-11 4l-16-1-12 1-12-1-12 1Q0 10 2 5Z"/></svg></a>
+        <a href="#features">功能</a><a href="#scenes">使用场景</a><a href="#platforms">支持平台</a>
+        <a href="#how-to">使用方式</a><a href="#contact">联系我</a>
+      </nav>
+      <button class="repo" aria-label="GitHub" data-topic="repo"><svg class="repo-shape" viewBox="0 0 156 50" preserveAspectRatio="none" aria-hidden="true"><path d="M25 1h106a24 24 0 0 1 0 48H25a24 24 0 0 1 0-48Z"/></svg><svg class="gh-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#gh"/></svg><span>GitHub</span><svg class="repo-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4M6 4h10v10" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </header>
+  <main>
+    <section id="home" class="page hero" aria-label="首页">
+      <h1><img src="assets/headline.svg" alt="多平台内容分发，让创作更高效"></h1>
+      <p class="intro">文章写一次，正文和图片一起分发。<br>在各平台草稿箱检查后，再发布。</p>
+      <div class="actions">
+        <a class="primary" href="install/"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>安装插件</a>
+        <a href="docs/quick-start/">首次使用教程 ↗</a>
+      </div>
+      <svg class="illustration" viewBox="0 0 784 466" role="group" aria-label="文章分发互动演示，选择平台可预览分发路线">
+  <defs>
+    <!-- Broken pigment leaves a little of the light paper visible within each brush mark. -->
+    <pattern id="pigment" width="128" height="128" patternUnits="userSpaceOnUse">
+      <rect width="128" height="128" filter="url(#paper-fibers)" opacity=".032"/>
+    </pattern>
+    <filter id="paper-fibers" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".41 .33" numOctaves="2" stitchTiles="stitch"/>
+      <feColorMatrix type="matrix" values="0 0 0 0 1  0 0 0 0 .99  0 0 0 0 .95  3 0 0 0 -1.5"/>
+    </filter>
+    <filter id="brush-edge" x="-6%" y="-8%" width="112%" height="116%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".18 .29" numOctaves="2" seed="7" result="brush"/>
+      <feDisplacementMap in="SourceGraphic" in2="brush" scale="1.05" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="dry-ink" x="-6%" y="-8%" width="112%" height="116%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".37 .48" numOctaves="2" seed="12" result="tooth"/>
+      <feDisplacementMap in="SourceGraphic" in2="tooth" scale="1.1" xChannelSelector="R" yChannelSelector="G" result="rim"/>
+      <feColorMatrix in="tooth" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  2.8 0 0 0 -.68" result="coverage"/>
+      <feComposite in="rim" in2="coverage" operator="in"/>
+    </filter>
+    <path id="cat-outline" d="M77 394c0-24 19-42 46-44 17-2 33 2 45 9l10-24q4-7 14 12 10-4 21 0l12-10q5-3 7 13 15 13 11 37l-4 14q14 8 1 17l-134 2q-30 0-29-26Z"/>
+    <clipPath id="cat-coat"><use href="#cat-outline"/></clipPath>
+    <linearGradient id="coral" x2=".65" y2="1"><stop stop-color="#ffb398"/><stop offset=".52" stop-color="#ff8b76"/><stop offset="1" stop-color="#ff9d83"/></linearGradient>
+    <linearGradient id="azure" x2=".8" y2="1"><stop stop-color="#aed9fa"/><stop offset="1" stop-color="#70b9f0"/></linearGradient>
+    <linearGradient id="shirt"><stop stop-color="#ffdbcf"/><stop offset=".55" stop-color="#ffbdb7"/><stop offset="1" stop-color="#ffe0da"/></linearGradient>
+    <linearGradient id="skin" x2="1" y2="1"><stop stop-color="#35302f"/><stop offset="1" stop-color="#141517"/></linearGradient>
+    <linearGradient id="cat-cream" x2=".7" y2="1"><stop stop-color="#fffaf3"/><stop offset=".7" stop-color="#fff8ed"/><stop offset="1" stop-color="#faecdf"/></linearGradient>
+    <linearGradient id="card-stock" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#fbf4e9"/><stop offset=".55" stop-color="#fffaf4"/><stop offset="1" stop-color="#fcf5eb"/></linearGradient>
+    <linearGradient id="sky" x2="1" y2="1"><stop stop-color="#eaf5fb"/><stop offset="1" stop-color="#b6dafa"/></linearGradient>
+    <marker id="arrow-tip" markerWidth="8" markerHeight="9" refX="6.4" refY="4.5" orient="auto"><path d="m2 1 5 3.5-5 3.5" fill="none" stroke="#fffaf3" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <path id="route-csdn" d="M505 138 Q527 105 562 77"/>
+    <path id="route-wechat" d="M503 202 Q537 178 581 172"/>
+    <path id="route-juejin" d="M499 262 Q540 257 575 260"/>
+    <path id="route-cloud" d="M491 316 Q510 343 544 354"/>
+  </defs>
+  <g>
+    <g fill="url(#coral)"><path id="coral-wash" d="M139 416C115 386 107 341 126 302c17-45 63-81 122-111 75-41 151-52 207-86C513 69 582 12 657 23c89 4 136 91 123 180-5 57-28 119-71 159-45 43-100 54-172 62Z"/></g><use href="#coral-wash" fill="url(#pigment)" class="pigment-overlay"/>
+    <path fill="#aed8f7" d="M123 144c-22 0-18-28-4-37q12-8 28-1c8-28 42-34 58-13l5 11c12-12 28-8 40 9 14-4 25 8 28 24-46 7-106 6-155 7Z"/>
+    <g fill="#87c7f6"><path id="ground-wash" d="M10 436q20-15 67-20 138-11 276-6c107-12 208-10 284 4 39 7 74 20 90 35-115 2-210 7-341 1-141 1-274 1-376-9Z"/></g>
+    <path d="M57 435q65-15 147-11m82 14q83 1 137-6m74-8 79 4m28 9 51 1" stroke="#67b7ed" stroke-width="4" fill="none" opacity=".5"/>
+    <g filter="url(#brush-edge)">
+      <g fill="#5abb82"><path id="grass-left" d="M28 431c-4-4-11-17-8-20 3-3 10 5 15 12-5-12-12-33-7-34 5-3 12 14 17 28-1-9-6-25-1-25 6-1 10 19 12 34-9 2-18 4-28 5Z"/></g>
+      <path d="M25 413q7 10 11 17m-5-37q8 17 12 34m3-32 7 30" fill="none" stroke="#439c6d" stroke-width="1.1" opacity=".22"/>
+      <use href="#grass-left" fill="url(#pigment)"/>
+      <path transform="translate(-32 5)" fill="#ffd466" d="M677 433q-15-32-5-26l11 13q-11-37-1-31l10 23q-3-38 5-30l5 27q6-33 13-25l-3 28q17-26 20-17l-12 23q21-14 21-5l-16 24Z"/>
+    </g>
+    <g class="character" role="button" tabindex="0" aria-label="和创作者打招呼">
+      <title>和创作者打招呼</title>
+      <rect x="224" y="7" width="218" height="166" fill="transparent"/>
+      <g fill="url(#shirt)"><path id="shirt-wash" d="M227 150c5-26 20-45 46-54l47-10 32-7c29-4 59 4 75 23 8 10 14 24 11 37l-197 30q-17-1-14-19Z"/></g><use href="#shirt-wash" fill="url(#pigment)" class="pigment-overlay"/>
+      <path d="m258 130 24-6m103-15 14-4" fill="none" stroke="#f79489" opacity=".65" stroke-width="3" stroke-linecap="round"/>
+      <path fill="url(#skin)" d="M320 86q11-7 33-16c3 16-2 35-13 44-9 7-24 4-26-8Z"/>
+      <g class="head">
+      <path fill="url(#skin)" d="M284 69Q285 47 312 37Q338 28 359 38Q376 53 366 71C357 93 341 106 324 105Q297 103 284 69Z"/>
+      <ellipse cx="282" cy="83" rx="9" ry="12" transform="rotate(-28 282 83)" fill="#252324"/><ellipse cx="368" cy="63" rx="7" ry="10" fill="#252324"/>
+      <g class="blink"><g class="eyes" fill="#fffaf1"><ellipse cx="319" cy="73" rx="8" ry="10"/><ellipse cx="346" cy="65" rx="7.5" ry="10"/></g>
+      <g class="pupils" fill="#201f20"><ellipse cx="321" cy="73" rx="3.2" ry="5"/><ellipse cx="348" cy="65" rx="3" ry="5"/></g>
+      </g>
+      <ellipse cx="333" cy="80" rx="6.4" ry="5.2" fill="#ff805e"/><path d="M326 89q8 4 13-3" stroke="#fff8ec" fill="none" stroke-width="2.5" stroke-linecap="round"/>
+      <g fill="url(#azure)"><path id="cap-wash" d="M281 74C273 49 285 22 311 16c22-6 42 2 53 18 9-3 18-5 20 0 3 7-13 15-29 20-24 8-51 14-74 20Z"/></g><use href="#cap-wash" fill="url(#pigment)" class="pigment-overlay"/><path d="M291 69Q327 45 363 35" stroke="#529fdc" stroke-width="2.5" fill="none"/>
+    </g>
+    </g>
+    <path d="M105 268q43-38 64 9 7-23-6-43-14-21-32-10-21 16 0 49 20 29 44 20" fill="none" stroke="#ffda68" stroke-width="7" stroke-linecap="round"/>
+    <g transform="matrix(1,-.153,-.055,1,201,164)">
+      <rect x="6" y="4" width="295" height="290" rx="19" fill="#a9cfea"/>
+      <rect width="294" height="290" rx="19" fill="url(#card-stock)"/>
+      <g fill="url(#azure)"><path id="screen-wash" d="M0 22Q0 0 22 0h252q20 0 20 20v32H0Z"/></g><use href="#screen-wash" fill="url(#pigment)" class="pigment-overlay"/>
+      <circle cx="31" cy="23" r="8" fill="#ffbfab"/><circle cx="58" cy="23" r="8" fill="#ffd565"/><circle cx="83" cy="23" r="8" fill="#52ba80"/>
+      <circle cx="265" cy="20" r="6" fill="#68aee7"/>
+      <rect x="61" y="84" width="190" height="81" rx="9" fill="url(#sky)"/>
+      <path fill="#fffaf2" opacity=".42" d="M86 110q-4-7 3-10 3-7 10-4 8-6 13 2 7 0 7 6t-9 6Z"/>
+      <circle cx="211" cy="107" r="16" fill="#ffda60"/><path d="m63 156 56-49q5-3 11 2l14 14 23-18q6-4 12 1l29 28 19-5 22 18v12q0 6-9 6H67Z" fill="#8dc7f1"/>
+      <path d="m66 163 61-39q7-5 12-1l17 14 23-11q7-3 12 1l57 34q-2 4-10 4H66" fill="#72b9ec"/>
+      <g fill="#e8e4de"><rect x="61" y="188" width="186" height="14" rx="7"/><rect x="61" y="217" width="136" height="13" rx="6"/></g>
+      <!-- Both palms cross the y=0 bezel in the screen's own coordinate system. -->
+      <g fill="#242526">
+        <path d="M91-3c0-7 8-12 19-12 12 0 20 5 21 12l1 7c0 5-6 6-8 2l-2-5v7c0 5-7 6-8 0l-1-5-1 7c-1 5-7 5-8 0l-1-7-1 4c-2 5-9 4-10-1Z"/>
+        <path d="M181-4c1-8 10-12 21-11 13 0 21 6 21 14v5c-1 6-7 6-9 1l-1-4-1 6c0 6-7 7-8 1l-1-5-1 7c-1 5-7 5-8 0l-1-7-2 5c-2 5-9 4-10-1Z"/>
+      </g>
+    </g>
+    <g class="cat" role="button" tabindex="0" aria-label="摸摸小猫">
+      <title>摸摸小猫</title>
+      <rect x="71" y="296" width="186" height="130" fill="transparent"/>
+      <g class="cat-body">
+      <use href="#cat-outline" fill="url(#cat-cream)"/>
+      <g clip-path="url(#cat-coat)">
+        <path d="M74 388c-2-20 12-39 34-42 10-2 20-1 23 4-2 13-7 24-16 33-9 9-21 15-35 14q-6-1-6-9Z" fill="#292927"/>
+        <path d="M210 337q9 10 24 15l3-25-23 1Z" fill="#df955f"/>
+      </g>
+      <g fill="none" stroke="#302b27" stroke-linejoin="round">
+        <use href="#cat-outline" stroke-width="1.65" opacity=".88"/>
+        <use href="#cat-outline" stroke-width="2.35" opacity=".63" filter="url(#dry-ink)"/>
+      </g>
+      <g stroke="#272522" stroke-width="2.3" fill="none" stroke-linecap="round"><path d="M198 378l3 2 3-2m-3 2q-1 9-7 4m7-4q3 8 7 2"/><path class="cat-paw" d="M185 400q39-3 50 7 8 7 0 13m-5-11q5 3 4 8"/></g>
+      <g class="cat-sleepy" fill="none" stroke="#272522" stroke-width="2.3" stroke-linecap="round"><path d="M185 368q5 7 10 0m15 1q5 7 10 0"/></g>
+      <g class="cat-awake" fill="#353028"><ellipse cx="190" cy="369" rx="2.5" ry="3.6"/><ellipse cx="215" cy="369" rx="2.5" ry="3.6"/></g>
+      <g fill="#ffb4a1"><ellipse cx="181" cy="378" rx="4" ry="3"/><ellipse cx="229" cy="377" rx="4" ry="3"/></g>
+      </g>
+      <path class="cat-heart" fill="#f58880" d="M241 337c-3-3-10-8-10-13 0-6 7-8 10-2 4-6 11-4 11 1 0 6-8 12-11 14Z"/>
+    </g>
+  </g>
+  <g class="route" data-route="csdn"><use class="route-line" href="#route-csdn" fill="none" stroke="#fff9eb" stroke-width="3.3" stroke-linecap="round" marker-end="url(#arrow-tip)"/><circle class="parcel" r="4.8" fill="#ffe070"><animateMotion dur=".65s" begin="indefinite" fill="freeze"><mpath href="#route-csdn"/></animateMotion></circle></g>
+    <g class="route" data-route="wechat"><use class="route-line" href="#route-wechat" fill="none" stroke="#fff9eb" stroke-width="3.3" stroke-linecap="round" marker-end="url(#arrow-tip)"/><circle class="parcel" r="4.8" fill="#ffe070"><animateMotion dur=".65s" begin="indefinite" fill="freeze"><mpath href="#route-wechat"/></animateMotion></circle></g>
+    <g class="route" data-route="juejin"><use class="route-line" href="#route-juejin" fill="none" stroke="#fff9eb" stroke-width="3.3" stroke-linecap="round" marker-end="url(#arrow-tip)"/><circle class="parcel" r="4.8" fill="#ffe070"><animateMotion dur=".65s" begin="indefinite" fill="freeze"><mpath href="#route-juejin"/></animateMotion></circle></g>
+    <g class="route" data-route="cloud"><use class="route-line" href="#route-cloud" fill="none" stroke="#fff9eb" stroke-width="3.3" stroke-linecap="round" marker-end="url(#arrow-tip)"/><circle class="parcel" r="4.8" fill="#ffe070"><animateMotion dur=".65s" begin="indefinite" fill="freeze"><mpath href="#route-cloud"/></animateMotion></circle></g>
+  <g transform="translate(578 39) rotate(-7)"><g class="destination" data-platform="csdn" tabindex="0" role="button" aria-label="演示分发至CSDN"><title>演示分发至CSDN</title><g><path class="card-paper" fill="url(#card-stock)" d="M15 0Q5 1 2 10-1 22 1 59q1 12 14 13l122 -1q14 0 15-14l-1 -44q-1-14-15-13Z"/><text x="18" y="51" font-family="Arial,sans-serif" font-weight="750" font-size="39" fill="#131312"><tspan fill="#f25231">C</tspan>SDN</text></g></g></g>
+    <g transform="translate(593 123) rotate(-5)"><g class="destination" data-platform="wechat" tabindex="0" role="button" aria-label="演示分发至微信"><title>演示分发至微信</title><g><path class="card-paper" fill="url(#card-stock)" d="M15 0Q5 1 2 10-1 22 1 58q1 12 14 13l82 -1q14 0 15-14l-1 -43q-1-14-15-13Z"/><g transform="translate(20 10)"><path fill="#52b95d" d="M4 26C0 3 39-3 50 13c13 18-7 35-25 32l-12 5 2-9Q6 37 4 26Z"/><g fill="#fff"><circle cx="21" cy="19" r="3"/><circle cx="37" cy="18" r="3"/></g><path fill="#67c668" stroke="#fff9f1" stroke-width="2" d="M30 35c0-19 31-25 42-10 9 12-1 25-7 28l2 7-10-4c-15 3-27-6-27-21Z"/><g fill="#fff"><circle cx="44" cy="32" r="2.6"/><circle cx="60" cy="32" r="2.6"/></g></g></g></g></g>
+    <g transform="translate(588 219) rotate(-5)"><g class="destination" data-platform="juejin" tabindex="0" role="button" aria-label="演示分发至稀土掘金"><title>演示分发至稀土掘金</title><g><path class="card-paper" fill="url(#card-stock)" d="M15 0Q5 1 2 10-1 22 1 56q1 12 14 13l149 -1q14 0 15-14l-1 -41q-1-14-15-13Z"/><g transform="translate(17 23)" fill="none" stroke="#279cef" stroke-width="4"><path d="m0 12 16 14 17-15m-27-6 10 9 10-9"/><path d="m13 1 3-3 4 3-4 4Z" fill="#279cef" stroke="none"/></g><text x="59" y="45" font-size="23">稀土掘金</text></g></g></g>
+    <g transform="translate(556 318) rotate(-2)"><g class="destination" data-platform="cloud" tabindex="0" role="button" aria-label="演示分发至腾讯云开发者社区"><title>演示分发至腾讯云开发者社区</title><g><path class="card-paper" fill="url(#card-stock)" d="M15 0Q5 1 2 10-1 22 1 62q1 12 14 13l145 -1q14 0 15-14l-1 -47q-1-14-15-13Z"/><image href="assets/tencent-cloud.svg" x="17" y="15" width="140" height="32.31"/><text x="68" y="61" font-size="14">开发者社区</text></g></g></g>
+</svg>
+      <span class="sr-only" id="demo-status" role="status"></span>
+      <a class="next-section" href="#features" aria-label="查看核心功能"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 5 8 7 8-7m-16 9 8 7 8-7"/></svg></a>
+    </section>
+    <section id="features" class="page capabilities" aria-labelledby="capabilities-title">
+      <h2 id="capabilities-title"><img src="assets/features/heading.svg" alt="核心功能"></h2>
+      <p class="capabilities-lead">围绕内容创作与分发，提供高效、简洁的全流程支持。</p>
+      <div class="capability-grid">
+        <article class="capability">
+          <div class="capability-picture"><img class="capability-art" src="assets/features/extract.webp?v=7541a626" alt=""></div>
+          <div><h3><img src="assets/features/extract-title.svg" alt="提取正文"></h3><p>预览正文，检查格式。</p></div>
+        </article>
+        <article class="capability">
+          <div class="capability-picture"><img class="capability-art" src="assets/features/images.webp?v=3f73c3f7" alt=""></div>
+          <div><h3><img src="assets/features/images-title.svg" alt="迁移图片"></h3><p>图片随文上传，保留原位。</p></div>
+        </article>
+        <article class="capability">
+          <div class="capability-picture"><img class="capability-art" src="assets/features/drafts.webp?v=86101352" alt=""></div>
+          <div><h3><img src="assets/features/drafts-title.svg" alt="保存草稿"></h3><p>一次选择，各平台分别存稿。</p></div>
+        </article>
+        <article class="capability">
+          <div class="capability-picture"><img class="capability-art" src="assets/features/retry.webp?v=7d30a065" alt=""></div>
+          <div><h3><img src="assets/features/retry-title.svg" alt="失败重试"></h3><p>查看各平台结果，只重试失败项。</p></div>
+        </article>
+      </div>
+    </section>
+    <section id="scenes" class="page scenes" aria-labelledby="scenes-heading">
+      <h2 id="scenes-heading"><img src="assets/scenes/heading.svg" alt="适用于多种创作场景"></h2>
+      <p class="scenes-intro">无论是个人创作、技术写作，还是团队协作，InkyGo 都能帮助你高效管理内容，<br>一键分发到多个平台。</p>
+      <svg class="scenes-cord" viewBox="0 0 1558 88" aria-hidden="true">
+        <defs>
+          <linearGradient id="scene-string" x2="0" y2="1"><stop stop-color="#ffe4ac"/><stop offset=".65" stop-color="#ffc97e"/><stop offset="1" stop-color="#eeb16c"/></linearGradient>
+          <radialGradient id="scene-pin" cx=".34" cy=".27" r=".79"><stop stop-color="#fff1cd"/><stop offset=".7" stop-color="#ffd28d"/><stop offset="1" stop-color="#f7b968"/></radialGradient>
+          <path id="scene-rope-line" d="M20 20Q779 139 1538 19"/>
+          <g id="scene-bow" fill="none" stroke="#f2b76c" stroke-width="3.3" stroke-linecap="round">
+            <path d="M0 1C-8-10-21-13-22-5S-12 4 0 1C8-10 21-13 22-6S14 4 0 1Z"/>
+          </g>
+          <path id="scene-wash" d="M13 214C16 177 43 157 78 148C92 104 135 78 180 81C201 80 219 85 234 93C261 79 291 77 319 84C362 90 390 115 398 154C428 166 448 192 448 224C451 276 410 306 353 309C291 312 241 306 192 309C125 312 71 309 43 289C19 273 8 246 13 214Z"/>
+        </defs>
+        <use href="#scene-rope-line" fill="none" stroke="url(#scene-string)" stroke-width="10" stroke-linecap="round"/>
+        <use href="#scene-rope-line" fill="none" stroke="#fff4d2" stroke-width="6" stroke-dasharray="1 8" opacity=".44"/>
+        <g fill="url(#scene-pin)"><circle cx="20" cy="20" r="16"/><circle cx="1538" cy="19" r="16"/></g>
+      </svg>
+      <div class="scenes-gallery">
+        <article class="scene-card technical">
+          <button class="scene-demo" type="button" aria-label="技术创作者，演示编写代码">
+            <svg viewBox="0 0 460 330" aria-hidden="true">
+              <path class="hanger" d="M230 0V95"/><use href="#scene-bow" x="230" y="53"/>
+              <use href="#scene-wash" class="scene-wash" fill="#c7e2f8"/>
+              <image class="creator-art" href="assets/scenes/creator-technical.webp?v=d246350cf6" x="46" y="96" width="368" height="198" preserveAspectRatio="xMidYMax meet"/>
+              <g class="creator-feedback" opacity="0">
+                <rect x="345" y="106" width="48" height="29" rx="14" fill="#fff9eb"/>
+                <text x="369" y="127" text-anchor="middle" fill="#507d8e">&lt;/&gt;</text>
+              </g>
+            </svg>
+          </button>
+          <h3><img src="assets/scenes/technical-title.svg" alt="技术创作者"></h3>
+          <p><span>高效发布技术文章到 CSDN、<br>稀土掘金、微信公众号等社区<br>等平台，扩大内容影响力。</span></p>
+        </article>
+        <article class="scene-card individual">
+          <button class="scene-demo" type="button" aria-label="个人创作者，演示写下笔记">
+            <svg viewBox="0 0 460 330" aria-hidden="true">
+              <path class="hanger" d="M238 0V96"/><use href="#scene-bow" x="238" y="64"/>
+              <use href="#scene-wash" class="scene-wash" fill="#fbd6dd"/>
+              <image class="creator-art" href="assets/scenes/creator-individual.webp?v=056c031a0f" x="46" y="96" width="368" height="198" preserveAspectRatio="xMidYMax meet"/>
+              <g class="creator-feedback" opacity="0">
+                <rect x="345" y="106" width="48" height="29" rx="14" fill="#fff9eb"/>
+                <text x="369" y="127" text-anchor="middle" fill="#507d8e">✎</text>
+              </g>
+            </svg>
+          </button>
+          <h3><img src="assets/scenes/individual-title.svg" alt="个人创作者"></h3>
+          <p><span>专注内容创作，统一管理发布流程，<br>同步更新到微信公众号等多个平台。</span></p>
+        </article>
+        <article class="scene-card team">
+          <button class="scene-demo" type="button" aria-label="内容团队，演示协作审核">
+            <svg viewBox="0 0 460 330" aria-hidden="true">
+              <path class="hanger" d="M236 0V90"/><use href="#scene-bow" x="236" y="52"/>
+              <use href="#scene-wash" class="scene-wash" fill="#ffeab9"/>
+              <image class="creator-art" href="assets/scenes/creator-team.webp?v=c4921f9d0f" x="46" y="96" width="368" height="198" preserveAspectRatio="xMidYMax meet"/>
+              <g class="creator-feedback" opacity="0">
+                <rect x="345" y="106" width="48" height="29" rx="14" fill="#fff9eb"/>
+                <text x="369" y="127" text-anchor="middle" fill="#507d8e">✓</text>
+              </g>
+            </svg>
+          </button>
+          <h3><img src="assets/scenes/team-title.svg" alt="内容团队"></h3>
+          <p><span>支持多人协作与权限管理，<br>协同完成内容创作、审核与发布<br>的完整流程。</span></p>
+        </article>
+      </div>
+    </section>
+    <section id="platforms" class="page platforms" aria-labelledby="platforms-title">
+      <div class="platform-diagram">
+        <h2 id="platforms-title"><img src="assets/platforms/heading.png" alt="支持平台"></h2>
+        <div class="platform-hub">
+          <div class="platform-root"><svg viewBox="0 0 194.78 56" role="img" aria-label="Linkgo"><use href="#linkgo-wordmark"/></svg></div>
+          <img class="platform-friend" src="assets/platforms/peek.svg" alt="">
+        </div>
+        <div class="platform-tree">
+          <svg class="platform-branches" viewBox="0 0 1584 84" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M792 0 Q792 25 768 25 H270 Q250 25 250 45 V84 M792 0 Q792 25 768 25 H673 Q653 25 653 45 V84 M792 0 Q792 25 816 25 H1036 Q1056 25 1056 45 V84 M792 0 Q792 25 816 25 H1439 Q1459 25 1459 45 V84"/>
+          </svg>
+          <div class="platform-group creators" style="--columns:4">
+            <h3><img src="assets/platforms/creators.png" alt="创作社区"></h3>
+            <svg class="platform-twigs" viewBox="0 0 500 58" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M250 0 Q250 23 230 23 H76.5 Q62.5 23 62.5 37 V58 M250 0 Q250 23 230 23 H187.5 V58 M250 0 Q250 23 270 23 H312.5 V58 M250 0 Q250 23 270 23 H423.5 Q437.5 23 437.5 37 V58"/>
+            </svg>
+            <ul>
+              <li><a href="https://mp.weixin.qq.com/"><span class="platform-tile"><img src="assets/platforms/wechat.svg" alt=""></span><span>微信公众号</span></a></li>
+              <li><a href="https://www.zhihu.com/"><span class="platform-tile"><img src="assets/platforms/zhihu.png" alt=""></span><span>知乎</span></a></li>
+              <li><a href="https://www.xiaohongshu.com/"><span class="platform-tile"><img src="assets/platforms/xiaohongshu.png" alt=""></span><span>小红书</span></a></li>
+              <li><a href="https://www.bilibili.com/"><span class="platform-tile"><img src="assets/platforms/bilibili.svg" alt=""></span><span>哔哩哔哩</span></a></li>
+              <li><a href="https://weibo.com/"><span class="platform-tile"><img src="assets/platforms/weibo.png" alt=""></span><span>微博</span></a></li>
+              <li><a href="https://www.douyin.com/"><span class="platform-tile"><img src="assets/platforms/douyin.svg" alt=""></span><span>抖音</span></a></li>
+              <li><a href="https://x.com/"><span class="platform-tile"><img src="assets/platforms/x.svg" alt=""></span><span>X</span></a></li>
+            </ul>
+          </div>
+          <div class="platform-group media" style="--columns:2">
+            <h3><img src="assets/platforms/media.png" alt="资讯媒体"></h3>
+            <svg class="platform-twigs" viewBox="0 0 250 58" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M125 0 Q125 23 105 23 H76.5 Q62.5 23 62.5 37 V58 M125 0 Q125 23 145 23 H173.5 Q187.5 23 187.5 37 V58"/>
+            </svg>
+            <ul>
+              <li><a href="https://mp.toutiao.com/"><span class="platform-tile"><img src="assets/platforms/toutiao.png" alt=""></span><span>头条号</span></a></li>
+              <li><a href="https://baijiahao.baidu.com/"><span class="platform-tile"><img src="assets/platforms/baijiahao.png" alt=""></span><span>百家号</span></a></li>
+              <li><a href="https://mp.sohu.com/"><span class="platform-tile"><img src="assets/platforms/sohu.png" alt=""></span><span>搜狐号</span></a></li>
+              <li><a href="https://mp.163.com/"><span class="platform-tile"><img src="assets/platforms/netease.png" alt=""></span><span>网易号</span></a></li>
+            </ul>
+          </div>
+          <div class="platform-group developers" style="--columns:4">
+            <h3><img src="assets/platforms/developers.png" alt="技术社区"></h3>
+            <svg class="platform-twigs" viewBox="0 0 500 58" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M250 0 Q250 23 230 23 H76.5 Q62.5 23 62.5 37 V58 M250 0 Q250 23 230 23 H187.5 V58 M250 0 Q250 23 270 23 H312.5 V58 M250 0 Q250 23 270 23 H423.5 Q437.5 23 437.5 37 V58"/>
+            </svg>
+            <ul>
+              <li><a href="https://juejin.cn/"><span class="platform-tile"><img src="assets/platforms/juejin.svg" alt=""></span><span>稀土掘金</span></a></li>
+              <li><a href="https://www.csdn.net/"><span class="platform-tile"><img src="assets/platforms/csdn.svg?v=8398d0f037" alt=""></span><span>CSDN</span></a></li>
+              <li><a href="https://www.infoq.cn/"><span class="platform-tile"><img src="assets/platforms/infoq.png" alt=""></span><span>InfoQ</span></a></li>
+              <li><a href="https://www.oschina.net/"><span class="platform-tile"><img src="assets/platforms/oschina.svg" alt=""></span><span>开源中国</span></a></li>
+              <li><a href="https://cloud.tencent.com/developer/"><span class="platform-tile"><img src="assets/platforms/tencent.svg" alt=""></span><span>腾讯云<br>开发者社区</span></a></li>
+              <li><a href="https://developer.aliyun.com/"><span class="platform-tile"><img src="assets/platforms/aliyun.svg" alt=""></span><span>阿里云<br>开发者社区</span></a></li>
+              <li><a href="https://bbs.huaweicloud.com/"><span class="platform-tile"><img src="assets/platforms/huawei.png" alt=""></span><span>华为云<br>开发者社区</span></a></li>
+              <li><a href="https://blog.51cto.com/"><span class="platform-tile"><img src="assets/platforms/51cto.png" alt=""></span><span>51CTO</span></a></li>
+            </ul>
+          </div>
+          <div class="platform-group knowledge" style="--columns:2">
+            <h3><img src="assets/platforms/knowledge.png" alt="知识工具"></h3>
+            <svg class="platform-twigs" viewBox="0 0 250 58" preserveAspectRatio="none" aria-hidden="true">
+              <path d="M125 0 Q125 23 105 23 H76.5 Q62.5 23 62.5 37 V58 M125 0 Q125 23 145 23 H173.5 Q187.5 23 187.5 37 V58"/>
+            </svg>
+            <ul>
+              <li><a href="https://www.feishu.cn/"><span class="platform-tile"><img src="assets/platforms/feishu.png" alt=""></span><span>飞书</span></a></li>
+              <li><a href="https://www.yuque.com/"><span class="platform-tile"><img src="assets/platforms/yuque.svg" alt=""></span><span>语雀</span></a></li>
+              <li><a href="https://www.notion.so/"><span class="platform-tile"><img src="assets/platforms/notion.svg" alt=""></span><span>Notion</span></a></li>
+              <li><a href="https://obsidian.md/"><span class="platform-tile"><img src="assets/platforms/obsidian.svg" alt=""></span><span>Obsidian</span></a></li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="how-to" id="how-to" aria-labelledby="how-to-title">
+      <h2 id="how-to-title">使用方式</h2>
+      <p>即将上线</p>
+    </section>
+  </main>
+  <footer class="contact-footer" id="contact" aria-labelledby="contact-title">
+    <div class="contact-layout">
+      <img class="contact-mascot" src="assets/contact/letter.webp?v=9b0ce59dc7" alt="">
+      <div class="contact-heading">
+        <h2 id="contact-title"><img src="assets/contact/title.webp?v=5a893166f2" alt="联系我"></h2>
+        <svg class="contact-flight" viewBox="0 0 490 88" fill="none" aria-hidden="true">
+          <path d="M4 47c48 11 99 49 165 34s77-44 140-28c39 11 63 1 102-15" stroke="#89cafa" stroke-width="6" stroke-linecap="round" stroke-dasharray="7 15"/>
+          <path fill="#a6daff" d="m400 10 86-9-43 45q-3 3-6 1l-14-10-10 7 1-21-15-10q-2-2 1-3Z"/>
+          <path fill="#62b8f3" d="m414 23 72-22-63 36-10 7Z"/>
+        </svg>
+      </div>
+      <div class="contact-links">
+        <a class="contact-method email" aria-disabled="true" role="link">
+          <svg viewBox="0 0 40 32" fill="none" aria-hidden="true"><rect x="1" y="2" width="38" height="28" rx="6" fill="#ffe6a0" stroke="#413727" stroke-width="2"/><path d="m3 6 15 10a4 4 0 0 0 4 0L37 6" stroke="#413727" stroke-width="2" stroke-linecap="round"/></svg>
+          <span>电子邮箱<small>地址待填写</small></span>
+        </a>
+        <a class="contact-method github" aria-disabled="true" role="link">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#gh"/></svg>
+          <span>GitHub 主页<small>主页待填写</small></span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <dialog aria-labelledby="topic-title"><form method="dialog"><button aria-label="关闭">×</button></form><h2 id="topic-title"></h2><p id="topic-body"></p></dialog>
+  <script src="home.js?v=2314f767e3"></script>
+</body>
+</html>
