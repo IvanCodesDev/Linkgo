@@ -1,3 +1,8 @@
+import {openLinkedDraft} from './openLinkedDraft.js'
+import {withDraftTab} from './draftTabs.js'
+import {wechatDraft,openWechatEditor} from './wechat.js'
+import {startWechatJob,wechatJobStatus} from './wechatJobs.js'
+import {csdnDraft} from './csdn.js'
 import {AwsClient} from './vendor/aws4fetch.js'
 
 const api = 'https://api.juejin.cn'
@@ -48,31 +53,36 @@ async function upload(source, client, uuid) {
   if (!url?.startsWith('https://')) throw new Error('掘金未返回图片链接')
   return url
 }
-async function distribute({title,markdown,images,cover,excerpt}) {
+async function distribute({title,markdown,images,cover,excerpt},report) {
   const user=await juejin('/user_api/v1/user/get')
   if(!user.user_id || user.user_id==='0')throw new Error('请先在当前浏览器登录掘金')
+  report(40,images.length?'准备上传图片':'账号已确认')
   let coverUrl=''
   if (images.length) {
     const uuid=crypto.randomUUID().replaceAll('-','')
     const {token:keys}=await juejin('/imagex/v2/gen_token?aid=2608&client=web&uuid='+uuid)
     const client=new AwsClient({accessKeyId:keys.AccessKeyId,secretAccessKey:keys.SecretAccessKey,sessionToken:keys.SessionToken,service:'imagex',region:'cn-north-1'})
-    for (const {marker,source} of images) {
+    for (const [index,{marker,source}] of images.entries()) {
       const url=await upload(source,client,uuid)
       markdown=markdown.replaceAll(marker,()=>url)
       if (cover===marker) coverUrl=url
+      report(40+Math.floor(40*(index+1)/images.length),'已上传图片 '+(index+1)+'/'+images.length)
     }
   }
-  const tab=await chrome.tabs.create({url:'https://juejin.cn/editor/drafts/new'})
-  for(let i=0;i<90;i++){
-    const current=await chrome.tabs.get(tab.id)
-    if(current.status==='complete' && current.url==='https://juejin.cn/editor/drafts/new')break
-    await new Promise(resolve=>setTimeout(resolve,500))
-  }
-  const [{result}]=await chrome.scripting.executeScript({
-    target:{tabId:tab.id},world:'MAIN',func:fillOfficialEditor,args:[title,markdown,coverUrl,excerpt||'']
+  return withDraftTab('https://juejin.cn/editor/drafts/new',async tab=>{
+    report(82,'打开草稿编辑器')
+    for(let i=0;i<90;i++){
+      const current=await chrome.tabs.get(tab.id)
+      if(current.status==='complete' && current.url==='https://juejin.cn/editor/drafts/new')break
+      await new Promise(resolve=>setTimeout(resolve,500))
+    }
+    report(88,'写入正文并等待保存')
+    const [{result}]=await chrome.scripting.executeScript({
+      target:{tabId:tab.id},world:'MAIN',func:fillOfficialEditor,args:[title,markdown,coverUrl,excerpt||'']
+    })
+    if(!result?.url)throw new Error(result?.error||'未确认保存，请到掘金草稿箱核对')
+    return result.url
   })
-  if(!result?.url)throw new Error(result?.error||'未确认保存，请到掘金草稿箱核对')
-  return result.url
 }
 // Runs in the newly opened editor tab so the normal autosave uses the author's session.
 async function fillOfficialEditor(title,markdown,coverUrl,excerpt){
@@ -109,7 +119,7 @@ async function fillOfficialEditor(title,markdown,coverUrl,excerpt){
       await wait(1000)
       if(!/^\/editor\/drafts\/\d+$/.test(location.pathname))continue
       const id=location.pathname.split('/').pop()
-      if(input.value===title && cm.getValue()===markdown && (!excerpt||summary.value===excerpt)){
+      if(input.value===title && cm.getValue().replace(/\r\n?/g,'\n')===markdown.replace(/\r\n?/g,'\n') && (!excerpt||summary.value===excerpt)){
         return {url:'https://juejin.cn/editor/drafts/'+id}
       }
       await wait(1000)
@@ -117,8 +127,52 @@ async function fillOfficialEditor(title,markdown,coverUrl,excerpt){
     throw new Error('掘金未确认保存完整稿件，请检查已打开的编辑器')
   }catch(error){return {error:error.message}}
 }
+async function deliverArticle(message,report=()=>{}){
+  switch(message.platform??'juejin'){
+    case 'wechat':return wechatDraft(message,report)
+    case 'csdn':return csdnDraft(message,report)
+    case 'juejin':return {url:await distribute(message,report)}
+    default:throw new Error('该平台尚未接入')
+  }
+}
+chrome.runtime.onConnectExternal.addListener(port=>{
+  if(port.name!=='linkgo-delivery'||!studio.has(port.sender?.origin)||port.sender?.frameId!==0){
+    port.disconnect()
+    return
+  }
+  let connected=true
+  port.onDisconnect.addListener(()=>{connected=false})
+  const send=message=>{if(connected)port.postMessage(message)}
+  const start=message=>{
+    port.onMessage.removeListener(start)
+    if(message.type!=='distribute'){port.disconnect();return}
+    deliverArticle(message,(percent,label)=>send({progress:{percent,label}}))
+      .then(result=>send({result}),error=>send({result:{error:error.message}}))
+  }
+  port.onMessage.addListener(start)
+})
 chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
-  if (!studio.has(sender.origin) || sender.frameId!==0 || message.type!=='distribute') return
-  distribute(message).then(url=>reply({url}),err=>reply({error:err.message}))
+  if (!studio.has(sender.origin) || sender.frameId!==0) return
+  if(message.type==='capabilities'){reply({platforms:['wechat','csdn','juejin'],quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
+  if(message.type==='openLinkedDraft'){
+    openLinkedDraft(message.platform,message.url,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
+    return true
+  }
+  if(message.type==='wechatOpenEditor'){
+    openWechatEditor(message.mediaId,message.title,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
+    return true
+  }
+  if(message.type==='wechatStart'){
+    try{startWechatJob(message,sender.origin);reply({accepted:true})}
+    catch(error){reply({error:error.message})}
+    return
+  }
+  if(message.type==='wechatStatus'){
+    wechatJobStatus(message.taskId,sender.origin).then(reply,()=>reply({error:'无法读取公众号任务回执'}))
+    return true
+  }
+  if(message.type!=='distribute')return
+  deliverArticle(message).then(reply,err=>reply({error:err.message}))
+
   return true
 })
