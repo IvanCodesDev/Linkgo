@@ -1,4 +1,6 @@
+import {mathToken,formulas} from './formulaSyntax'
 import {Marked} from 'marked'
+import {markdownLanguage} from '@codemirror/lang-markdown'
 import TurndownService from 'turndown'
 import hljs from 'highlight.js/lib/core'
 import javascript from 'highlight.js/lib/languages/javascript'
@@ -12,8 +14,8 @@ import {cleanBody, type Draft} from './data'
 
 for(const [name,language] of Object.entries({javascript,typescript,python,json,css,xml,bash}))hljs.registerLanguage(name,language)
 const escapeHtml=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-const parser=new Marked({gfm:true,renderer:{
-  html({text}){return /^<table[\s>]/i.test(text)||/^<\/?(?:u|mark|sup|sub|del)>$/i.test(text)?text:escapeHtml(text)},
+const parser=new Marked({extensions:[mathToken],gfm:true,breaks:true,renderer:{
+  html({text}){return /^<(?:table|h[1-6])[\s>]/i.test(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del)>$/i.test(text)?text:escapeHtml(text)},
   checkbox({checked}){return '<span class="md-check">'+(checked?'☑':'☐')+'</span> '},
   code({text,lang}){
     const language=lang?.split(/\s/)[0]||''
@@ -25,16 +27,36 @@ const parser=new Marked({gfm:true,renderer:{
 const converter=new TurndownService({headingStyle:'atx',codeBlockStyle:'fenced',bulletListMarker:'-'})
 converter.keep(['u','mark','sup','sub','del','table'])
 
-export function pastedMarkdown(html:string,sourceUrl?:string){
+export function pastedMarkdown(html:string,sourceUrl?:string,plainText?:string){
   const fragment=document.createElement('template')
   fragment.innerHTML=html
+  for(const node of fragment.content.querySelectorAll('[role="heading"][aria-level]')){
+    const level=node.getAttribute('aria-level')!
+    if(!/^[1-6]$/.test(level))continue
+    const heading=document.createElement('h'+level)
+    heading.append(...node.childNodes)
+    node.replaceWith(heading)
+  }
+  // Some source editors copy highlighted spans as HTML, but put the actual Markdown in text/plain.
+  const clipboard=fragment.content
+  const editorLines=clipboard.querySelector('.cm-line,.CodeMirror-line,.view-lines .view-line,.cledit-section')
+  if(plainText && (editorLines || !clipboard.querySelector('h1,h2,h3,h4,h5,h6,img,table,ol,ul,pre code'))
+    && /^ {0,3}#{1,6}[ \t]+\S/m.test(plainText)){
+    return plainText.replace(/\r\n?/g,'\n')
+  }
+  // Preserve block boundaries before sanitizing tags that have no styling in LinkGo.
+  for(const block of fragment.content.querySelectorAll('section,article,header,main,figure,figcaption')){
+    const div=document.createElement('div')
+    div.append(...block.childNodes)
+    block.replaceWith(div)
+  }
   const origin=fragment.content.querySelector('base[href]')?.getAttribute('href')||sourceUrl
   const base=origin && /^https?:\/\//i.test(origin)?origin:undefined
   for(const node of fragment.content.querySelectorAll('img,a[href]')){
     const image=node.tagName==='IMG'
     const attr=image?'src':'href'
     const src=(image && (node.getAttribute('data-original')||node.getAttribute('data-src')||node.getAttribute('data-actualsrc'))) || node.getAttribute(attr)
-    if(!src)continue
+    if(!src || (image && /^\/_linkgo\/files\/image\/[\da-f-]+$/.test(src)))continue
     try {
       const url=new URL(src.startsWith('//')?'https:'+src:src,base)
       if(['https:','http:'].includes(url.protocol))node.setAttribute(attr,url.href)
@@ -48,7 +70,54 @@ export function pastedMarkdown(html:string,sourceUrl?:string){
       pre.replaceChildren(code)
     }
   }
-  return converter.turndown(cleanBody(fragment.innerHTML))
+  const protectedMath=new Map<string,string>()
+  function protect(tex:string){
+    const key='LINKGOMATH'+crypto.randomUUID().replaceAll('-','')
+    protectedMath.set(key,tex)
+    return key
+  }
+  for(const formula of fragment.content.querySelectorAll('.katex')){
+    const tex=formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent
+    if(tex){
+      const delimiter=formula.closest('.katex-display')?'$$':'$'
+      formula.replaceWith(protect(delimiter+tex+delimiter))
+    }
+  }
+  const walker=document.createTreeWalker(fragment.content,NodeFilter.SHOW_TEXT)
+  while(walker.nextNode()){
+    const node=walker.currentNode as Text
+    if(!node.parentElement?.closest('pre,code'))node.data=node.data.replace(formulas(),match=>protect(match))
+  }
+  let source=converter.turndown(cleanBody(fragment.innerHTML))
+  for(const [key,tex] of protectedMath)source=source.replaceAll(key,()=>tex)
+  return source
+}
+
+// Preserve authored whitespace and heading syntax. Only image destinations need to change in transit.
+export function distributionMarkdown(source:string|undefined,html:string){
+  if(source===undefined)return pastedMarkdown(html)
+  const fragment=document.createElement('template')
+  fragment.innerHTML=html
+  const images=Array.from(fragment.content.querySelectorAll('img'))
+  if(!images.length)return source
+  const edits:{from:number,to:number,insert:string}[]=[]
+  let imageIndex=0
+  markdownLanguage.parser.parse(source).iterate({enter(node){
+    if(node.name!=='Image')return
+    const image=images[imageIndex++]
+    if(!image)return
+    const url=node.node.getChild('URL')
+    if(url)edits.push({from:url.from,to:url.to,insert:image.getAttribute('src')!})
+    else{
+      const alt=image.alt.replace(/[\\\[\]]/g,'\\$&')
+      edits.push({from:node.from,to:node.to,insert:'!['+alt+']('+image.getAttribute('src')+')'})
+    }
+    return false
+  }})
+  if(imageIndex!==images.length)return pastedMarkdown(html)
+  let result=source
+  for(const {from,to,insert} of edits.reverse())result=result.slice(0,from)+insert+result.slice(to)
+  return result
 }
 
 // Local images keep a short reference in the editable source and the actual bytes in the saved HTML.
@@ -63,7 +132,7 @@ export function openMarkdown(draft:Draft){
     images.set(ref,src)
     image.setAttribute('src',ref)
   }
-  return {source:draft.markdown??converter.turndown(content.innerHTML),images}
+  return {source:draft.markdown??pastedMarkdown(content.innerHTML),images}
 }
 export function renderMarkdown(source:string,images:Map<string,string>){
   const template=document.createElement('template')
@@ -94,4 +163,28 @@ export function renderMarkdown(source:string,images:Map<string,string>){
     }
   }
   return template.innerHTML
+}
+
+export function renderDraftBody(article:Draft){
+  return article.markdown===undefined?cleanBody(article.body):renderMarkdown(article.markdown,openMarkdown(article).images)
+}
+
+// Check the converted payload against the rendered article, including repeated titles in document order.
+export function checkHeadingStructure(expected:DocumentFragment,markdown:string){
+  const selector='h1,h2,h3,h4,h5,h6'
+  if(!expected.querySelector(selector))return
+  const rendered=document.createElement('template')
+  rendered.innerHTML=renderMarkdown(markdown,new Map())
+  function headings(fragment:DocumentFragment){
+    return Array.from(fragment.querySelectorAll(selector),node=>{
+      const copy=node.cloneNode(true) as HTMLElement
+      for(const image of copy.querySelectorAll('img'))image.replaceWith(image.alt)
+      return node.tagName+' '+copy.textContent?.replace(/\s+/g,' ').trim()
+    })
+  }
+  const before=headings(expected)
+  const after=headings(rendered.content)
+  if(before.length!==after.length||before.some((heading,i)=>after[i]!==heading)){
+    throw new Error('转换后的标题层级或内容与原稿不一致，已停止发送')
+  }
 }

@@ -1,3 +1,4 @@
+import {ArticleBody} from './ArticleBody'
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {EditorState} from '@codemirror/state'
 import {EditorView, highlightSpecialChars, keymap, placeholder} from '@codemirror/view'
@@ -99,7 +100,7 @@ export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change
       EditorView.domEventHandlers({paste(event,v){
         const html=event.clipboardData?.getData('text/html')
         if(html){
-          const source=pastedMarkdown(html,event.clipboardData?.getData('text/uri-list'))
+          const source=pastedMarkdown(html,event.clipboardData?.getData('text/uri-list'),event.clipboardData?.getData('text/plain'))
           if(source){
             event.preventDefault()
             v.dispatch(v.state.replaceSelection(source))
@@ -186,7 +187,7 @@ export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change
     <input ref={picker} type="file" hidden onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';if(cm.current)void addFiles(files,cm.current,replacement.current);replacement.current=null}}/>
     <div className={'md-panes'+(mode==='分栏'?' paired':'')}>
       <div ref={host} className="md-source" hidden={mode==='预览'}/>
-      {mode!=='编辑'&&<div className="md-preview article-body" aria-label="文章预览" dangerouslySetInnerHTML={{__html:draft.body}}/>}
+      {mode!=='编辑'&&<ArticleBody body={draft.body} className="md-preview" label="文章预览"/>}
     </div>
     <div className="md-foot"><div className="history-controls">
       {mode!=='预览'&&<><button aria-label="撤销" onClick={()=>run(undo)}><Undo2/></button><button aria-label="重做" onClick={()=>run(redo)}><Redo2/></button></>}

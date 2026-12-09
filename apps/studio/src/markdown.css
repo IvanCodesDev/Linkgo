@@ -13,10 +13,15 @@
 .md-source .cm-line { padding:0 2px }
 .md-source .cm-placeholder { color:#8695a2 }
 .article-body { font-size:15px; line-height:1.85; overflow-wrap:anywhere; color:#283644 }
-.article-body :is(h1,h2,h3,h4,h5,h6) { line-height:1.45; margin:1.1em 0 .48em; font-weight:650 }
+.article-body :is(h1,h2,h3,h4,h5,h6) { line-height:1.45; margin:1.45em 0 .55em; font-weight:650 }
+.article-body :is(h1,h2,h3,h4,h5) + :is(h2,h3,h4,h5,h6) { margin-top:.65em }
 .studio .article-body h1 { font-size:1.65em }
 .studio .article-body h2 { font-size:1.4em }
 .studio .article-body h3 { font-size:1.18em }
+.studio .article-body h4 { font-size:1.12em }
+.studio .article-body h5 { font-size:1.06em }
+.studio .article-body h6 { font-size:1em }
+.studio .article-body strong { font-size:inherit; font-weight:700 }
 .article-body > :first-child { margin-top:0 }
 .article-body p { margin:0 0 .9em }
 .article-body :is(ol,ul) { padding-left:1.65em; margin:.55em 0 1em }
@@ -82,3 +87,4 @@
   .md-tools .tool-section { margin-left:0; width:26px; padding-left:2px }
 }
 .upload-status { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#657688; font-size:12px; margin:0 10px }
+.article-body img.math-inline {display:inline-block;vertical-align:middle;margin:0;border-radius:0;max-width:100%} .article-body img.math-display {display:block;margin:1em auto;border-radius:0;max-width:100%}
