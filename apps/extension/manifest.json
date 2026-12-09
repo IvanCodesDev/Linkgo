@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "LinkGo 掘金草稿",
+  "name": "LinkGo 文章分发",
   "version": "0.2.0",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0eV19LS7ja5XGxoiuNIbytSOeTaWQ1ionTzJI9sX6SeiXx5hdLg7emDwxjvGyeszmjKIE1laysmMKlq9T0Iks9261SPSZbBUC5A4oOb9Yf+sWMo6AQovUXo60M9mEHIvnC1JmF6nh3xq9FfyW6FWHI8xwexvkQQMKTrW8D9N8tdxRvOy4ovscnI9zvbQvxmtHeHI7auYTM0CQeO6AVkCiObOoX9FYKPU/elzL8Lq//e3wBWe8+SovyWHn5evhVu2lB/smvdl/UoZWw+lvSdcrVkAi58qA5/PIfPPO6OKydvaztI2DpauZFWfOndjLTc/gk9mQQXauuKiUlWu25jB6wIDAQAB",
   "background": {
@@ -25,5 +25,18 @@
   },
   "permissions": [
     "scripting"
-  ]
+  ],
+  "icons": {
+    "16": "icons/linkgo-16.png",
+    "32": "icons/linkgo-32.png",
+    "48": "icons/linkgo-48.png",
+    "128": "icons/linkgo-128.png"
+  },
+  "action": {
+    "default_icon": {
+      "16": "icons/linkgo-16.png",
+      "32": "icons/linkgo-32.png",
+      "48": "icons/linkgo-48.png"
+    }
+  }
 }
