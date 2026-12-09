@@ -21,7 +21,10 @@
     "https://editor.csdn.net/*",
     "https://cloud.tencent.com/*",
     "https://developer.cloud.tencent.com/*",
-    "https://blog.51cto.com/*"
+    "https://blog.51cto.com/*",
+    "https://zhuanlan.zhihu.com/*",
+    "https://xie.infoq.cn/*",
+    "https://creator.xiaohongshu.com/*"
   ],
   "externally_connectable": {
     "matches": [
