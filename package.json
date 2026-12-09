@@ -1,0 +1,8 @@
+{
+  "name": "inkygo",
+  "private": true,
+  "scripts": {
+    "setup": "npm ci --prefix apps/studio",
+    "dev": "node apps/studio/scripts/dev.mjs"
+  }
+}
