@@ -88,3 +88,15 @@
 }
 .upload-status { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#657688; font-size:12px; margin:0 10px }
 .article-body img.math-inline {display:inline-block;vertical-align:middle;margin:0;border-radius:0;max-width:100%} .article-body img.math-display {display:block;margin:1em auto;border-radius:0;max-width:100%}
+
+.article-body mark[class^="notion-tone-"] { background:transparent; color:var(--notion-ink,inherit) }
+.article-body mark[class$="_background"] { color:inherit; background:var(--notion-paper) }
+.article-body .notion-tone-gray, .article-body .notion-tone-gray_background { --notion-ink:#787774; --notion-paper:#f1f1ef }
+.article-body .notion-tone-brown, .article-body .notion-tone-brown_background { --notion-ink:#9f6b53; --notion-paper:#f4eeee }
+.article-body .notion-tone-orange, .article-body .notion-tone-orange_background { --notion-ink:#d9730d; --notion-paper:#fbecdd }
+.article-body .notion-tone-yellow, .article-body .notion-tone-yellow_background { --notion-ink:#b48b18; --notion-paper:#fbf3db }
+.article-body .notion-tone-green, .article-body .notion-tone-green_background { --notion-ink:#448361; --notion-paper:#edf3ec }
+.article-body .notion-tone-blue, .article-body .notion-tone-blue_background { --notion-ink:#337ea9; --notion-paper:#e7f3f8 }
+.article-body .notion-tone-purple, .article-body .notion-tone-purple_background { --notion-ink:#9065b0; --notion-paper:#f4f0f7 }
+.article-body .notion-tone-pink, .article-body .notion-tone-pink_background { --notion-ink:#c14c8a; --notion-paper:#f9eef3 }
+.article-body .notion-tone-red, .article-body .notion-tone-red_background { --notion-ink:#c4554d; --notion-paper:#fdebec }

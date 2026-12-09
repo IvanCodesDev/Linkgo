@@ -10,6 +10,7 @@ import {Choice} from './Choice'
 import {openMarkdown,renderMarkdown,pastedMarkdown} from './markdown'
 import type {Draft} from './data'
 
+import {notionPaste} from './notionPaste'
 import {ToolGroup} from './ToolGroup'
 import {Resources,type Resource} from './Resources'
 import {storeFile,kindOf,fileMarkup,articleResources,type FileKind} from './articleFiles'
@@ -91,6 +92,8 @@ export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change
     finally{uploading.current=false;insertion.current=null;if(cm.current===view)setUploadStatus('')}
   }
   useLayoutEffect(()=>{
+    const pastes=new Set<{from:number,to:number}>()
+    let pasteQueue=Promise.resolve()
     const view=new EditorView({parent:host.current!,state:EditorState.create({doc:initial.source,extensions:[
       keymap.of([{key:'Mod-b',run:v=>{wrap(v,'**','**','粗体');return true}},{key:'Mod-i',run:v=>{wrap(v,'*','*','斜体');return true}},...markdownKeymap]),
       // Let the editable DOM paint the native caret, including at column zero on empty lines.
@@ -98,6 +101,28 @@ export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change
       keymap.of([...defaultKeymap,...historyKeymap]),markdown(),EditorView.lineWrapping,placeholder('开始写作…'),
       EditorView.contentAttributes.of({'aria-label':'文章正文','aria-multiline':'true',spellcheck:'false'}),
       EditorView.domEventHandlers({paste(event,v){
+        const importPaste=event.clipboardData && notionPaste(event.clipboardData)
+        if(importPaste){
+          event.preventDefault()
+          const {from,to}=v.state.selection.main
+          const range={from,to}
+          pastes.add(range)
+          pasteQueue=pasteQueue.then(async()=>{
+            if(cm.current!==v)return
+            setUploadStatus('正在导入 Notion 内容…')
+            try{
+              const {source,failed,linked}=await importPaste()
+              if(cm.current!==v)return
+              const cursor=v.state.selection.main
+              if(source)v.dispatch({annotations:isolateHistory.of('full'),changes:{...range,insert:source},
+                selection:cursor.from===range.from&&cursor.to===range.to?{anchor:range.from+source.length}:undefined})
+              if(failed)callbacks.current.notify(failed+' 张 Notion 图片未存入草稿，请检查图片访问权限或网络后重试。')
+              else if(linked)callbacks.current.notify(linked+' 张图片已通过 Notion 原文链接显示，查看这些图片需要联网。')
+            }catch{if(cm.current===v)callbacks.current.notify('导入 Notion 内容失败，请重新粘贴。')}
+            finally{pastes.delete(range);if(cm.current===v)setUploadStatus('')}
+          })
+          return true
+        }
         const html=event.clipboardData?.getData('text/html')
         if(html){
           const source=pastedMarkdown(html,event.clipboardData?.getData('text/uri-list'),event.clipboardData?.getData('text/plain'))
@@ -120,6 +145,10 @@ export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change
       }}),
       EditorView.updateListener.of(change=>{
         if(change.docChanged){
+          for(const range of pastes){
+            range.from=change.changes.mapPos(range.from,1)
+            range.to=Math.max(range.from,change.changes.mapPos(range.to,-1))
+          }
           if(insertion.current){
             const from=change.changes.mapPos(insertion.current.from,1)
             insertion.current={from,to:Math.max(from,change.changes.mapPos(insertion.current.to,-1))}

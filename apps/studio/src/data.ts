@@ -26,7 +26,7 @@ export const platforms = [
   ['obsidian','Obsidian','obsidian.svg']
 ] as const
 export type Draft = { id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string }
-export const cleanBody = (value: string) => DOMPurify.sanitize(value, {ALLOWED_TAGS:['p','div','br','strong','b','em','i','u','ul','ol','li','blockquote','h1','h2','h3','h4','h5','h6','del','s','hr','pre','code','table','thead','tbody','tr','th','td','a','img','span','video','audio','mark','sup','sub'], ALLOWED_ATTR:['href','src','alt','class','align','start','colspan','rowspan','data-local-image','controls','preload','download']})
+export const cleanBody = (value: string) => DOMPurify.sanitize(value, {ALLOWED_TAGS:['p','div','br','strong','b','em','i','u','ul','ol','li','blockquote','h1','h2','h3','h4','h5','h6','del','s','hr','pre','code','details','summary','table','thead','tbody','tr','th','td','a','img','span','video','audio','mark','sup','sub'], ALLOWED_ATTR:['href','src','alt','class','align','start','colspan','rowspan','data-local-image','controls','preload','download']})
 export const freshDraft = (): Draft => ({ id: crypto.randomUUID(), title: '', body: '', targets: [] })
 const sample: Draft = {id:'city-walk',title:'城市散步指南',targets:['wechat','csdn'],body:`<p>在快节奏的城市里，散步是一种温柔的抵达方式。它让我们放慢脚步，用更细腻的视角重新观察熟悉的街区，发现日常中被忽略的建筑、光影与生活细节。</p><p><img src="/assets/city-walk.webp" alt="树影洒落在街边的拱廊与路灯上"></p><p>这份城市散步指南，精选了几条适合步行的路线，串联起老建筑、街角小店与城市公园。无需刻意规划，只需一双舒适的鞋，就能在城市中遇见意料之外的风景。</p>`}
 export const storageKey = 'linkgo.studio.drafts.v1'

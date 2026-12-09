@@ -15,7 +15,7 @@ import {cleanBody, type Draft} from './data'
 for(const [name,language] of Object.entries({javascript,typescript,python,json,css,xml,bash}))hljs.registerLanguage(name,language)
 const escapeHtml=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
 const parser=new Marked({extensions:[mathToken],gfm:true,breaks:true,renderer:{
-  html({text}){return /^<(?:table|h[1-6])[\s>]/i.test(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del)>$/i.test(text)?text:escapeHtml(text)},
+  html({text}){return /^<mark class="notion-tone-(?:gray|brown|orange|yellow|green|blue|purple|pink|red)(?:_background)?">$/.test(text)||/^<(?:table|details|h[1-6])[\s>]/i.test(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del)>$/i.test(text)?text:escapeHtml(text)},
   checkbox({checked}){return '<span class="md-check">'+(checked?'☑':'☐')+'</span> '},
   code({text,lang}){
     const language=lang?.split(/\s/)[0]||''
@@ -25,7 +25,15 @@ const parser=new Marked({extensions:[mathToken],gfm:true,breaks:true,renderer:{
   }
 }})
 const converter=new TurndownService({headingStyle:'atx',codeBlockStyle:'fenced',bulletListMarker:'-'})
-converter.keep(['u','mark','sup','sub','del','table'])
+converter.addRule('disclosure',{filter:'details',replacement:(_,node)=>
+  '\n\n'+(node as HTMLElement).outerHTML.replace(/\r?\n/g,'&#10;')+'\n\n'})
+converter.addRule('notionHighlight',{filter:'mark',replacement:(content,node)=>{
+  const tone=Array.from((node as HTMLElement).classList).find(cls=>/^notion-tone-(gray|brown|orange|yellow|green|blue|purple|pink|red)(_background)?$/.test(cls))
+  return (tone?'<mark class="'+tone+'">':'<mark>')+content+'</mark>'
+}})
+converter.addRule('notionTask',{filter:node=>node.nodeName==='SPAN' && node.classList.contains('notion-task-marker'),
+  replacement:(_,node)=>(node.textContent==='[x]'?'[x] ':'[ ] ')})
+converter.keep(['u','mark','sup','sub','del','table','details'])
 
 export function pastedMarkdown(html:string,sourceUrl?:string,plainText?:string){
   const fragment=document.createElement('template')
