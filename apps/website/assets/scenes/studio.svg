@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <radialGradient id="cream" cx=".42" cy=".31" r=".85"><stop stop-color="#fffdf7"/><stop offset=".64" stop-color="#fff5e9"/><stop offset="1" stop-color="#eddccd"/></radialGradient>
+    <linearGradient id="charcoal" x2=".74" y2="1"><stop stop-color="#827878"/><stop offset=".45" stop-color="#61595b"/><stop offset="1" stop-color="#373435"/></linearGradient>
+    <linearGradient id="slate" x2=".85" y2="1"><stop stop-color="#a3b8dd"/><stop offset=".64" stop-color="#91abd2"/><stop offset="1" stop-color="#7998c3"/></linearGradient>
+    <linearGradient id="alloy" x1=".2" x2=".85" y2="1"><stop stop-color="#fbf9f1"/><stop offset=".48" stop-color="#e9e8e2"/><stop offset="1" stop-color="#d9dde0"/></linearGradient>
+    <radialGradient id="cobalt" cx=".33" cy=".27" r=".85"><stop stop-color="#a3caff"/><stop offset=".68" stop-color="#79acee"/><stop offset="1" stop-color="#537fc8"/></radialGradient>
+    <radialGradient id="rose" cx=".38" cy=".37" r=".8"><stop stop-color="#ffd9d8"/><stop offset=".7" stop-color="#ffc4cc"/><stop offset="1" stop-color="#efb0c0"/></radialGradient>
+    <radialGradient id="blue" cx=".4" cy=".34" r=".81"><stop stop-color="#afd9fa"/><stop offset=".72" stop-color="#8ac4f2"/><stop offset="1" stop-color="#72b0e4"/></radialGradient>
+    <linearGradient id="honey" x2=".6" y2="1"><stop stop-color="#ffe79b"/><stop offset=".6" stop-color="#ffd065"/><stop offset="1" stop-color="#f3b24c"/></linearGradient>
+    <linearGradient id="page" x2=".7" y2="1"><stop stop-color="#fff"/><stop offset=".65" stop-color="#fffbf3"/><stop offset="1" stop-color="#e9ded6"/></linearGradient>
+    <radialGradient id="blush"><stop stop-color="#ffab9a" stop-opacity=".8"/><stop offset="1" stop-color="#ffb2ac" stop-opacity="0"/></radialGradient>
+    <g id="cheeks" fill="url(#blush)"><ellipse cx="-18" cy="7" rx="10" ry="5.5"/><ellipse cx="18" cy="6" rx="10" ry="5.5"/></g>
+    <g id="plane" stroke-linejoin="round">
+      <path fill="#6aa2b5" d="M0 8 26 0 16 19l-5-7-4 3-1-5Z"/>
+      <path fill="#b8d9dc" d="M6 10 24 2 11 12l-4 3Z"/><path d="m11 12 5 7 2-5" fill="#88b6bd"/>
+    </g>
+  </defs>
+
+  <g id="bookshelf">
+    <g transform="translate(227 133) rotate(-2)">
+      <path fill="#f5a27a" d="M8 2 111 0q5 1 3 5L32 9q-6 7 0 14l82-1q4 3-1 6L11 29Q-4 27 0 12Q1 5 8 2Z"/>
+      <path fill="url(#page)" d="m31 7 79-2-1 16-79 3q-7-10 1-17Z"/>
+      <path d="m39 14 62-2" stroke="#ecdfd1" stroke-width="2"/>
+    </g>
+    <g transform="translate(217 104) rotate(2)">
+      <path fill="#ff9a60" d="M9 0h99q12 2 13 15 0 13-12 16L7 30Q-5 29-3 15-2 3 9 0Z"/>
+      <path fill="#ffb98a" d="M18 3q-8 13 0 25h8q-8-13 0-25Z"/>
+    </g>
+    <g transform="translate(201 78) rotate(-1)">
+      <path fill="#6eafea" d="M10 0h113q5 2 1 5l-15 2v15h17q5 3 0 6L11 30Q-3 29-3 14-2 3 10 0Z"/>
+      <path fill="url(#page)" d="m69 6 52-1-1 17-52 .5q-7-7 1-17Z"/>
+      <path fill="none" stroke="#b6d6f6" stroke-width="3" d="M17 3q-7 12 0 23"/>
+    </g>
+    <g transform="translate(241 79)">
+      <path d="M6-26q-18-18-13-36 5-15 15 0 7 13 6 34m2 2q1-19 14-27 13-4 8 9-5 13-19 20" fill="#67bf83"/>
+      <path d="m-2-49 12 22m18-16-12 16" stroke="#48a76a" stroke-width="2" fill="none"/>
+      <path d="m-14-27 47-1-6 24q-2 5-11 5H0q-7-1-9-8Z" fill="url(#cobalt)"/>
+    </g>
+    <path d="M-12 167q-8-15-2-25 4-4 9 4-3-19 5-22 10-3 12 20 4-15 11-11 7 7-2 32Z" fill="#74c78e"/>
+  </g>
+  <g id="dev-laptop">
+    <path d="m127 170 27-11 115 3 6 9q-1 4-9 5l-126 4q-13 0-13-10Z" fill="#b1bbc5"/>
+    <path d="m155 163 18-56q2-8 12-8l96-3q13 0 10 12l-16 58q-1 8-12 9l-111 2Z" fill="url(#alloy)" stroke="#fffaf6" stroke-width="2.4"/>
+    <g fill="none" stroke="#e98e43" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"><path d="m212 132-8 8 8 6m20-15 8 7-8 8m-7-17-6 20"/></g>
+    <path d="m160 171 103-3" fill="none" stroke="#c8ccd0" opacity=".6"/>
+  </g>
+  <g id="writing-desk">
+    <g transform="translate(217 5) rotate(7)">
+      <rect x="-4" y="4" width="78" height="65" rx="5" fill="#efbab7" opacity=".55"/>
+      <rect width="78" height="64" rx="5" fill="#fffbf5"/><rect x="8" y="11" width="62" height="43" rx="3" fill="#d0e6f9"/>
+      <circle cx="57" cy="22" r="7" fill="#ffda72"/><path d="m9 49 19-19 16 14 10-9 15 13v5H9Z" fill="#98c9ec"/>
+      <path d="m18 53 22-16 24 16Z" fill="#77b7e4"/><path d="m27-6 21 1-1 10-20-1Z" fill="#ffb773"/>
+    </g>
+    <g transform="translate(258 96)">
+      <path d="M23 8q19-8 19 7t-19 15" stroke="#e4d7c8" stroke-width="5" fill="none"/>
+      <path d="M-12 3q18-7 40-1l-3 28q-1 10-16 10-17 0-18-12Z" fill="url(#cream)" stroke="#ecdfd1" stroke-width="1.5"/>
+      <ellipse cx="8" cy="4" rx="18" ry="4" fill="#655044"/><g fill="#cabca8"><circle cx="0" cy="17" r="1.7"/><circle cx="15" cy="23" r="2"/><circle cx="5" cy="30" r="1.5"/></g>
+    </g>
+    <path d="M14 155q-16-18-9-22 6-3 14 9-5-23 3-23 9 0 10 21 9-15 14-10 6 6-8 24Z" fill="#ffd166"/>
+  </g>
+  <g id="notebook" stroke-linejoin="round">
+    <path d="M110 157q41-29 81-13 34-30 78 6l5 9q0 4-8 5l-44 2q-6 7-14 7l-9-1q-4-1-6-4l-61 8q-9 1-12-4l-10-9Z" fill="url(#honey)" stroke="#f3ba59" stroke-width="1.4"/>
+    <path d="M114 154q30-27 69-18l21 27q-34-9-73 5Z" fill="url(#page)" stroke="#eadfd5" stroke-width="1.3"/>
+    <path d="M183 136q14-20 43-16 20 1 43 33-38-2-65 10Z" fill="url(#page)" stroke="#eadfd5" stroke-width="1.3"/>
+    <path d="M130 170q33-7 63-6m21-1q26-6 49-6" fill="none" stroke="#dbccba" stroke-width="1.3"/>
+    <path d="m221 164 4 7 4-6" fill="#eaa481"/>
+  </g>
+  <g id="writer-hand">
+    <path d="m142 104 24 29" fill="none" stroke="#3c70b1" stroke-width="8" stroke-linecap="round"/>
+    <path d="m141 103 22 26" fill="none" stroke="#75aeec" stroke-width="5" stroke-linecap="round"/>
+    <path d="m164 132 11 10-6-13Z" fill="#e7bc89"/><path d="m170 138 5 4-2-6Z" fill="#354250"/>
+    <path d="M132 124q9-9 19-7 8 1 8 10-2 8-12 10-11 2-15-4Z" fill="#609ed0" stroke="#528fbf" stroke-width="2" stroke-linecap="round"/>
+  </g>
+
+</svg>
