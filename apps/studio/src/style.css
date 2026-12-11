@@ -126,3 +126,7 @@ dialog form input { width: 100%; padding: 7px }
 .studio :is(button,a,summary):focus-visible { text-decoration:underline; text-underline-offset:3px }
 .studio .platform input:focus-visible + .box { border-color:#697a88 }
 
+.cover-upload {display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:5px 0;font-size:13px;color:#546776}
+.cover-upload img {width:56px;height:36px;object-fit:cover;border-radius:6px}
+.cover-upload button {color:inherit;background:transparent;padding:3px 0;border:0;font:inherit;cursor:pointer}
+.cover-upload button:disabled {opacity:.55}

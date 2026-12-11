@@ -1,3 +1,4 @@
+import {CoverUpload} from './CoverUpload'
 import {Choice} from './Choice'
 import {useEffect, useState} from 'react'
 import type {Draft} from './data'
@@ -32,7 +33,7 @@ export function useImageCheck(sources:string[]) {
   return {retry:()=>{setResult(undefined);setAttempt(n=>n+1)},checking:sources.length>0&&result?.sources!==sources,failed:result?.sources===sources?result.failed:[]}
 }
 
-export function ArticleOptions({article,images,update}:{article:Draft,images:ArticleImage[],update:(change:Partial<Draft>)=>void}){
+export function ArticleOptions({article,images,update,onBusy}:{onBusy:(busy:boolean)=>void,article:Draft,images:ArticleImage[],update:(change:Partial<Draft>)=>void}){
   const covers=images.filter((image,index)=>image.src && images.findIndex(other=>other.src===image.src)===index)
   return <details className="article-options">
     <summary>摘要与封面<span className="muted">{article.excerpt||article.cover?'已设置':'选填'}</span></summary>
@@ -42,7 +43,7 @@ export function ArticleOptions({article,images,update}:{article:Draft,images:Art
         ['','无封面'],...(article.cover&&!covers.some(i=>i.src===article.cover)?[[article.cover,'当前封面']]:[]),
         ...covers.map(image=>[image.src,'正文第 '+(images.indexOf(image)+1)+' 张图'+(image.alt?' · '+image.alt:'')])
       ]}/></div>
-      {article.cover&&<img className="cover-swatch" src={article.cover} alt="所选封面"/>}
+      <CoverUpload key={article.id} cover={article.cover} onChange={cover=>update({cover})} onBusy={onBusy}/>
     </div>
   </details>
 }

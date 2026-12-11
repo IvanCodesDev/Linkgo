@@ -70,7 +70,8 @@ function ArticleSteps({page,article,update}:{page:'content'|'targets',article:Dr
   const sources=useMemo(()=>[...info.pictures.map(image=>image.src),...(article.cover?[article.cover]:[])],[info,article.cover])
   const check=useImageCheck(sources)
   const hasContent=Boolean(article.title.trim()&&(info.text||info.count))
-  const ready=hasContent&&!check.checking&&!check.failed.length
+  const [coverBusy,setCoverBusy]=useState(false)
+  const ready=!coverBusy&&hasContent&&!check.checking&&!check.failed.length
   const problems=info.pictures.flatMap((image,index)=>check.failed.includes(image.src)?['正文第 '+(index+1)+' 张图片无法读取']:[])
   if(article.cover && check.failed.includes(article.cover))problems.push('封面图片无法读取')
   const report=<div className="image-report" aria-live="polite">
@@ -95,7 +96,7 @@ function ArticleSteps({page,article,update}:{page:'content'|'targets',article:Dr
   if(page==='content')return <section className="sheet reading"><article>
     <h2>{article.title||'未命名文章'}</h2><div className="meta"><span>工作台草稿</span><span><Photo/>{info.count} 张图片</span>{info.files>0&&<span>{info.files} 个媒体或附件</span>}</div>
     <ArticleBody body={article.body}/></article>
-    <ArticleOptions article={article} images={info.pictures} update={update}/>
+    <ArticleOptions onBusy={setCoverBusy} article={article} images={info.pictures} update={update}/>
     {report}
     {!hasContent&&<p className="subline">请先补全文章标题和正文。</p>}
     <footer><a href={'#editor/'+article.id}>继续编辑</a>{ready&&<a className="action-btn" href={'#targets/'+article.id}>选择目标平台<ArrowRight/></a>}</footer>
