@@ -1,4 +1,4 @@
-export async function imageFile(source:string){
+export async function imageFile(source:string,svgScale=2){
   const sourceUrl=new URL(source,location.href)
   if(sourceUrl.protocol==='https:' && /(^|\.)csdnimg\.cn$/.test(sourceUrl.hostname))return sourceUrl.href
   const response=await fetch(source,{credentials:'same-origin',referrerPolicy:'no-referrer'})
@@ -11,7 +11,7 @@ export async function imageFile(source:string){
     image.src=blobUrl
     await image.decode()
     const canvas=document.createElement('canvas')
-    const scale=blob.type.startsWith('image/svg+xml')?2:1
+    const scale=blob.type.startsWith('image/svg+xml')?svgScale:1
     canvas.width=image.naturalWidth*scale
     canvas.height=image.naturalHeight*scale
     canvas.getContext('2d')!.drawImage(image,0,0,canvas.width,canvas.height)

@@ -17,10 +17,10 @@ type ExtensionRuntime = {
   lastError?:{message?:string}
 }
 
-async function imageSource(src:string,platform:Target){
+async function imageSource(src:string,platform:Target,isFormula:boolean){
   if(platform==='wechat' && src.startsWith('data:image/svg+xml')){
     const {imageFile}=await import('./sendWechat')
-    const blob=await imageFile(src)
+    const blob=await imageFile(src,isFormula?1:2)
     if(typeof blob!=='string')return readImage(blob)
   }
   const url=new URL(src,location.href)
@@ -191,7 +191,7 @@ export async function deliver(task:LocalTask,platform:Target,confirmedNoDraft=fa
     const fragment=document.createElement('template')
     progress({percent:8,label:'准备正文'})
     const body=renderDraftBody(article)
-    fragment.innerHTML=platform==='wechat'?(await import('./formulaBody')).formulaBody(body):body
+    fragment.innerHTML=platform==='wechat'?(await import('./formulaBody')).formulaBody(body,'wechat'):body
     if(platform==='wechat'){
       for(const el of fragment.content.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')){
         el.style.cssText='display:block;font-weight:600;line-height:1.45;margin:1.4em 0 .6em;font-size:'+['1.65em','1.4em','1.2em','1.12em','1.06em','1em'][Number(el.tagName.slice(1))-1]
@@ -205,11 +205,16 @@ export async function deliver(task:LocalTask,platform:Target,confirmedNoDraft=fa
       if(!markers.has(src))markers.set(src,'linkgoasset'+crypto.randomUUID().replaceAll('-',''))
       return markers.get(src)!
     }
-    for(const image of fragment.content.querySelectorAll('img'))image.setAttribute('src',marker(image.getAttribute('src')||''))
+    const formulas=new Set<string>()
+    for(const image of fragment.content.querySelectorAll('img')){
+      const src=image.getAttribute('src')||''
+      if(platform==='wechat' && image.matches('.math-inline[width],.math-display[width]'))formulas.add(src)
+      image.setAttribute('src',marker(src))
+    }
     const cover=article.cover?marker(article.cover):undefined
     let prepared=0
     const images=await Promise.all(Array.from(markers,async ([src,marker])=>{
-      const source=await imageSource(src,platform)
+      const source=await imageSource(src,platform,formulas.has(src))
       progress({percent:10+Math.floor(15*++prepared/markers.size),label:'准备图片 '+prepared+'/'+markers.size})
       return {marker,source}
     }))
