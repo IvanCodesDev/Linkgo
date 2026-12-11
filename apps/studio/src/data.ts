@@ -14,6 +14,7 @@ export const platforms = [
   ['weibo','微博','weibo.png'],
   ['aliyun','阿里云开发者社区','aliyun.svg'],
   ['huawei','华为云开发者社区','huawei.png'],
+  ['primebot','启元机器人开发者社区','primebot.png'],
   ['bilibili','哔哩哔哩','bilibili.svg'],
   ['toutiao','头条号','toutiao.png'],
   ['baijiahao','百家号','baijiahao.png'],
