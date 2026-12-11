@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict'
+import {runInNewContext} from 'node:vm'
+import {test} from 'node:test'
+import {readCtoBlock, ctoLookupBlocked} from '../extension/ctoAccess.mjs'
+import {saveCtoDraft} from '../extension/save51cto.js'
+import {communityDraft} from '../extension/communityDraft.js'
+import {startDelivery, deliveryStatus} from '../extension/deliveryJobs.js'
+
+function pageError(stage, status=567) {
+  const page={document:{title:'',body:{innerText:'请求 ID：9000000000000000001\n由 Tencent Cloud EdgeOne 提供防护'}},
+    performance:{getEntriesByType:()=>[{responseStatus:status}]}}
+  return runInNewContext('('+readCtoBlock.toString()+')('+JSON.stringify(stage)+')',page)
+}
+
+test('separates blocked entry, lookup and reopening, preserving the displayed request ID',()=>{
+  assert.equal(pageError('list',200),null)
+  assert.match(pageError('list'),/草稿箱（HTTP 567）.*请求 ID 9000000000000000001$/)
+  assert.equal(ctoLookupBlocked(pageError('entry')),false)
+  assert.equal(ctoLookupBlocked(pageError('open')),false)
+  assert.equal(ctoLookupBlocked(pageError('verify')),true)
+  assert.equal(ctoLookupBlocked(pageError('list')),true)
+  assert.equal(ctoLookupBlocked('平台拒绝访问草稿箱（HTTP 567），尚未确认保存，请核对平台草稿箱'),true)
+})
+
+const title='测试标题', markdown='## 小节\n\n![图](https://s2.51cto.com/test.png)\n\n```js\n1\n```'
+function writer(fetch){
+  const document={querySelector:selector=>selector.startsWith('meta')?{content:'test-csrf'}:{maxLength:100}}
+  const fn=runInNewContext('('+saveCtoDraft.toString()+')',{
+    document,location:new URL('https://blog.51cto.com/blogger/publish'),fetch,URLSearchParams,AbortSignal,
+  })
+  return mode=>fn(mode,title,markdown,'摘要')
+}
+
+test('one form submission returns the specific draft editor and preserves Markdown',async()=>{
+  let writes=0
+  const call=writer(async (path,options)=>{
+    writes++
+    assert.equal(path,'/blogger/draft')
+    assert.equal(options.method,'POST')
+    assert.equal(options.credentials,'same-origin')
+    assert.equal(options.body.get('did'),'')
+    assert.equal(options.body.get('content'),markdown)
+    assert.equal(options.body.get('abstract'),'摘要')
+    assert.equal(options.body.get('title'),title)
+    return Response.json({status:1,data:{did:'7812'}})
+  })
+  assert.equal((await call('ready')).ready,true)
+  assert.equal(writes,0)
+  assert.equal((await call('save')).url,'https://blog.51cto.com/blogger/draft/7812')
+  assert.equal(writes,1)
+})
+
+test('a refused, interrupted or incomplete save never returns an editor or resends',async()=>{
+  for(const response of [new Response('',{status:567}),Response.json({status:0,data:{did:'7812'},msg:'保存失败'}),
+    Response.json({status:1,data:{did:0}}),new Response('login'),null]){
+    let writes=0
+    const result=await writer(async()=>{writes++;if(!response)throw Error('offline');return response})('save')
+    assert.ok(result.error)
+    assert.equal(result.url,undefined)
+    assert.equal(writes,1)
+  }
+})
+
+test('successful server receipt completes a job without opening the draft list or editor and survives a retry',async()=>{
+  const storage={},tabs=[],modes=[]
+  const entry='https://blog.51cto.com/blogger/publish'
+  globalThis.chrome={storage:{local:{get:async()=>storage,set:async change=>Object.assign(storage,change)}},
+    tabs:{create:async args=>{tabs.push(args);return {id:1}},get:async()=>({url:entry}),remove:async()=>{}},
+    scripting:{executeScript:async({func,args})=>{
+      if(func===readCtoBlock)return [{result:null}]
+      assert.equal(func,saveCtoDraft)
+      modes.push(args[0])
+      return [{result:args[0]==='ready'?{ready:true}:{url:'https://blog.51cto.com/blogger/draft/7812'}}]
+    }}}
+  const input={platform:'51cto',title,markdown,images:[],taskId:'one'}
+  const saved=await communityDraft(input,()=>{})
+  assert.deepEqual(await communityDraft({...input,verifyOnly:true},()=>{}),saved)
+  assert.deepEqual(await communityDraft(input,()=>{}),saved)
+  assert.deepEqual(tabs,[{url:entry,active:false}])
+  assert.deepEqual(modes,['ready','save'])
+})
+
+test('read-only reconciliation of an old image task reports the official block without writing',async()=>{
+  let scripts=0,closed=false
+  globalThis.chrome={storage:{local:{get:async()=>({})}},tabs:{
+    create:async({url,active})=>{assert.equal(active,false);assert.equal(url,'https://blog.51cto.com/creative-center/draft');return {id:7}},
+    get:async()=>({id:7,url:'https://blog.51cto.com/creative-center/draft'}),
+    remove:async()=>{closed=true},
+  },scripting:{executeScript:async({func,args})=>{
+    assert.equal(func,readCtoBlock);scripts++;return [{result:pageError(args[0])}]
+  }}}
+  await assert.rejects(communityDraft({platform:'51cto',title:'测试',markdown:'![图](image1)',
+    images:[{marker:'image1',source:''}],taskId:'old',verifyOnly:true},()=>{}),/草稿箱（HTTP 567）/)
+  assert.equal(scripts,1)
+  assert.equal(closed,true)
+})
+
+test('a blocked writing page closes quietly before submission and never requests a different page',async()=>{
+  const opened=[],calls=[]
+  globalThis.chrome={storage:{local:{get:async()=>({})}},tabs:{
+    create:async args=>{opened.push(args);return {id:4}},get:async()=>({id:4,url:opened[0].url}),remove:async()=>{},
+  },scripting:{executeScript:async({func,args})=>{calls.push(func);return [{result:pageError(args[0])}]}}}
+  await assert.rejects(communityDraft({platform:'51cto',title,markdown,images:[],taskId:'blocked'},()=>{}),/本次正文尚未写入/)
+  assert.deepEqual(calls,[readCtoBlock])
+  assert.deepEqual(opened,[{url:'https://blog.51cto.com/blogger/publish',active:false}])
+})
+
+test('losing the writer tab after sending the form retains an uncertain result',async()=>{
+  let writes=0
+  globalThis.chrome={storage:{local:{get:async()=>({}),set:async()=>{}}},tabs:{
+    create:async()=>({id:4}),get:async()=>({url:'https://blog.51cto.com/blogger/publish'}),remove:async()=>{},
+  },scripting:{executeScript:async({func,args})=>{
+    if(func===readCtoBlock)return [{result:null}]
+    if(args[0]==='ready')return [{result:{ready:true}}]
+    writes++;throw Error('Frame removed')
+  }}}
+  await assert.rejects(communityDraft({platform:'51cto',title,markdown,images:[],taskId:'uncertain'},()=>{}),/尚未确认保存/)
+  assert.equal(writes,1)
+})
+
+test('blocked reconciliation prevents a stale retry and permits read-only recovery',async()=>{
+  const origin='http://localhost:5176', message={platform:'51cto',taskId:'old'}
+  const key='delivery:'+origin+':51cto:old'
+  const values={[key]:{result:{error:pageError('list')},needsCheck:true}}
+  globalThis.chrome={storage:{local:{get:async()=>values,set:async change=>Object.assign(values,change)}}}
+  let attempts=0
+  const saved={url:'https://blog.51cto.com/blogger/draft/7812'}
+  const reconcile=async msg=>{attempts++;assert.equal(msg.verifyOnly,true);return saved}
+  await startDelivery({...message,confirmedNoDraft:true},origin,reconcile)
+  assert.equal(attempts,0)
+  await startDelivery({...message,verifyOnly:true},origin,reconcile)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(attempts,1)
+  assert.deepEqual((await deliveryStatus(message,origin)).result,saved)
+})
