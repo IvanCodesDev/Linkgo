@@ -1,4 +1,4 @@
-import {checkExtension,deliver,extensionIssue,isTarget,allDraftsReady,needsLogin,openSavedDraft,recoverWechatTask,targets} from './sendDraft'
+import {repairBaijiahaoCover,checkExtension,deliver,extensionIssue,isTarget,allDraftsReady,failureKind,needsLogin,openSavedDraft,recoverDelivery,targets} from './sendDraft'
 import type {DeliveryResult,Target} from './tasks'
 import {ArticleBody} from './ArticleBody'
 import {useDeliveryProgress} from './deliveryProgress'
@@ -9,6 +9,8 @@ import {ArrowLeft, ArrowRight, ChevronRight, Clock3, Image as Photo, Plus, Searc
 import {cleanBody, platforms, type Draft} from './data'
 import {ArticleOptions, useImageCheck} from './ArticleOptions'
 import {HistoryCleanup} from './HistoryCleanup'
+import {ctoLookupBlocked} from '../../extension/ctoAccess.mjs'
+import {syncWaitingCto,stopWaitingCto} from './sendDraft'
 import {cancelTask, readTasks, type LocalTask} from './tasks'
 import './workflow.css'
 
@@ -113,10 +115,18 @@ function ArticleSteps({page,article,update}:{page:'content'|'targets',article:Dr
     <footer><span>已选择 {article.targets.length} 个平台</span><button className="action-btn" disabled={saving||!ready||!article.targets.length} onClick={submit}>{saving?'正在处理…':'创建分发任务'}</button></footer>
   </section>
 }
+function coverStatus(result:Extract<DeliveryResult,{state:'created'}>){
+  switch(result.coverPlacement){
+    case 'native':return '已设置文章封面'
+    case 'firstImage':return '封面已作为正文首图'
+    case 'pending':return result.coverWarning?'独立封面待确认 · '+result.coverWarning:'独立封面待确认'
+  }
+}
 function taskState(task:LocalTask){
   if(task.cancelledAt)return '已取消'
   const results=task.article.targets.filter(isTarget).map(id=>task[id])
   if(results.some(r=>r?.state==='error'))return '需要处理'
+  if(results.some(r=>r?.state==='waitingEditor'))return '等待平台恢复'
   if(results.some(r=>r?.state==='sending'))return '待确认'
   const count=results.filter(r=>r?.state==='created').length
   return count?count+' 个平台已建稿':'未发送'
@@ -132,7 +142,20 @@ function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
   const [connection,setConnection]=useState<Awaited<ReturnType<typeof checkExtension>>|null>(null)
   const [probeAttempt,setProbeAttempt]=useState(0)
   const task=tasks?.find(t=>t.id===id)
-  const checkConnection=page==='task' && !!task && !task.cancelledAt && (task.article.targets.includes('wechat')||task.article.targets.some(id=>isTarget(id)&&extensionIssue(task[id])))
+  useEffect(()=>{
+    const waiting=tasks?.filter(t=>t['51cto']?.state==='waitingEditor')
+    if(!waiting?.length)return
+    let stopped=false
+    let timer:number|undefined
+    async function refreshReceipts(){
+      // Only poll the local extension. A fresh editor navigation wakes its queue.
+      await Promise.allSettled(waiting!.map(syncWaitingCto))
+      if(!stopped)timer=window.setTimeout(refreshReceipts,3500)
+    }
+    void refreshReceipts()
+    return ()=>{stopped=true;window.clearTimeout(timer)}
+  },[tasks])
+  const checkConnection=page==='task' && !!task && !task.cancelledAt && (!!task.article.cover&&task.baijiahao?.state==='created'&&task.baijiahao.coverPlacement!=='native'||task.article.targets.includes('wechat')||task.article.targets.some(id=>isTarget(id)&&extensionIssue(task[id])))
   useEffect(()=>{
     if(!checkConnection)return
     let generation=0
@@ -147,14 +170,23 @@ function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
     return ()=>{generation++;window.removeEventListener('focus',refresh)}
   },[checkConnection,probeAttempt])
   const activeRetry=useRef(false)
-  async function openOrCheckDraft(task:LocalTask,platform:Target='wechat'){
+  const [coverBusy,setCoverBusy]=useState(false)
+  async function openWithCover(task:LocalTask){
+    if(activeRetry.current)return
+    activeRetry.current=true;setCoverBusy(true);setActionError('')
+    try{await repairBaijiahaoCover(task,true)}
+    catch(error){setActionError(error instanceof Error?error.message:'无法补上封面')}
+    finally{activeRetry.current=false;setCoverBusy(false)}
+  }
+  async function openOrCheckDraft(task:LocalTask,platform:Target='wechat',openOnly=false){
     if(activeRetry.current)return
     activeRetry.current=true;setRetrying(platform);setActionError('')
     try{
-      if(task[platform]?.state==='created')await openSavedDraft(task,platform)
-      else if(platform==='wechat')await recoverWechatTask(task)
+      if(platform==='baijiahao')await recoverDelivery(task,platform,openOnly)
+      else if(task[platform]?.state==='created')await openSavedDraft(task,platform)
+      else await recoverDelivery(task,platform)
     }
-    catch(error){setActionError(error instanceof Error?error.message:'无法核对公众号任务回执')}
+    catch(error){setActionError(error instanceof Error?error.message:'无法核对任务回执')}
     finally{activeRetry.current=false;setRetrying(null)}
   }
   async function retry(task:LocalTask,id:Target,confirmedNoDraft=false){
@@ -223,13 +255,19 @@ function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
       const target=isTarget(id)?id:null
       const result=target?task[target]:undefined
       const live=running[task.id+'/'+id]
-      const message=result?.state==='error'?result.message:''
+      const fillCover=connection?.state==='connected'&&connection.baijiahaoCoverTab&&id==='baijiahao'&&result?.state==='created'&&!!task.article.cover&&result.coverPlacement!=='native'
+      const message=!live&&result?.state==='error'?result.message:''
       const legacyCtoUpload=id==='51cto'&&message.includes('编辑器未提供图片上传参数')
       const issue=extensionIssue(result)
+      const ctoBlocked=id==='51cto'&&ctoLookupBlocked(message)
       const checkDraft=id==='wechat'&&/草稿箱|未收到分发结果|回执暂时不可用/.test(message)
-      const checkCommunityDraft=(id==='51cto'||id==='tencent')&&/回执中断|未收到|草稿箱|请先检查已打开的草稿/.test(message)
-      const login=needsLogin(message) && !issue
-      let status=result?.state==='created'?'已建稿':task.cancelledAt?'已取消':result?.state==='sending'?'待确认':login?'需登录':message?'需要处理':target?'未发送':'尚未接入'
+      const checkCommunityDraft=ctoBlocked||(id==='51cto'||id==='tencent')&&/回执中断|未收到|草稿箱|请先检查已打开的草稿/.test(message)
+      const kind=failureKind(message)
+      const login=kind==='login' && !issue
+      let status=result?.state==='created'?'已建稿':task.cancelledAt?'已取消':result?.state==='sending'?'待确认':login?'需登录':kind==='phone'?'需绑定手机号':kind==='denied'?'平台拒绝':kind==='unconfirmed'?'保存待确认':kind==='editor'?'编辑器未就绪':message?'需要处理':target?'未发送':'尚未接入'
+      if(ctoBlocked)status='草稿核对受阻'
+      if(id==='toutiao'&&result?.state==='created'&&result.url?.includes('?pgc_id=LOCAL'))status='已存入本机草稿箱'
+      if(result?.state==='waitingEditor')status=result.lookupOnly?'等待核对草稿':'等待写作页恢复'
       if(issue&&!task.cancelledAt){
         if(connection?.state==='connected')status=connection.quietDelivery&&connection.platforms.includes(id)?'待继续分发':'需更新扩展'
         else status=connection?'扩展未连接':'正在检测'
@@ -239,17 +277,25 @@ function TaskPages({page,id}:{page:'history'|'task'|'cleanup',id?:string}){
       return <div className="delivery-row" key={id}>
         <div className="delivery-platform"><Icon id={id}/><strong>{platforms.find(p=>p[0]===id)?.[1]||id}</strong></div>
         <span className="delivery-status">{live?live.percent+'%':active&&result?.state==='sending'?'等待分发':status}</span>
-        {live?<span className="delivery-stage">{live.label}</span>:blockedWechat?null:result?.state==='created'?complete&&target?<div className="delivery-actions">
-          <button className="action-btn" disabled={retrying!==null} onClick={()=>openOrCheckDraft(task,target)}>{retrying===target?'正在打开…':'打开草稿编辑页'}</button>
+        {live?<span className="delivery-stage">{live.label}</span>:result?.state==='created'?target?<div className="delivery-actions">
+          {target==='baijiahao'&&result.url?fillCover
+            ?<button className="action-btn" disabled={active||coverBusy||retrying!==null} onClick={()=>openWithCover(task)}>{coverBusy?'正在打开…':'打开草稿'}</button>
+            :<a className="action-btn" href={result.url} target="_blank" rel="noreferrer"
+              onClick={()=>{if(result.verificationWarning&&!active)window.setTimeout(()=>void openOrCheckDraft(task,target,true),800)}}>打开草稿</a>
+            :<button className="action-btn" disabled={retrying!==null} onClick={()=>openOrCheckDraft(task,target)}>{retrying===target?'正在打开…':'打开草稿编辑页'}</button>}
         </div>:null
-        :id==='wechat'&&result?.state==='sending'&&!active&&!task.cancelledAt?<div className="delivery-actions"><button disabled={retrying!==null} onClick={()=>openOrCheckDraft(task)}>核对结果</button></div>
+        :result?.state==='waitingEditor'?<div className="delivery-actions"><button onClick={()=>stopWaitingCto(task).catch(error=>setActionError(error.message))}>停止等待</button></div>
+        :blockedWechat?null:target&&result?.state==='sending'&&!active&&!task.cancelledAt?<div className="delivery-actions"><button disabled={retrying!==null} onClick={()=>openOrCheckDraft(task,target)}>核对结果</button></div>
         :target&&!task.cancelledAt&&result?.state!=='sending'?<div className="delivery-actions">
-          {checkDraft&&<button disabled={active||retrying!==null} onClick={()=>openOrCheckDraft(task)}>核对分发结果</button>}
+          {(checkDraft||checkCommunityDraft||kind==='unconfirmed'&&id!=='wechat')&&<button disabled={active||retrying!==null} onClick={()=>openOrCheckDraft(task,target)}>{ctoBlocked?'恢复后核对草稿':'核对分发结果'}</button>}
+          {id==='zhihu'&&kind==='denied'&&<button disabled={active||retrying!==null} onClick={()=>openOrCheckDraft(task,target)}>核对账号状态</button>}
           {login&&<a className="action-btn" href={targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a>}
-          <button disabled={active||retrying!==null||!!(issue&&connection?.state==='connected'&&(!connection.quietDelivery||!connection.platforms.includes(id)))} onClick={()=>retry(task,target,checkDraft)}>{checkDraft||checkCommunityDraft?'已确认无草稿，继续分发':result?'继续分发':'开始分发'}</button>
+          {!ctoBlocked&&<button disabled={active||retrying!==null||!!(issue&&connection?.state==='connected'&&(!connection.quietDelivery||!connection.platforms.includes(id)))} onClick={()=>retry(task,target,checkDraft||checkCommunityDraft||kind==='unconfirmed')}>{checkDraft||checkCommunityDraft||kind==='unconfirmed'?'已确认无草稿，再试一次':login?'登录后继续':kind==='phone'?'绑定后继续':result?'重试此平台':'开始分发'}</button>}
         </div>:null}
-        {message&&!blockedWechat&&!issue&&!login&&<p className="delivery-error">{legacyCtoUpload?'上次分发使用了旧版图片上传方式。请重新加载 LinkGo 0.5.1 或更高版本，再继续分发。':message}{legacyCtoUpload&&<> · <a href="/downloads/linkgo-extension.zip" download>下载更新</a></>}</p>}
-        {complete&&target&&result?.state==='created'&&result.editorError&&<p className="delivery-error">{result.editorError}{needsLogin(result.editorError)&&<> · <a href={targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a></>}{result.editorError.includes('版本')&&<> · <a href="/downloads/linkgo-extension.zip" download>下载扩展</a></>}</p>}
+        {result?.state==='waitingEditor'&&!live&&<p className="delivery-error">{result.lookupOnly?'在此浏览器窗口正常打开 51CTO 草稿箱后，将自动核对已有稿件。':'51CTO 写作页暂时受限。在此浏览器窗口正常打开写作页后，将自动存入当前账号的草稿箱。'}</p>}
+        {id!=='baijiahao'&&result?.state==='created'&&result.coverPlacement&&<p className="delivery-error">{coverStatus(result)}</p>}
+        {message&&!blockedWechat&&!issue&&!login&&<p className="delivery-error">{legacyCtoUpload?'上次分发使用了旧版图片上传方式。请重新加载 LinkGo 0.5.1 或更高版本，再继续分发。':message.replace('，请检查登录状态和创作权限','').replace('，请检查登录状态和写作权限','').replace('，请登录目标平台并确认账号具备写文章权限','')}{legacyCtoUpload&&<> · <a href="/downloads/linkgo-extension.zip" download>下载更新</a></>}</p>}
+        {target&&result?.state==='created'&&result.editorError&&<p className="delivery-error">{result.editorError}{needsLogin(result.editorError)&&<> · <a href={targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a></>}{result.editorError.includes('版本')&&<> · <a href="/downloads/linkgo-extension.zip" download>下载扩展</a></>}</p>}
       </div>
     })}</div>
     {checkConnection&&connection?.state==='wrongPage'&&<p className="extension-help">请在启用扩展的浏览器中，以独立标签页打开 localhost:5176 或 127.0.0.1:5176 的工作台。</p>}
