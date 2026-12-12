@@ -12,6 +12,16 @@ export async function withDraftTab(url, work) {
     }
     return await work(tab,reveal)
   } finally {
-    if (!revealed) await chrome.tabs.remove(tab.id).catch(()=>{})
+    if (!revealed) {
+      // A native beforeunload prompt can hold tabs.remove indefinitely.
+      // Cleanup must never swallow an already returned result.
+      let timer
+      try {
+        await Promise.race([
+          chrome.tabs.remove(tab.id).catch(()=>{}),
+          new Promise(resolve=>{timer=setTimeout(resolve,4000)})
+        ])
+      } finally { clearTimeout(timer) }
+    }
   }
 }
