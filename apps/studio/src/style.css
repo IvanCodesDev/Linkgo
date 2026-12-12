@@ -28,6 +28,20 @@ main { max-width: 1256px; margin: 0 auto; padding: 28px 40px 60px 80px }
 h1 { font-size: 23px; line-height: 1.5; font-weight: 620 }
 .new { padding: 7px 12px; border-radius: 18px; background: #ffffffd4; font-size: 12px }
 .new svg { width: 13px; height: 13px }
+.article-actions { display:flex; gap:8px; flex-wrap:wrap }
+.markdown-import { overflow-wrap:anywhere }
+.markdown-import .import-pickers { display:flex; gap:12px; margin:16px 0 4px }
+.import-pickers button { flex:1; min-height:40px; border:1px solid #dce5ed; border-radius:11px; font-size:13px }
+.markdown-import .choice { display:block; margin-top:16px }
+.markdown-import .choice > button { width:100%; padding:8px 10px; border:1px solid #dce5ed; border-radius:9px }
+.markdown-import .choice-menu { position:static; margin-top:6px; max-width:100%; width:100%; box-shadow:none }
+.import-summary { margin-top:18px; padding-top:16px; border-top:1px solid #e7eef5 }
+.import-summary strong { display:block; margin-bottom:4px }
+.markdown-import [role=alert] { color:#965338; font-size:13px; margin-top:10px }
+.markdown-import ul { max-height:150px; margin:4px 0; overflow:auto; padding:0; line-height:1.8 }
+.markdown-import li { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:32px }
+.markdown-import li button { color:#306699; flex:none; padding:4px 6px }
+@media (max-width:400px) { .workspace-head { flex-wrap:wrap; row-gap:8px } }
 .columns { display: grid; grid-template-columns: minmax(0,1fr) clamp(255px,25%,292px); gap: 24px }
 .sheet, aside {
   border-radius: 20px;
@@ -59,6 +73,15 @@ h2 { font-size: 18px; font-weight: 620 }
 .platform { position: relative; display: flex; align-items: center; gap: 12px; height: 37px; cursor: pointer; font-size: 14px }
 .platform input { position: absolute; opacity: 0 }
 .platform img { width: 18px; height: 18px; object-fit: contain }
+.platform:has(input:disabled),.target label:has(input:disabled) { color:#788799;cursor:default }
+.platform small { margin-left:auto;font-size:12px }
+.previous-task { display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;line-height:1.7;padding:12px 0;border-top:1px solid #e9eff5 }
+.previous-task a { color:#276fa8;white-space:nowrap;text-decoration:none }
+.duplicate .primary { width:100%;margin-top:10px }
+.duplicate .text-action { margin-top:10px }
+.review p { font-size:14px; padding:10px 0; border-top:1px solid #e9eff5; color:#45586b }
+.review p strong { display:block; font-weight:600; color:#1b2530 }
+.review .text-action { display:flex; margin:12px auto 0 }
 .box { width: 15px; height: 15px; border: 1px solid #bfccd8; border-radius: 4px; display: grid; place-items: center; color: transparent }
 .box svg { width: 11px; height: 11px; stroke-width: 2.5 }
 .primary { width: 100%; height: 38px; border-radius: 20px; font-weight: 600; margin-top: 23px }

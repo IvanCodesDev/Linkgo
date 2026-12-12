@@ -16,15 +16,19 @@ async function start(){
     if(navigator.serviceWorker.controller)done()
   })
 }
-export async function storeFile(file:File){
+export async function storeFile(file:File,byContent=false){
   starting??=start().catch(err=>{starting=undefined;throw err})
   await starting
   const kind=kindOf(file)
-  const url='/_linkgo/files/'+kind+'/'+crypto.randomUUID()
+  // A second import of an unchanged image must produce the same snapshot.
+  const digest=byContent&&kind==='image'?await crypto.subtle.digest('SHA-256',await file.arrayBuffer()):null
+  const key=digest?Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join(''):crypto.randomUUID()
+  const url='/_linkgo/files/'+kind+'/'+key
   const headers=new Headers({'Content-Type':kind==='file'?'application/octet-stream':file.type,'Accept-Ranges':'bytes',
     'Content-Length':String(file.size),'X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'"})
   if(kind==='file')headers.set('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(file.name))
   const cache=await caches.open('linkgo-article-files-v1')
+  if(digest&&await cache.match(url))return url
   await cache.put(url,new Response(file,{headers}))
   return url
 }
