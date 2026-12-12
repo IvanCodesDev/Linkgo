@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><title>LinkGo · 草稿复测</title>
+<style>
+body{background:#f2f8ff;color:#172e4b;font:16px/1.7 system-ui;margin:6vh auto;max-width:790px;padding:24px}
+main{background:white;border-radius:20px;padding:28px 36px}h1{font-size:24px;margin:0}
+button{border:0;background:#146ebd;color:white;border-radius:24px;padding:10px 18px;font:inherit;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}section{padding:18px 0;border-bottom:1px solid #e3edf8}
+a{color:#146ebd}p{margin:8px 0}small{color:#527193}
+</style>
+<main><h1>LinkGo · 草稿复测</h1>
+<p>仅发送本页生成的模拟图文，每个平台最多保存一篇草稿，不发布。</p>
+<small id="status">正在检查扩展</small>
+<p><button id="batch" disabled>复测三个平台</button></p><div id="rows"></div><p id="result"></p>
+<details><summary>查看模拟文章</summary><article style="overflow:auto"></article></details></main>
+<script type="module">
+import {renderMarkdown,renderDraftBody,distributionMarkdown,checkHeadingStructure} from './src/markdown'
+import {formulaBody} from './src/formulaBody'
+import {checkExtension,deliver,targets,recoverDelivery} from './src/sendDraft'
+import {saveTask,readTasks} from './src/tasks'
+if(!import.meta.env.DEV||location.hostname!=='127.0.0.1')throw Error('仅用于本地开发')
+const status=document.querySelector('#status')
+const creators=new URLSearchParams(location.search).get('platforms')==='creator'
+const title=creators?'街角流量观测 · LG1212E':'街角流量观测 · LG1212D'
+const taskId=creators?'c46f4b50-92c8-4288-9548-dc86359fa59a':'ac71d683-8454-4347-a4b1-a5f45722f154'
+const ids=creators?['oschina','douyin','x']:['volcengine','infoq','xiaohongshu']
+const charts=new Map()
+for(let i=0;i<=10;i++){
+ const c=document.createElement('canvas')
+ c.width=840;c.height=410
+ const ctx=c.getContext('2d')
+ ctx.fillStyle='#f3f9ff';ctx.fillRect(0,0,840,410)
+ ctx.font='bold 28px sans-serif';ctx.fillStyle='#20374c'
+ ctx.fillText(i?'路段 '+i+' 的步行流量':'街角流量观测 · 十个路段',40,52)
+ ctx.font='20px sans-serif';ctx.fillText(creators?'模拟数据 LG1212E':'模拟数据 LG1212D',610,52)
+ for(let j=0;j<8;j++){
+  const h=(132+j*37+i*29)%171+72
+  ctx.fillStyle=j===i%8?'#fa9e40':'#2388aa'
+  ctx.fillRect(45+j*98,340-h,62,h)
+  ctx.fillStyle='#20374c';ctx.fillText(h,54+j*98,330-h);ctx.fillText((j+8)+':00',49+j*98,372)
+ }
+ charts.set('linkgo-image/chart-'+i,c.toDataURL(i%2?'image/jpeg':'image/png',.9))
+}
+const pic=i=>'![路段 '+i+'](linkgo-image/chart-'+i+')'
+const markdown=creators?['# 路段观测','这是一份未发布的模拟数据报告。只比较采样时间一致的路段，排除极端天气造成的影响。',
+ '## 第一组','早晨的流量变化较快，八点与九点的样本应分别统计。',pic(1),
+ '### 样本摘要','|路段|早晨|中午|\n|---|---|---|\n|公园|24|60|\n|广场|130|119|',
+ '#### 统计步骤','记第 $i$ 组为 $x_i$，样本均值如下。','$$\n\\bar{x}=\\frac{1}{n}\\sum_{i=1}^n x_i\n$$',
+ '##### 数据复核','~~~python\ndef mean(xs):\n    return sum(xs) / len(xs)\n~~~',
+ '###### 末段核对','**复核结论**。第二组数据使用相同的时间窗口。',pic(2),'全文结束 LG1212E-END。'].join('\n\n'):
+ ['# 十个观察点','开头 LG1212D。本次只使用模拟数据，记录不同路段的小时变化。',
+ '## 数据采集','> 固定起止时间，先排除缺测时段，再比较峰值。','1. 选择路口\n2. 分组\n   - 工作日\n   - 休息日',
+ '### 样本摘要','|路段|早晨|中午|\n|---|---|---|\n|公园|24|60|\n|广场|130|119|',
+ '记第 $i$ 组为 $x_i$，样本均值如下。','$$\n\\bar{x}=\\frac{1}{n}\\sum_{i=1}^n x_i\n$$','#### 统计步骤',
+ '~~~python\ndef mean(xs):\n    return sum(xs) / len(xs)\n# 代码中的 $x$ 原样保留\n~~~',
+ '##### 数据复核','**加粗**、*斜体*、行内代码 `a < b` 和 [表格文档](https://developer.mozilla.org/zh-CN/docs/Web/HTML/Reference/Elements/table)。',
+ '###### 边界条件','采样间隔不同比较前需要统一单位，空值与零值分别标记。',
+ ...Array.from({length:10},(_,i)=>['## 路段 '+(i+1),'第 '+(i+1)+' 组的观测窗口从八点开始。请先按相同的时间尺度查看各个路段，注意对照采样口径和天气条件，再检查橙色标记所在时段的通行人数。',pic(i+1),'### 复核记录','图 '+(i+1)+' 后面的说明。相邻两个小时的变化既可能源自人流量，也可能受路口施工、雨天绕行和临时停靠影响。这里仅展示模拟数值，不作为出行参考。']).flat(),
+ '---','## 对照',pic(1),'~~~json\n{"run":"LG1212D","points":10}\n~~~','###### 末段核对','全文结束 LG1212D-END。'].join('\n\n')
+const body=renderMarkdown(markdown,charts)
+const article={id:taskId,title,body,markdown,cover:charts.get('linkgo-image/chart-0'),targets:ids,excerpt:'模拟十个路段的观测数据，核对分节、图表、公式和代码。'}
+const preview=document.querySelector('article')
+// Exercise the same saved-article conversion as the workbench before any
+// external write, including duplicate local images and the equation bitmap.
+try{
+ const draft=renderDraftBody(article)
+ const fragment=document.createElement('template')
+ fragment.innerHTML=draft
+ let i=0
+ for(const img of fragment.content.querySelectorAll('img')){
+  if(!img.src.startsWith('data:image/'))throw Error('配图未就绪')
+  img.setAttribute('src','fixture-image-'+(++i))
+ }
+ const converted=distributionMarkdown(markdown,fragment.innerHTML)
+ checkHeadingStructure(fragment.content,converted)
+ if(i!==(creators?2:11)||converted.includes('linkgo-image/')||!converted.includes(creators?'LG1212E-END':'LG1212D-END'))throw Error('Markdown 转换不完整')
+ preview.innerHTML=formulaBody(draft,'xiaohongshu')
+ if(preview.querySelectorAll('h1,h2,h3,h4,h5,h6').length!==(creators?6:28)||preview.querySelectorAll('pre').length!==(creators?1:2)||
+    preview.querySelectorAll('img.math-display').length!==1||preview.querySelectorAll('img').length!==(creators?3:12))throw Error('图文转换不完整')
+ const cover=new Image()
+ cover.src=article.cover
+ await Promise.all([...preview.querySelectorAll('img'),cover].map(img=>img.decode()))
+}catch(e){status.textContent='本地检查失败 · '+e.message;throw e}
+for(const img of preview.querySelectorAll('img'))img.width=300
+const batch=document.querySelector('#batch')
+let ext
+async function reconnect(){
+ ext=await checkExtension()
+ const state=ext.state!=='connected'?'请使用装有 LinkGo 的 Chrome':!ext.socialRepair||!ids.every(id=>ext.platforms.includes(id))?'请重新加载 LinkGo 0.5.37 或更新版本':'扩展 '+ext.version
+ status.textContent=[title,(creators?6:28)+' 个标题',(creators?2:11)+' 处用图、1 张公式图和封面均可解码',state].join(' · ')
+}
+const lookup=async()=> (await readTasks(taskId))[0]
+const controls={}
+let busy=false
+async function update(){
+ const task=await lookup()
+ if(task){
+   if(task.article.title!==title||task.article.markdown!==markdown)throw Error('测试编号冲突')
+   const link=document.createElement('a')
+   link.href='/#task/'+taskId;link.textContent='查看工作台任务详情';link.target='_blank'
+   document.querySelector('#result').replaceChildren(link)
+ }
+ for(const id of ids){
+   const {send,text,check}=controls[id]
+   const state=task?.[id]
+   const locked=!!state||!!localStorage.getItem(taskId+id)
+   send.disabled=locked||busy||!ext.socialRepair||!ext.platforms.includes(id)
+   check.disabled=busy||state?.state!=='error'||ext.state!=='connected'
+   check.hidden=state?.state!=='error'
+   text.textContent=[targets[id].name,state?.state==='created'?'已建稿，已读回':state?.message||(state?'处理中':locked?'已发送过，请核对工作台记录':'未开始')].join(' · ')
+ }
+ const count=ids.filter(id=>!controls[id].send.disabled).length
+ batch.disabled=!count
+ batch.textContent=busy?'正在复测':count===3?'复测三个平台':count?'复测剩余 '+count+' 个平台':'复测三个平台'
+}
+async function run(idsToRun,verify=false){
+ if(busy)return
+ busy=true
+ try{
+  await navigator.locks.request(taskId,async()=>{
+    await reconnect()
+    await update()
+    if(!ext.socialRepair||idsToRun.some(id=>!ext.platforms.includes(id)))return
+    let task=await lookup()
+    if(!task&&!verify){await saveTask({id:taskId,article,created:Date.now()});task=await lookup()}
+    if(!task||task.cancelledAt||task.article.title!==title||task.article.markdown!==markdown)return
+    if(verify){
+      for(const id of idsToRun)if(task[id]?.state==='error')await recoverDelivery({...task,article},id)
+      return
+    }
+    const fresh=idsToRun.filter(id=>!task[id]&&!localStorage.getItem(taskId+id))
+    for(const id of fresh)localStorage.setItem(taskId+id,'started')
+    // Never transmit the article read from storage, only the generated fixture.
+    const runs=await Promise.allSettled(fresh.map(id=>deliver({...task,article},id)))
+    const failed=runs.find(r=>r.status==='rejected')
+    if(failed)throw failed.reason
+  })
+ }catch(e){status.textContent=e.message}
+ finally{busy=false;await update()}
+}
+for(const id of ids){
+ const row=document.createElement('section')
+ const text=document.createElement('p'),send=document.createElement('button'),check=document.createElement('button')
+ send.textContent='保存'+targets[id].name+'测试稿'
+ check.textContent='只核对原草稿'
+ send.disabled=true;check.hidden=true
+ row.append(text,send,check);document.querySelector('#rows').append(row)
+ controls[id]={text,send,check}
+ send.onclick=()=>run([id]);check.onclick=()=>run([id],true)
+}
+batch.onclick=()=>run(ids)
+await reconnect()
+await update()
+window.addEventListener('focus',async()=>{if(!busy){await reconnect();await update()}})
+window.addEventListener('linkgo-task-updated',update)
+</script></html>
