@@ -1,5 +1,4 @@
 .flow-view a { color: inherit; text-decoration: none }
-.flow-view .avatar { width: 29px; border-radius: 50% }
 .flow-view nav a,.back-link { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 10px }
 .flow-view main { max-width: 1184px }
 .flow-view .workspace-head { gap: 10px }
@@ -128,7 +127,7 @@
 .delivery-error { grid-column:1/-1; padding-left:32px; overflow-wrap:anywhere }
 .extension-help { margin:14px 0 20px; line-height:1.7 }
 .extension-help a { margin-left:8px; text-decoration:underline; text-underline-offset:3px }
-.flow-view main.task-main { max-width:1368px }
+.flow-view main.wide-main { max-width:1368px }
 .task-layout { width:100%; max-width:960px; margin-inline:auto }
 .task-layout.with-outline { max-width:1210px; display:grid; grid-template-columns:minmax(0,1fr) clamp(180px,20%,234px); gap:20px; align-items:start }
 .flow-view .task-layout > .workflow { width:100%; min-width:0 }

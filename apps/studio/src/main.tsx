@@ -2,16 +2,17 @@ import {CoverUpload} from './CoverUpload'
 import {lazy, Suspense, useEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {SquarePen, Layers, Search, Plus, Check, History} from 'lucide-react'
-import {freshDraft, loadWorkspace, platforms, storageKey, type Draft} from './data'
+import {freshDraft, legacyWorkspace, cleanBody, platforms, type Draft} from './data'
+import {openWorkspace,DraftConflict} from './workspace'
 import {isTarget} from './sendDraft'
+import {useDistribution} from './useDistribution'
 import './style.css'
 import './markdown.css'
 import {Workflow, readRoute} from './Workflow'
 
 const MarkdownEditor=lazy(async()=>({default:(await import('./MarkdownEditor')).MarkdownEditor}))
 
-function App(){
-  const [initial] = useState(loadWorkspace)
+function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   const [drafts,setDrafts] = useState(initial.drafts)
   const [active,setActive] = useState(initial.active)
   const [view,setView] = useState(readRoute)
@@ -31,7 +32,10 @@ function App(){
     setActive(d.id)
     setQuery('')
   }
-  const [saved,setSaved] = useState(true)
+  const [saveError,setSaveError] = useState('')
+  function reportSaveError(error:unknown){
+    setSaveError(error instanceof DraftConflict?'另一窗口已修改或删除此稿，请保留当前内容后刷新。':'本地保存失败，请检查浏览器存储。')
+  }
   const [notice,setNotice] = useState('')
   const title = useRef<HTMLInputElement>(null)
   const updateDraft = (id:string, change: Partial<Draft>) => setDrafts(all=>all.map(d=>d.id===id?{...d,...change,modified:Date.now()}:d))
@@ -39,13 +43,13 @@ function App(){
     if(drafts.length)updateDraft(draft.id,change)
     else setDrafts([{...draft,...change,modified:Date.now()}])
   }
-  function removeDraft(id:string){
+  async function removeDraft(id:string){
     const next=drafts.filter(d=>d.id!==id)
     const nextActive=active===id?(next[0]?.id||''):active
     try {
-      localStorage.setItem(storageKey,JSON.stringify({drafts:next,active:nextActive}))
-    } catch {
-      setNotice('删除失败，请检查浏览器存储。')
+      await initial.commit(next,nextActive,id)
+    } catch(error) {
+      setNotice(error instanceof DraftConflict?'另一窗口已修改此稿，请刷新后再删除。':'删除失败，请检查浏览器存储。')
       return false
     }
     setDrafts(next)
@@ -53,30 +57,25 @@ function App(){
     return true
   }
   useEffect(()=>{
-    try{localStorage.setItem(storageKey,JSON.stringify({active,drafts}));setSaved(true)}
-    catch{setSaved(false)}
-  },[active,drafts])
+    let current=true
+    initial.commit(drafts,active).then(()=>{if(current)setSaveError('')},error=>{if(current)reportSaveError(error)})
+    return ()=>{current=false}
+  },[active,drafts,initial])
   useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(''),3400);return ()=>clearTimeout(timer)},[notice])
   function create(){
     const next={...freshDraft(),modified:Date.now()}
     setDrafts(all=>[next,...all]);openArticle(next);requestAnimationFrame(()=>title.current?.focus())
   }
+  const actions=<div className="article-actions">
+    <button className="new" onClick={create}><Plus/>新建文章</button>
+  </div>
   const [coverBusy,setCoverBusy]=useState(false)
-  const sending=useRef(false)
-  const [busy,setBusy]=useState(false)
+  const {start,busy,error,dialog:duplicateDialog}=useDistribution(draft)
   async function distribute(){
     if(!draft.title.trim()){setNotice('请先填写文章标题');title.current?.focus();return}
     if(!draft.body.replace(/<[^>]+>/g,'').trim() && !/<img\b/i.test(draft.body)){setNotice('请先填写文章正文');return}
     if(draft.targets.some(isTarget)){
-      if(sending.current)return
-      sending.current=true
-      setBusy(true)
-      try{
-        const {sendDraft}=await import('./sendDraft')
-        await sendDraft(draft,id=>{location.hash='task/'+id})
-      }catch{setNotice('任务记录保存失败，请检查本地存储和目标平台草稿箱')}
-      finally{sending.current=false;setBusy(false)}
-      return
+      return start(draft)
     }
     location.hash='content/'+draft.id
   }
@@ -88,7 +87,7 @@ function App(){
       <button className={['library','content','targets'].includes(view.page)?'current':''} aria-label="我的文章" onClick={()=>location.hash='library'}><Layers/></button>
       <button className={['history','task','cleanup'].includes(view.page)?'current':''} aria-label="历史记录" onClick={()=>location.hash='history'}><History/></button>
     </nav>
-    {editing ? <main><div className="workspace-head"><h1>创作工作台</h1><button className="new" onClick={create}><Plus/>新建文章</button>{!saved && <span role="status">本地保存失败</span>}</div>
+    {editing ? <main><div className="workspace-head"><h1>创作工作台</h1>{actions}{saveError && <span role="status">{saveError}</span>}</div>
     <div className="columns"><section className="sheet">
     <input className="title" ref={title} aria-label="文章标题" placeholder="输入文章标题" value={draft.title} onChange={e=>update({title:e.target.value})}/>
     <CoverUpload key={draft.id} cover={draft.cover} onChange={cover=>update({cover})} onBusy={setCoverBusy}/>
@@ -97,13 +96,20 @@ function App(){
     <aside><h2>目标平台</h2>
       <label className="search"><Search/><input type="search" placeholder="搜索平台" aria-label="搜索平台" value={query} onChange={e=>setQuery(e.target.value)}/></label>
       <div className="platforms">{shown.map(([id,name,icon])=><label className="platform" key={id}>
-        <input type="checkbox" checked={draft.targets.includes(id)} onChange={e=>update({targets:e.target.checked?[...draft.targets,id]:draft.targets.filter(t=>t!==id)})}/>
+        <input type="checkbox" disabled={!isTarget(id)} checked={isTarget(id)&&draft.targets.includes(id)} onChange={e=>update({targets:e.target.checked?[...draft.targets,id]:draft.targets.filter(t=>t!==id)})}/>
         <span className="box"><Check/></span><img alt="" src={'/assets/platforms/'+icon}/><span>{name}</span>
+        {!isTarget(id)&&<small>待接入</small>}
       </label>)}{!shown.length && <p className="muted">未找到匹配的平台</p>}</div>
-      <button className="primary" disabled={busy||coverBusy} onClick={distribute}>{busy?'正在分发…':'一键分发'}</button>
-    </aside></div></main> : <Workflow remove={removeDraft} saved={saved} view={view} drafts={drafts} update={updateDraft} create={create}/>}
+      {error&&<p role="alert">{error}</p>}
+      <button className="primary" disabled={busy||coverBusy} onClick={distribute}>{busy?'正在检查稿件…':'一键分发'}</button>
+    </aside></div></main> :
+      <Workflow remove={removeDraft} saveError={saveError} view={view} drafts={drafts} update={updateDraft}/>}
+    {editing&&duplicateDialog}
     {notice && <div className="toast" role="status">{notice}</div>}
   </div>
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+const root=createRoot(document.getElementById('root')!)
+openWorkspace(legacyWorkspace,cleanBody).then(initial=>root.render(<App initial={initial}/>)).catch(()=>{
+  root.render(<main><section className="sheet" role="alert">本地草稿暂时无法读取，原有数据已保留。<button className="text-action" onClick={()=>location.reload()}>重新加载</button></section></main>)
+})
 

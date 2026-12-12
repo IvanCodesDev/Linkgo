@@ -1,0 +1,78 @@
+import type {DeliveryProgress} from './deliveryProgress'
+import type {Target} from './tasks'
+
+type Tick={platform:Target,attempt:string,progress:DeliveryProgress}
+const name=(id:string)=>'linkgo-progress/'+id
+const lockName=(id:string,platform:Target)=>name(id)+'/'+platform
+
+function channelFor(id:string){
+  try{return new BroadcastChannel(name(id))}
+  catch{return undefined}
+}
+
+function sessionLocks(){
+  try{return window.navigator.locks}
+  catch{return undefined}
+}
+
+// Only one window prepares a particular destination. Never queue a second
+// send behind it. IndexedDB still arbitrates the final handoff on all browsers.
+export async function withDeliverySession<T>(id:string,platform:Target,attempt:string,
+  work:(publish:(progress:DeliveryProgress)=>void)=>Promise<T>):Promise<T|undefined>{
+  const locks=sessionLocks()
+  if(!locks)return work(()=>{})
+  let entered=false
+  async function run(lock:Lock|null){
+    entered=true
+    if(!lock)return
+    const channel=channelFor(id)
+    let last:DeliveryProgress|undefined
+    function publish(){
+      if(last)channel?.postMessage({platform,attempt,progress:last})
+    }
+    if(channel)channel.onmessage=event=>{if(event.data==='snapshot')publish()}
+    try{
+      return await work(value=>{
+        if(last?.percent===value.percent&&last.label===value.label)return
+        last={percent:value.percent,label:value.label}
+        publish()
+      })
+    }finally{
+      if(channel){channel.onmessage=null;channel.close()}
+    }
+  }
+  try{return await locks.request(lockName(id,platform),{ifAvailable:true},run)}
+  catch(error){
+    // Restricted contexts may expose the API but deny the request.
+    // Never replay a callback that has already started.
+    if(entered)throw error
+    return work(()=>{})
+  }
+}
+
+// A listener may arrive after the last tick. Ask for the current stage and
+// use lock release to clear it, even if the sender crashed without notifying us.
+export function watchDeliverySession(id:string,receive:(tick:Tick,ended:boolean)=>void){
+  const locks=sessionLocks()
+  if(!locks)return
+  const channel=channelFor(id)
+  if(!channel)return
+  const controller=new AbortController()
+  const {signal}=controller
+  const watching=new Set<string>()
+  channel.onmessage=({data})=>{
+    if(signal.aborted||typeof data?.attempt!=='string'||typeof data.platform!=='string'||
+      !Number.isFinite(data.progress?.percent)||typeof data.progress.label!=='string')return
+    const tick:Tick=data
+    receive(tick,false)
+    if(watching.has(tick.attempt))return
+    watching.add(tick.attempt)
+    const clear=()=>{
+      watching.delete(tick.attempt)
+      if(!signal.aborted)receive(tick,true)
+    }
+    void locks.request(lockName(id,tick.platform),{mode:'shared',signal},clear).catch(clear)
+  }
+  channel.postMessage('snapshot')
+  return ()=>{controller.abort();channel.close()}
+}

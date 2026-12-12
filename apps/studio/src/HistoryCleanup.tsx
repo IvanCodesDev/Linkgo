@@ -1,12 +1,11 @@
 import {useState} from 'react'
-import {deleteCancelledTasks, type LocalTask} from './tasks'
+import {deleteCancelledTasks, type TaskSummary} from './tasks'
 
-export function HistoryCleanup({tasks}:{tasks:LocalTask[]}) {
+export function HistoryCleanup({eligible,total}:{eligible:TaskSummary[],total:number}) {
   const [selection,setSelection]=useState<string[]>([])
   const [confirm,setConfirm]=useState(false)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  const eligible=tasks.filter(task=>task.cancelledAt)
   async function remove(){
     setBusy(true)
     try{
@@ -23,7 +22,7 @@ export function HistoryCleanup({tasks}:{tasks:LocalTask[]}) {
       <input type="checkbox" disabled={confirm} checked={selection.includes(task.id)} onChange={e=>setSelection(e.target.checked?[...selection,task.id]:selection.filter(id=>id!==task.id))}/>
       <span>{task.article.title}</span><time>{new Date(task.created).toLocaleDateString('zh-CN')}</time>
     </label>)}</div>:<p className="empty">暂无可清理的记录</p>}
-    {tasks.length>eligible.length&&<p className="muted">{tasks.length-eligible.length} 条待发送任务已保留。</p>}
+    {total>eligible.length&&<p className="muted">{total-eligible.length} 条未取消的任务已保留。</p>}
     {confirm&&<p role="alert" className="cleanup-confirm">将永久删除所选的 {selection.length} 条本地记录及其快照。</p>}
     {error&&<p role="alert">{error}</p>}
     <footer>{confirm?<button disabled={busy} onClick={()=>setConfirm(false)}>返回选择</button>:<a href="#history">返回历史记录</a>}
