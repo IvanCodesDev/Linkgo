@@ -1,6 +1,6 @@
 import type { Draft } from './data'
 
-export type Target='juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'|'aliyun'|'huawei'|'primebot'|'toutiao'|'baijiahao'
+export type Target='oschina'|'douyin'|'x'|'juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'|'aliyun'|'huawei'|'volcengine'|'primebot'|'toutiao'|'baijiahao'
 export type DeliveryOptions={mode?:'send',confirmedNoDraft?:boolean}|{mode:'verify',openOnly?:boolean}|{mode:'repair'}
 export type Sending={state:'sending',attempt?:string,preparing?:DeliveryOptions}
 export type DeliveryResult=Sending|{state:'waitingEditor',message:string,lookupOnly?:boolean}|{state:'error',message:string,reason?:'extension'}|{state:'created',url?:string,mediaId?:string,editorError?:string,verificationWarning?:string,coverWarning?:string,coverPlacement?:'native'|'firstImage'|'pending'|'editor'}
