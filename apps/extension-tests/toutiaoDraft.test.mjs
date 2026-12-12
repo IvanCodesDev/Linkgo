@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {toutiaoDraft,toutiaoEditor} from '../extension/toutiaoDraft.js'
+import {toutiaoDraft,toutiaoEditor,verifyInWriter} from '../extension/toutiaoDraft.js'
 import {prepareToutiaoHtml} from '../extension/toutiaoHeadings.js'
 
 function writer(t,fetcher) {
@@ -59,4 +59,40 @@ test('Toutiao section numbering preserves skipped levels and restarts after a si
   t.after(()=>{delete globalThis.document})
   prepareToutiaoHtml('')
   assert.deepEqual(labels,['1','1.1','1.1.1.1','1.1.2','1.2','2'])
+})
+
+test('a platform with fewer native levels keeps every section and its depth',t=>{
+  const render=platform=>{
+    const nodes=['H1','H2','H3','H4','H5','H6'].map(tagName=>({
+      tagName,childNodes:['标题'],prepend(value){this.childNodes.unshift(value)},
+      replaceWith(node){this.tagName=node.tagName;this.childNodes=node.childNodes}
+    }))
+    globalThis.document={createElement:tag=>tag==='template'
+      ?{content:{querySelectorAll:selector=>selector==='pre'?[]:nodes}}
+      :{tagName:tag.toUpperCase(),append(...children){this.childNodes=children}}}
+    prepareToutiaoHtml('',platform)
+    assert.equal(nodes.at(-1).childNodes.join(''),'1.1.1.1.1.1 标题')
+    return nodes.map(el=>el.tagName)
+  }
+  t.after(()=>delete globalThis.document)
+  assert.deepEqual(render('baijiahao'),Array(6).fill('H3'))
+  assert.deepEqual(render('xiaohongshu'),['H1','H2','H2','H2','H2','H2'])
+  assert.deepEqual(render('infoq'),['H1','H2','H3','H4','H5','H5'])
+})
+
+test('Toutiao accepts link decorations but detects a missing or reordered run',async t=>{
+  const text=textContent=>({nodeType:3,textContent})
+  const link={childNodes:[text('链接')]}
+  const p={childNodes:[text('行内'),text('a < b'),link,text('。')]}
+  const content={childNodes:[p],querySelectorAll:()=>[]}
+  const body={textContent:'行内a < b ↗ 链接。',cloneNode(){return this},querySelectorAll:()=>[]}
+  globalThis.document={createElement:()=>({content}),querySelector:sel=>sel.includes('标题')?{value:'测试'}:body}
+  t.after(()=>delete globalThis.document)
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  const check=()=>verifyInWriter({title:'测试',html:''})
+  assert.deepEqual(await check(),{verified:true})
+  body.textContent='行内链接。'
+  assert.match((await check()).error,/未完整/)
+  body.textContent='行内链接 a < b。'
+  assert.match((await check()).error,/未完整/)
 })

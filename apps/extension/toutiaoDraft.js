@@ -1,5 +1,6 @@
 import {withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
+import {uploadCache} from './uploadCache.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
 
 const writer='https://mp.toutiao.com/profile_v4/graphic/publish'
@@ -22,7 +23,7 @@ export async function toutiaoEditor(action,payload) {
       if (!response.ok) throw new Error('头条号请求失败（HTTP '+response.status+'）')
       const raw=await response.text()
       // Some responses encode the 64-bit article ID as a JSON number.
-      const json=JSON.parse(raw.replace(/("(?:pgc_id|id)"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
+      const json=JSON.parse(raw.replace(/("(?:pgc_id|id|user_id|media_id)"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
       if (/未登录|请先登录|登录已失效|not logged in/i.test(String(json.message||json.msg||''))) throw new Error(loginMessage)
       return json
     }
@@ -32,7 +33,8 @@ export async function toutiaoEditor(action,payload) {
         throw new Error('头条号未确认创作者身份')
       const author=me.data?.user
       const local=author?.id && [false,0,'0'].includes(author.draft_to_cloud)
-      return {ready:true,localAuthor:local?String(author.id):null}
+      const account=me.data.media?.id||me.data.media_id||author?.id||author?.user_id||me.data.user_id
+      return {ready:true,localAuthor:local?String(author.id):null,account:account?String(account):null}
     }
     if (action==='upload') {
       if (!payload.data.startsWith('data:image/')) throw new Error('头条号图片格式无效')
@@ -110,11 +112,22 @@ export async function toutiaoEditor(action,payload) {
   }
 }
 
-async function verifyInWriter(expected) {
+export async function verifyInWriter(expected) {
   const normalize=s=>s.replace(/[\s\u200b\ufeff]+/g,'')
   const template=document.createElement('template')
   template.innerHTML=expected.html
-  const blocks=Array.from(template.content.childNodes,n=>normalize(n.textContent||'')).filter(Boolean)
+  // The writer renders code in embedded editors and adds list markers
+  // and table controls. Compare each semantic cell/line in reading order.
+  const blocks=[]
+  function collect(node){
+    if(node.nodeType===3||node.matches?.('pre,h1,h2,h3,h4,h5,h6')){
+      for(const line of (node.textContent||'').split('\n')){
+        const value=normalize(line)
+        if(value)blocks.push(value)
+      }
+    }else for(const child of node.childNodes)collect(child)
+  }
+  collect(template.content)
   const headingSelector='h1,h2,h3,h4,h5,h6'
   const headings=Array.from(template.content.querySelectorAll(headingSelector))
   const expectedCount=template.content.querySelectorAll('img').length
@@ -124,15 +137,25 @@ async function verifyInWriter(expected) {
     const title=document.querySelector('textarea[placeholder*="标题"],input[placeholder*="标题"]')
     const body=document.querySelector('.ProseMirror[contenteditable=true]')
     if (title?.value!==expected.title || !body) continue
-    const text=normalize(body.textContent)
+    const clone=body.cloneNode(true)
+    const codeSelector='.CodeMirror,.cm-editor'
+    const codeBlocks=clone.querySelectorAll(codeSelector)
+    body.querySelectorAll(codeSelector).forEach((node,i)=>{
+      const code=node.CodeMirror?.getValue()??node.querySelector('.cm-content')?.cmTile?.root?.view?.state.doc.toString()
+      if(typeof code==='string')codeBlocks[i].textContent=code
+    })
+    const text=normalize(clone.textContent)
+    // Links and inline formatting can add decorations between text runs.
+    // Match each run in order, retaining all markers and code lines.
     let end=0
-    const complete=blocks.every(block=>{
+    let missing=0
+    const complete=blocks.every((block,indexInSource)=>{
       const index=text.indexOf(block,end)
-      if (index<0) return false
+      if (index<0) {missing=indexInSource+1;return false}
       end=index+block.length
       return true
     })
-    if (!complete) {pending='正文段落未完整恢复';continue}
+    if (!complete) {pending='第 '+missing+' 段内容未完整恢复（共 '+blocks.length+' 段）';continue}
     const actual=Array.from(body.querySelectorAll(headingSelector))
     if (headings.some((heading,index)=>normalize(actual[index]?.textContent||'')!==normalize(heading.textContent))) {pending='编辑器未保留完整章节标题';continue}
     if (body.querySelectorAll('img[src]').length<expectedCount) {pending='未找到全部正文图片';continue}
@@ -173,14 +196,18 @@ export async function toutiaoDraft(message,report) {
     }
     report(34,'检查头条号登录状态')
     await loaded(tab.id,writer)
-    const {localAuthor}=await run('session')
+    const {localAuthor,account}=await run('session')
     const assets=new Map(),images=message.images||[]
+    const cache=await uploadCache('toutiao',message.taskId,images.length&&account)
     for (const [i,{marker,source}] of images.entries()) {
       report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
-      assets.set(marker,await run('upload',{data:await imageData(source)}))
+      const data=await imageData(source)
+      assets.set(marker,await cache.use(data,()=>run('upload',{data})))
     }
+    if(images.length&&account&&(await run('session')).account!==account)throw new Error('头条号账号已切换，请确认后重试')
     report(90,'保存头条号草稿')
     const saved=await run('save',{title,html:await articleHtml(tab.id),assets:[...assets],cover:message.cover||null,localAuthor})
+    await cache.clear()
     return {...saved,coverUri:assets.get(message.cover)?.uri||''}
   })
   if (!/^(?:[1-9]\d{0,24}|LOCAL\d{13})$/.test(id)) throw new Error('没有可核对的头条号草稿编号')
@@ -190,7 +217,7 @@ export async function toutiaoDraft(message,report) {
     await withDraftTab(url,async tab=>{
       await loaded(tab.id,url)
       const html=await articleHtml(tab.id)
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:verifyInWriter,args:[{title,html,coverUri:coverUri||''}]})
+      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:verifyInWriter,args:[{title,html,coverUri:coverUri||''}]})
       if (!frame?.result?.verified) throw new Error(frame?.result?.error||'未确认完整稿件')
     })
   } catch (error) {throw Object.assign(new Error(uncertain+'。草稿编号 '+id+'。'+error.message),{receiptId:id,coverUri})}
