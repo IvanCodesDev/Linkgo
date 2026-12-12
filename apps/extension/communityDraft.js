@@ -1,6 +1,7 @@
 import {withDraftTab} from './draftTabs.js'
 import {uploadCto} from './upload51cto.js'
 import {imageData} from './imageData.js'
+import {imageDigest} from './uploadCache.js'
 import {readCtoBlock} from './ctoAccess.mjs'
 import {saveCtoDraft} from './save51cto.js'
 
@@ -28,6 +29,7 @@ async function pageCall(tab,platform,func,args){
       if(/^\/(login|signin)(?:\/|$)/.test(url.pathname)||url.hostname==='home.51cto.com'&&url.pathname==='/index')throw new Error('请登录'+sites[platform].name+'后继续分发')
       if(!sites[platform].origins.includes(url.origin))throw new Error('平台未打开文章写作页')
       if(platform==='51cto'){
+        if(current.status==='loading' && !tab.documentId && i<60){await wait(250);continue}
         let stage='entry'
         if(url.pathname.replace(/\/$/,'')==='/creative-center/draft')stage='list'
         else if(func===markdownForm && args[1]==='verify')stage='verify'
@@ -35,8 +37,9 @@ async function pageCall(tab,platform,func,args){
         const [block]=await chrome.scripting.executeScript({target,func:readCtoBlock,args:[stage]})
         if(block?.result){
           const error=new Error(block.result)
-          if(func===saveCtoDraft&&args[0]==='ready'&&block.result.includes('HTTP 567'))error.code='CTO_ENTRY_BLOCKED'
-          if(stage==='list'&&block.result.includes('HTTP 567'))error.code='CTO_LIST_BLOCKED'
+          const gated=/HTTP 567|需要真人验证/.test(block.result)
+          if(func===saveCtoDraft&&args[0]==='ready'&&gated)error.code='CTO_ENTRY_BLOCKED'
+          if(stage==='list'&&gated)error.code='CTO_LIST_BLOCKED'
           throw error
         }
       }
@@ -48,7 +51,18 @@ async function pageCall(tab,platform,func,args){
         if(func===saveCtoDraft && args[0]==='save')throw new Error('51CTO 保存回执中断，尚未确认保存，请核对平台草稿箱')
         throw error
       }
-      if(!run?.result || run.result.error)throw new Error(run?.result?.error||'未收到编辑器回执，请核对平台草稿箱')
+      if(platform==='51cto' && func===saveCtoDraft && args[0]==='ready' &&
+        (!run?.result||run.result.loading||run.result.error?.includes('表单未就绪'))){
+        if(i<90){await wait(300);continue}
+        if(run?.result?.error)throw new Error(run.result.error)
+        throw new Error('51CTO 写作页未完成加载，尚未提交正文')
+      }
+      if(!run?.result || run.result.error){
+        const error=new Error(run?.result?.error||'未收到编辑器回执，请核对平台草稿箱')
+        if(func===markdownForm&&args[1]==='image'&&run?.result?.retryImage)error.code='TENCENT_IMAGE_TIMEOUT'
+        if(platform==='tencent'&&func===markdownForm&&args[1]==='verify'&&run?.result?.unloaded)error.code='TENCENT_UNLOADED'
+        throw error
+      }
       return run.result
     }
     await wait(250)
@@ -57,7 +71,7 @@ async function pageCall(tab,platform,func,args){
 }
 
 // Runs in the site's authoring document. Do not submit or publish an article.
-async function markdownForm(platform,mode,title,markdown,fileData){
+export async function markdownForm(platform,mode,title,markdown,fileData,preferPaste=false){
   const visible=el=>el&&el.getClientRects().length>0
   const sleep=ms=>new Promise(r=>setTimeout(r,ms))
   const text=s=>s.replace(/\r\n?/g,'\n').replace(/\u200b/g,'')
@@ -69,13 +83,17 @@ async function markdownForm(platform,mode,title,markdown,fileData){
     return documents.flatMap(doc=>[...doc.querySelectorAll(selector)]).find(visible)
   }
   const label=platform==='51cto'?'51CTO':'腾讯云'
-  const end=Date.now()+22000
+  const verifying=mode==='verify'&&platform==='tencent'
+  const end=Date.now()+(verifying?60000:22000)
   let heading,cm,view,field,switched=false
-  do{
+  function locate(){
     heading=find('textarea[placeholder*="标题"],input[placeholder*="标题"],input#title,[contenteditable=true][data-placeholder*="标题"]')
     cm=find('.CodeMirror')?.CodeMirror
     field=find('.cm-content[contenteditable=true],textarea[placeholder*="正文"],textarea[placeholder*="Markdown"],textarea#content,.markdown-body[contenteditable=true]')
     view=field?.cmTile?.root?.view||field?.cmView?.rootView?.view||field?.cmView?.view
+  }
+  do{
+    locate()
     if(heading && (cm||field))break
     const login=find('input[type=password],#login-form,.login-page-wrap')
     if(login)return {error:'请登录'+label+'后继续分发'}
@@ -87,7 +105,7 @@ async function markdownForm(platform,mode,title,markdown,fileData){
     }
     await sleep(220)
   }while(Date.now()<end)
-  if(!heading||(!cm&&!field))return {error:label+' 编辑器未就绪，'+(!heading?'未找到标题栏':'未识别正文输入区')}
+  if(!heading||(!cm&&!field))return {unloaded:verifying,error:label+' 编辑器未就绪，'+(!heading?'未找到标题栏':'未识别正文输入区')}
   const getTitle=()=>heading.value??heading.textContent
   function getBody(){
     if(cm)return text(cm.getValue())
@@ -115,39 +133,165 @@ async function markdownForm(platform,mode,title,markdown,fileData){
     selection.addRange(range)
     field.ownerDocument.execCommand(value?'insertText':'delete',false,value)
   }
+  // Tencent renews its COS signatures on read. Keep the object key, image
+  // transformations, ordering, and all non-COS links in the comparison.
+  function comparable(body){
+    if(platform!=='tencent')return body
+    return body.replace(/\n$/,'').replace(/https:\/\/developer-private-\d+\.cos\.[\w-]+\.myqcloud\.com\/column\/article\/[^\s?()<>]+\?[^\s()<>]+/gi,src=>{
+      const url=new URL(src)
+      for(const key of [...url.searchParams.keys()]){
+        if(/^(?:x-cos-security-token|q-(?:sign-algorithm|ak|sign-time|key-time|header-list|url-param-list|signature))$/i.test(key))url.searchParams.delete(key)
+      }
+      return url.href
+    })
+  }
+  const expected=comparable(text(markdown))
+  const matchesBody=()=>comparable(getBody())===expected
   if(mode==='verify'){
-    for(let i=0;i<15;i++){
-      if(getTitle()===title && getBody()===text(markdown))return {verified:true}
-      await sleep(250)
+    do{
+      if(heading&&(cm||field)&&getTitle()===title&&matchesBody())return {verified:true}
+      await sleep(400)
+      locate()
+    }while(Date.now()<end)
+    if(verifying){
+      if(!heading||(!cm&&!field)||!getTitle()||!getBody())return {unloaded:true,error:'腾讯云已返回草稿编号，编辑器尚未加载完整内容，请核对草稿箱'}
+      if(getTitle()!==title)return {error:'腾讯云草稿标题不一致，请核对草稿箱'}
+      const actual=comparable(getBody())
+      if(actual===expected)return {verified:true}
+      let pos=0
+      while(pos<expected.length&&expected[pos]===actual[pos])pos++
+      const line=expected.slice(0,pos).split('\n').length
+      return {error:'腾讯云草稿第 '+line+' 行与原稿不一致（回读 '+actual.length+' 字，预期 '+expected.length+' 字），请核对草稿箱'}
     }
-    return {error:label+' 草稿中尚未核对到完整标题和正文'}
+    return {error:label+' 草稿中尚未核对到完整标题和正文，请核对草稿箱'}
   }
   if(getTitle().trim()||getBody().trim())return {error:'编辑器已恢复其他稿件，已停止写入'}
-  if(mode==='ready'||mode==='probe')return {ready:true}
+  if(mode==='ready'||mode==='probe'){
+    const profile=find('header a[href*="/developer/user/"], [class*="user-avatar"] a[href*="/developer/user/"]')
+    const account=profile?.getAttribute?.('href')?.match(/\/developer\/user\/(\d+)(?:[/?#]|$)/)?.[1]
+    return account?{ready:true,account}:{ready:true}
+  }
   if(mode==='image'){
-    const comma=fileData.indexOf(',')
-    const mime=fileData.slice(5,fileData.indexOf(';'))
-    const bytes=Uint8Array.from(atob(fileData.slice(comma+1)),c=>c.charCodeAt(0))
-    const transfer=new DataTransfer()
-    transfer.items.add(new File([bytes],'linkgo.'+mime.split('/')[1],{type:mime}))
+    // Only this empty, extension-owned Markdown document is used for uploads.
+    // The image picker can be hidden. Never use the MD import or cover inputs.
     const input=cm?.getInputField()||field
-    input.focus()
-    input.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}))
-    const deadline=Date.now()+35000
+    const doc=input.ownerDocument
+    const win=doc.defaultView
+    const format=fileData.match(/^data:(image\/[\w.+-]+)(?:;[^,]*)?;base64,/i)
+    if(!format)return {error:'无法识别图片格式'}
+    const mime=format[1].toLowerCase()
+    const bytes=Uint8Array.from(atob(fileData.slice(format[0].length)),c=>c.charCodeAt(0))
+    const transfer=new win.DataTransfer()
+    const ext=mime==='image/jpeg'?'jpg':mime.split('/')[1].split('+')[0]
+    const filename='linkgo-'+Date.now()+'.'+ext
+    transfer.items.add(new win.File([bytes],filename,{type:mime}))
+    const candidates=[...doc.querySelectorAll('input[type=file]')].filter(el=>
+      !el.disabled&&!el.closest('[role=dialog],[class*="cover" i]')&&
+      el.accept.toLowerCase().split(',').some(v=>['image/*',mime,'.'+ext].includes(v.trim())))
+    const picker=candidates.find(el=>el.closest('[class*="toolbar" i],[class*="tool-bar" i]'))||
+      (candidates.length===1?candidates[0]:null)
+    if(cm)cm.focus()
+    else input.focus()
+    // Use a single upload path. A slow upload can finish after the next image starts.
+    if(picker&&!preferPaste){
+      picker.value=''
+      picker.files=transfer.files
+      picker.dispatchEvent(new win.Event('change',{bubbles:true}))
+    }else{
+      input.dispatchEvent(new win.ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}))
+    }
+    function safeUrl(src){
+      if(!src||!/^(?:https:)?\/\/[^\s<>]+$/i.test(src)||src.includes('!['))return
+      try{
+        const url=new URL(src,'https://cloud.tencent.com')
+        if(url.protocol==='https:'&&!url.username&&!url.password)return url.href.replaceAll('(','%28').replaceAll(')','%29')
+      }catch{}
+    }
+    function uploadedUrl(value){
+      if(!value||/blob:|data:image\/|上传中|上传失败/i.test(value))return
+      // A delayed callback from the previous picker must never satisfy the
+      // next upload, even if it has already produced a valid signed URL.
+      if([...value.matchAll(/!\[(linkgo-\d+\.\w+)\]/g)].some(m=>m[1]!==filename))return
+      if(/^<img\s[^>]*>$/i.test(value)){
+        const template=doc.createElement('template')
+        template.innerHTML=value
+        return safeUrl(template.content.querySelector('img')?.getAttribute('src'))
+      }
+      // Tencent may echo an insertion twice or append size / caption markup.
+      // Only collapse repeats of the same object, keeping the full signed URL.
+      // Some picker responses concatenate a second signed COS URL inside
+      // the same Markdown destination. Keep a single complete signature
+      // only if both copies refer to exactly the same object.
+      const parts=value.split(/(?=!\[)/).map(part=>part.trim())
+      if(!parts.every(part=>part.startsWith('![')))return
+      let result
+      for(const part of parts){
+        const md=part.match(/^!\[(?:\\.|[^\]\\[]|\[[^\[\]]*\])*\]\(\s*(?:<([^<>\s]+)>|([^\s<>]+?))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)|=\d*x\d*))?\s*\)\s*(?:\{[^{}]*\})?$/s)
+        const destination=md?.[1]||md?.[2]
+        const copies=destination?.split(/(?=https:\/\/developer-private-\d+\.cos\.)/i)
+        let url=safeUrl(destination)
+        if(copies?.length>1){
+          const urls=copies.map(safeUrl)
+          if(urls.some(s=>!s||!/^https:\/\/developer-private-\d+\.cos\.[\w-]+\.myqcloud\.com\/column\/article\//i.test(s)||comparable(s)!==comparable(urls[0])))return
+          url=urls.at(-1)
+        }else if(destination && /https?:\/\//i.test(destination.slice(8)))return
+        if(!url){
+          // Fall back to Tencent's own rendered preview for decorated Markdown.
+          // Bind it to this file AND the object in the current editor, never
+          // an avatar, a previous upload, or an unverified link from the page.
+          const previews=new Set()
+          for(const img of doc.images||[]){
+            if(img.alt!==filename||!img.naturalWidth)continue
+            const src=safeUrl(img.src)
+            if(!src||!/^https:\/\/developer-private-\d+\.cos\.[\w-]+\.myqcloud\.com\/column\/article\//i.test(src))continue
+            // Reject restored text mixed in with the insertion. Only accept
+            // file labels and image presentation metadata around the URL.
+            if(!part.startsWith('!['+filename+'](')||!part.includes(src))continue
+            const rest=part.slice(filename.length+4).replace(src,'')
+            if(/^[\s()<>{}\[\]#|:=.,'"%+\d-]*$/.test(rest.replace(/width|height|align|left|right|center|px|x/gi,'')))previews.add(src)
+          }
+          if(previews.size===1)url=[...previews][0]
+        }
+        if(!url||result&&comparable(result)!==comparable(url))return
+        result=url
+      }
+      return result
+    }
+    const began=Date.now()
+    let previous,previousBody
     do{
-      const match=getBody().trim().match(/^!\[[^\]]*\]\(\s*<?(https:\/\/[^\s)<>]+)>?\s*\)$/)
-      if(match){replace('');return {url:match[1]}}
+      const body=getBody().trim()
+      const url=uploadedUrl(body)
+      if(url&&url===previous&&body===previousBody){
+        if(getTitle().trim())return {error:'编辑器已切换稿件，已停止上传'}
+        replace('')
+        await sleep(200)
+        if(getBody().trim())return {error:'编辑器未清空临时图片，已停止写入'}
+        return {url}
+      }
+      previous=url
+      previousBody=body
+      const alert=find('[role=alert],.tea-toast,.el-message--error,.ant-message-error')
+      const reason=alert?.textContent?.trim()
+      if(reason&&/上传失败|不支持.*格式|图片.*(?:过大|超出|限制)|请先登录/.test(reason))return {error:reason.slice(0,100)}
       await sleep(250)
-    }while(Date.now()<deadline)
-    return {error:label+' 未确认图片上传'}
+    }while(Date.now()-began<45000)
+    const last=getBody().trim()
+    if(/上传中|上传失败|blob:|data:image\//i.test(last))return {retryImage:true,error:'图片仍是本地预览或上传占位，平台未完成转存'}
+    if((last.match(/!\[/g)||[]).length>1)return {retryImage:true,error:'编辑器返回多张图片，无法确认当前图片对应的地址'}
+    if(!last)return {retryImage:true,error:'编辑器未插入上传的图片'}
+    // Report structure only. Signed COS query strings must stay out of errors.
+    const count=(last.match(/https?:\/\//g)||[]).length
+    const preview=[...doc.images||[]].some(img=>img.alt===filename&&img.naturalWidth)
+    return {retryImage:true,error:'未确认当前图片（'+last.length+' 字，'+count+' 个地址，'+(last.includes(filename)?'文件名匹配':'未匹配文件名')+'，'+(preview?'预览已加载':'未找到预览')+'）'}
   }
   if(heading.maxLength>0 && title.length>heading.maxLength)return {error:'标题超过'+label+'长度限制'}
   nativeValue(heading,title)
   replace(markdown)
   if(getTitle()!==title)return {error:label+' 标题栏未接收完整标题（'+getTitle().length+'/'+title.length+' 字）'}
-  if(getBody()!==text(markdown)){
+  if(!matchesBody()){
     await sleep(300)
-    if(getBody()!==text(markdown))return {error:label+' 正文输入区未接收完整内容（'+getBody().length+'/'+text(markdown).length+' 字）'}
+    if(!matchesBody())return {error:label+' 正文输入区未接收完整内容（'+getBody().length+'/'+text(markdown).length+' 字）'}
   }
   if(platform==='tencent'){
     // The native button stays disabled until the editor's debounced change handler finishes.
@@ -213,14 +357,20 @@ async function openTencentCard(title){
 export async function communityDraft({platform,title,markdown,excerpt,images,taskId,verifyOnly},report,writer){
   const site=sites[platform]
   const key='community:'+platform+':'+taskId
-  const receipt=(await chrome.storage.local.get(key))[key]
+  let receipt=(await chrome.storage.local.get(key))[key]
   if(platform==='51cto' && receipt?.accepted && receipt.url && editAddress(platform,receipt.url))return {url:receipt.url}
   async function verify(url,expected){
     report(96,'重开并核对'+site.name+'草稿')
-    return withDraftTab(url,async tab=>{
+    const read=()=>withDraftTab(url,async tab=>{
       await pageCall(tab,platform,markdownForm,[platform,'verify',title,expected,''])
       return {url}
     })
+    try{return await read()}
+    catch(error){
+      if(error.code!=='TENCENT_UNLOADED')throw error
+      report(97,'重新加载腾讯云草稿并核对')
+      return read()
+    }
   }
   // Save only the receipt and the image mapping, never another full copy of the manuscript.
   const applyImages=mapping=>images.reduce((body,img)=>Object.hasOwn(mapping,img.marker)?body.replaceAll(img.marker,()=>mapping[img.marker]):body,markdown).replace(/\r\n?/g,'\n')
@@ -254,20 +404,52 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     return confirmed
   }
   if(verifyOnly)return recover(receipt?.urls??(embedded.length?null:[]))
-  const work=async tab=>{
+  let failedImage=-1
+  const work=async (tab,preferPaste=false)=>{
     report(34,'打开'+site.name+'写作页')
-    if(platform==='51cto')await pageCall(tab,platform,saveCtoDraft,['ready',title])
-    else await pageCall(tab,platform,markdownForm,[platform,'ready','','',''])
-    const urls=[]
+    const ready=platform==='51cto'?await pageCall(tab,platform,saveCtoDraft,['ready',title]):
+      await pageCall(tab,platform,markdownForm,[platform,'ready','','',''])
+    const owner=ready.account?await imageDigest(platform+':'+ready.account):undefined
+    const fresh=receipt?.digests&&Date.now()-receipt.startedAt<30*60*1000
+    if(fresh&&receipt.owner&&receipt.owner!==owner)throw new Error(site.name+'账号已切换，请切回原账号后重试')
+    // If the editor exposes no account, only continue within this active
+    // Tencent upload attempt. A later manual retry may be a different user.
+    const resume=fresh&&(owner||preferPaste)
+    const urls=[],digests=[]
+    const prior=resume&&(receipt.pendingUrls||receipt.urls)
+    const startedAt=resume?receipt.startedAt:Date.now()
     for(const [i,image] of embedded.entries()){
-      report(40+Math.floor(40*i/embedded.length),'上传图片 '+(i+1)+'/'+embedded.length)
-      const data=await imageData(image.source)
-      const uploaded=platform==='51cto'?await pageCall(tab,platform,uploadCto,[data,i]):
-        await pageCall(tab,platform,markdownForm,[platform,'image','','',data])
-      urls.push(uploaded.url)
+      const position=(i+1)+'/'+embedded.length
+      const percent=40+Math.floor(40*i/embedded.length)
+      try{
+        const data=await imageData(image.source,platform==='tencent'?{portable:true,maxBytes:3*1024*1024}:{})
+        // A marker is randomly generated for each attempt. A shifted image
+        // order, changed source or expired Tencent URL must not reuse a slot.
+        const digest=await imageDigest(data)
+        digests.push(digest)
+        if(prior?.[i]&&receipt.digests[i]===digest&&owner===receipt.owner){
+          const link=new URL(prior[i])
+          const expires=link.searchParams.get('q-sign-time')?.split(';')[1]
+          if(link.protocol==='https:'&&!link.username&&!link.password&&(!expires||Number(expires)*1000>Date.now()+60000)){
+            report(percent,'复用已上传图片 '+position)
+            urls.push(prior[i])
+            continue
+          }
+        }
+        report(percent,'上传图片 '+position)
+        const uploaded=platform==='51cto'?await pageCall(tab,platform,uploadCto,[data,i]):
+          await pageCall(tab,platform,markdownForm,[platform,'image','','',data,preferPaste])
+        preferPaste=false
+        urls.push(uploaded.url)
+        if(owner||platform==='tencent')await chrome.storage.local.set({[key]:{pendingUrls:[...urls],digests:[...digests],startedAt,owner}})
+      }catch(error){
+        if(platform==='51cto')throw Object.assign(new Error('51CTO 第 '+(i+1)+'/'+embedded.length+' 张图片上传失败：'+(error.message.includes('未收到编辑器回执')?'图片服务未响应，尚未提交正文':error.message)),{code:error.code})
+        failedImage=i
+        throw Object.assign(new Error('腾讯云第 '+(i+1)+'/'+embedded.length+' 张图片上传失败：'+error.message),{code:error.code})
+      }
     }
     const body=applyImages(restore(urls))
-    await chrome.storage.local.set({[key]:{urls}})
+    await chrome.storage.local.set({[key]:{urls,digests,startedAt,owner}})
     if(platform==='51cto'){
       report(85,'提交 51CTO 草稿')
       const saved=await pageCall(tab,platform,saveCtoDraft,['save',title,body,excerpt||''])
@@ -294,5 +476,18 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     await chrome.storage.local.set({[key]:{url,urls}})
     return verify(url,body)
   }
-  return platform==='51cto'&&writer?work(writer):withDraftTab(site.entry,work)
+  if(platform==='51cto'&&writer)return work(writer)
+  let previousFailure=-1
+  for(let attempt=0;;attempt++){
+    try{return await withDraftTab(site.entry,tab=>work(tab,attempt>0))}
+    catch(error){
+      // An earlier interrupted image must not consume a later image's retry.
+      // Reopen only before submission and only if the checkpoint advanced.
+      if(platform!=='tencent'||error.code!=='TENCENT_IMAGE_TIMEOUT'||failedImage<=previousFailure)throw error
+      receipt=(await chrome.storage.local.get(key))[key]
+      if(receipt?.url||receipt?.urls)throw error
+      previousFailure=failedImage
+      report(40+Math.floor(40*failedImage/embedded.length),'恢复上传图片 '+(failedImage+1)+'/'+embedded.length)
+    }
+  }
 }

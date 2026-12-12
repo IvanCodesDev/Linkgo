@@ -11,11 +11,12 @@ export async function saveCtoDraft(mode, title, markdown, excerpt) {
     if(!nav || !['navigate','reload'].includes(nav.type) || !(nav.responseStatus>=200&&nav.responseStatus<300) ||
       !(nav.transferSize>0) || document.visibilityState!=='visible' ||
       new URL(location.href).searchParams.has('did') || new URL(location.href).searchParams.has('blog_id'))return {}
+    if(/^Security Verification$/i.test(document.title||''))return {}
     if(list)return {loadedAt:performance.timeOrigin}
   }
   // A completed navigation can precede mounting the editor controls.
   const selector='#title,textarea[placeholder*="标题"],input[placeholder*="标题"]'
-  if(mode==='ready'||resume){
+  if(resume){
     for(let attempt=0;attempt<32;attempt++){
       if(document.querySelector(selector)&&document.querySelector('meta[name="csrf-token"]')?.content)break
       if(document.querySelector('input[type="password"],#login-form'))break
@@ -26,11 +27,15 @@ export async function saveCtoDraft(mode, title, markdown, excerpt) {
   const csrf = document.querySelector('meta[name="csrf-token"]')?.content
   if (!heading || !csrf) {
     if (document.querySelector('input[type="password"],#login-form')) return {error:'请登录 51CTO 后继续分发'}
+    if(mode==='ready'&&document.readyState==='loading')return {loading:true}
     return {error:'51CTO 写作表单未就绪，本次正文尚未提交'}
   }
   if (heading.maxLength > 0 && title.length > heading.maxLength) return {error:'标题超过 51CTO 长度限制'}
   if (resume) return {loadedAt:performance.timeOrigin}
-  if (mode === 'ready') return {ready:true}
+  if (mode === 'ready') {
+    const account=heading.form?.querySelector('input[type=hidden][name=user_id],input[type=hidden][name=uid]')?.value
+    return /^[1-9]\d*$/.test(account||'')?{ready:true,account}:{ready:true}
+  }
   if (mode !== 'save' || !title.trim() || !markdown.trim()) return {error:'51CTO 草稿需要标题和正文'}
   // Empty identifiers request a new, unpublished Markdown draft. Never reuse
   // an identifier from a previously restored form or touch its editable fields.

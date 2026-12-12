@@ -1,6 +1,14 @@
 // This function also runs inside the official page via chrome.scripting.
 export function readCtoBlock(stage) {
   const status = performance.getEntriesByType('navigation')[0]?.responseStatus
+  const challenge = /^Security Verification$/i.test(document.title.trim()) &&
+    (/验证连接安全性|确认您是真人|verify you are human/i.test(document.body?.innerText||'') ||
+      document.querySelector?.('iframe[src^="https://captcha.eo.gtimg.com/"]'))
+  if(challenge){
+    if(stage==='entry')return '51CTO 需要真人验证，尚未提交正文'
+    if(stage==='open')return '请在 51CTO 完成人机验证后打开草稿'
+    return '51CTO 需要真人验证，尚未确认保存，请核对草稿箱'
+  }
   const deniedPage = document.title.includes('请求已被拦截')
   if (![403, 451, 567].includes(status) && !deniedPage) return null
   const text = document.body?.innerText || ''
@@ -16,6 +24,6 @@ export function readCtoBlock(stage) {
 
 // Previous extension versions only persisted the human-readable error.
 export function ctoLookupBlocked(message = '') {
-  return /HTTP (?:403|451|567)\b|请求已被拦截|拒绝访问|站点防护拦截/.test(message)
+  return /HTTP (?:403|451|567)\b|请求已被拦截|拒绝访问|站点防护拦截|需要真人验证/.test(message)
     && /尚未确认保存|未确认保存|拒绝访问草稿箱|拦截草稿箱/.test(message)
 }

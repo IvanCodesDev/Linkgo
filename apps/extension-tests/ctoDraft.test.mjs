@@ -22,6 +22,16 @@ test('separates blocked entry, lookup and reopening, preserving the displayed re
   assert.equal(ctoLookupBlocked('平台拒绝访问草稿箱（HTTP 567），尚未确认保存，请核对平台草稿箱'),true)
 })
 
+test('51CTO human check is not a ready editor even with a 200 navigation',()=>{
+  const context={document:{title:'Security Verification',body:{innerText:'正在验证连接安全性，请勾选下方复选框。'}},
+    performance:{getEntriesByType:()=>[{responseStatus:200}]}}
+  const gated=runInNewContext('('+readCtoBlock.toString()+')',context)
+  assert.match(gated('entry'),/真人验证，尚未提交正文/)
+  assert.equal(ctoLookupBlocked(gated('entry')),false)
+  assert.equal(ctoLookupBlocked(gated('list')),true)
+  assert.equal(ctoLookupBlocked(gated('verify')),true)
+})
+
 const title='测试标题', markdown='## 小节\n\n![图](https://s2.51cto.com/test.png)\n\n```js\n1\n```'
 function writer(fetch){
   const document={querySelector:selector=>selector.startsWith('meta')?{content:'test-csrf'}:{maxLength:100}}
