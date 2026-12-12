@@ -1,4 +1,5 @@
 import {withDraftTab} from './draftTabs.js'
+import {uploadCache} from './uploadCache.js'
 const home = 'https://mp.weixin.qq.com/'
 const loginMessage = '请在当前浏览器登录微信公众号，再继续分发'
 export const uncertain = '公众号已进入保存步骤，尚未确认结果。请先到公众号草稿箱核对。'
@@ -8,25 +9,28 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
 // that was checked, even if the tab navigates before the request is issued.
 async function withAccountPage(action) {
   return withDraftTab(home, async (tab, reveal) => {
-    for (let i = 0; i < 80; i++) {
+    for (let i = 0; i < 150; i++) {
       await pause(250)
       const current = await chrome.tabs.get(tab.id)
-      if (current.status !== 'complete' || !current.url || current.url === 'about:blank') continue
+      if (current.pendingUrl || !current.url || current.url === 'about:blank') continue
       const page = new URL(current.url)
       if (page.origin !== new URL(home).origin) throw new Error(loginMessage)
       const token = page.searchParams.get('token')
       if (!/^\d+$/.test(token || '') || !page.pathname.startsWith('/cgi-bin/')) {
         const [{result: login}] = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: () =>
-          !!document.querySelector('.login__type__container, .login__panel, .login__type__container__scan, #loginForm')
+          !!document.querySelector('.login__type__container, .login__panel, .login__type__container__scan, #loginForm, .login__qrcode, .login__account') ||
+          /扫码登录|扫描二维码登录|使用微信扫一扫|登录公众号|账号登录/.test(document.body?.innerText||'')
         }).catch(() => [{}])
         if (login) throw new Error(loginMessage)
         continue
       }
-      const [snapshot] = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: () => location.href}).catch(() => [])
+      const [snapshot] = await chrome.scripting.executeScript({target: {tabId: tab.id}, func: () => document.readyState!=='loading' && location.href}).catch(() => [])
       if (!snapshot?.documentId || snapshot.result !== current.url) continue
       const target = {tabId: tab.id, documentIds: [snapshot.documentId]}
       return await action({target, token, tabId: tab.id, reveal})
     }
+    const current=await chrome.tabs.get(tab.id)
+    if(current.status==='complete'&&current.url===home)throw new Error(loginMessage)
     throw new Error('公众号页面加载超时，请稍后再试')
   })
 }
@@ -63,6 +67,7 @@ async function uploadImage(dataUrl) {
   const token = new URL(location.href).searchParams.get('token')
   const inline = Array.from(document.scripts, script => script.textContent).join('\n')
   const field = key => inline.match(new RegExp('["\']?\\b' + key + '["\']?\\s*:\\s*["\']([^"\']*)["\']'))?.[1] || ''
+  if(dataUrl===null)return field('user_name')
   const blob = await (await fetch(dataUrl)).blob()
   const name = 'image.' + blob.type.split('/')[1]
   const form = new FormData()
@@ -92,25 +97,31 @@ async function saveArticle({title, html, excerpt, coverId, coverUrl}) {
     mediaId: data?.appMsgId ?? data?.appmsgid}
 }
 
-export async function wechatDraft({title, html, images, cover, excerpt}, report, beforeSubmit = async () => {}, onRejected = async () => {}) {
+export async function wechatDraft({taskId, title, html, images, cover, excerpt}, report, beforeSubmit = async () => {}, onRejected = async () => {}) {
   report(32, '检查公众号登录状态')
   return withAccountPage(async ({target, tabId, token}) => {
     let coverId = '', coverUrl = ''
+    const account=images.length&&taskId&&(await chrome.scripting.executeScript({target,func:uploadImage,args:[null]}))[0]?.result
+    const cache=await uploadCache('wechat',taskId,account)
     for (const [index, {marker, source}] of images.entries()) {
       const label = '第 ' + (index + 1) + '/' + images.length + ' 张图片'
       report(40 + Math.floor(40 * index / images.length), '上传' + label)
       const dataUrl = await readImage(source, label)
-      const [upload] = await chrome.scripting.executeScript({target, func: uploadImage, args: [dataUrl]})
-        .catch(() => {throw new Error('上传' + label + '中断，请检查公众号连接')})
-      const result = upload?.result
-      if (!result || result.code == null) throw new Error('上传' + label + '未收到微信回执')
-      if (Number(result.code) !== 0) throw refused('上传' + label, Number(result.code), result.reason)
-      if (result.status !== 200 || !/^https?:\/\//i.test(result.cdnUrl || '')) throw new Error('公众号未返回' + label + '的地址')
-      const escaped = result.cdnUrl.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+      const asset=await cache.use(dataUrl,async()=>{
+        const [upload] = await chrome.scripting.executeScript({target, func: uploadImage, args: [dataUrl]})
+          .catch(() => {throw new Error('上传' + label + '中断，请检查公众号连接')})
+        const result = upload?.result
+        if (!result || result.code == null) throw new Error('上传' + label + '未收到微信回执')
+        if (Number(result.code) !== 0) throw refused('上传' + label, Number(result.code), result.reason)
+        if (result.status !== 200 || !/^https?:\/\//i.test(result.cdnUrl || '')) throw new Error('公众号未返回' + label + '的地址')
+        if(cover===marker&&!result.fileId)throw new Error('公众号未返回封面编号')
+        return {url:result.cdnUrl,fileId:result.fileId}
+      },cover===marker?'cover':'body')
+      const escaped = asset.url.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
       html = html.replaceAll('src="' + marker + '"', () => 'src="' + escaped + '"')
       if (cover === marker) {
-        coverId = result.fileId
-        coverUrl = result.cdnUrl
+        coverId = asset.fileId
+        coverUrl = asset.url
         if (!coverId) throw new Error('公众号未返回封面编号')
       }
     }
@@ -126,11 +137,20 @@ export async function wechatDraft({title, html, images, cover, excerpt}, report,
       throw refused('保存草稿', Number(result.code), result.reason)
     }
     if (!result?.ok || ![0, '0'].includes(result.code) || !/^[1-9]\d*$/.test(String(result.mediaId))) throw new Error(uncertain)
+    await cache.clear()
     return {mediaId: String(result.mediaId)}
   })
 }
 
-function inspectEditor(mediaId, expectedTitle) {
+function inspectEditor(mediaId, expectedTitle, token) {
+  const current=new URL(location.href)
+  if(current.origin!=='https://mp.weixin.qq.com'||current.pathname!=='/cgi-bin/appmsg'||
+     current.searchParams.get('token')!==token||(current.searchParams.get('appmsgid')||'')!==mediaId)return false
+  // A new draft is created by operate_appmsg. The blank writer does not
+  // need to mount its rich-text iframe to accept the draft-only request.
+  if(!mediaId)return current.searchParams.get('isNew')==='1'&&current.searchParams.get('type')==='77'&&
+    document.readyState!=='loading'&&!document.querySelector('#loginForm,.login__panel,input[type=password]')&&
+    !/扫码登录|请重新登录|无操作权限|请先登录/.test(document.body?.innerText||'')
   const title = document.querySelector('#title textarea, #title input, #title [contenteditable=true]') ||
     document.querySelector('#title, [contenteditable=true][data-placeholder*="标题"], textarea[placeholder*="标题"], input[placeholder*="标题"]')
   const body = document.querySelector('#js_editor_insertarea[contenteditable=true], #js_editor_insertarea [contenteditable=true], .ProseMirror[contenteditable=true]')
@@ -146,15 +166,15 @@ async function loadEditor(tabId, token, mediaId = '', title = '') {
   url.search = new URLSearchParams({t: 'media/appmsg_edit_v2', action: 'edit', type: '77', isNew: mediaId ? '0' : '1', token, lang: 'zh_CN'})
   if (mediaId) url.searchParams.set('appmsgid', mediaId)
   await chrome.tabs.update(tabId, {url: url.href, active: false})
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 160; i++) {
     await pause(250)
     const current = await chrome.tabs.get(tabId)
-    if (current.status !== 'complete' || !current.url) continue
+    if (current.pendingUrl || !current.url || current.url==='about:blank') continue
     const page = new URL(current.url)
-    if (page.pathname === '/cgi-bin/home' && current.pendingUrl) continue
+    if (page.pathname === '/cgi-bin/home' && i<15) continue
     if (page.origin !== url.origin || page.pathname !== url.pathname || page.searchParams.get('token') !== token ||
         (page.searchParams.get('appmsgid') || '') !== mediaId) throw new Error('微信没有打开指定的图文编辑页，请确认当前公众号的登录状态和创作权限')
-    const [editor] = await chrome.scripting.executeScript({target: {tabId}, func: inspectEditor, args: [mediaId, title]}).catch(() => [])
+    const [editor] = await chrome.scripting.executeScript({target: {tabId}, func: inspectEditor, args: [mediaId, title, token]}).catch(() => [])
     if (editor?.documentId && editor.result) return {tabId, documentIds: [editor.documentId]}
   }
   throw new Error(mediaId ? '已打开草稿编辑页，但未能核实标题和正文，请查看微信页面' : '公众号新建图文编辑器未就绪，请确认当前账号可以创建图文')

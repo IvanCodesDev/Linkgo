@@ -1,5 +1,6 @@
 import {wechatDraft,uncertain} from './wechat.js'
 
+import {enqueueDelivery} from './deliveryQueue.js'
 const active=new Map()
 function receiptKey(origin,id){
   if(typeof id!=='string'||!/^[-\w]{1,80}$/.test(id))throw new Error('公众号任务编号无效')
@@ -19,10 +20,11 @@ export function startWechatJob(message,origin){
     if(saved)await chrome.storage.local.remove(key)
     let submitting=false
     try{
-      const result=await wechatDraft(message,(percent,label)=>{job.progress={percent,label}},async()=>{
+      const report=(percent,label)=>{job.progress={percent,label}}
+      const result=await enqueueDelivery('wechat',report,()=>wechatDraft(message,report,async()=>{
         await chrome.storage.local.set({[key]:{uncertain:true,error:uncertain}})
         submitting=true
-      },async()=>{submitting=false})
+      },async()=>{submitting=false}))
       await chrome.storage.local.set({[key]:result})
     }catch(error){
       await chrome.storage.local.set({[key]:submitting?{uncertain:true,error:uncertain}:{error:error.message}})
