@@ -1,14 +1,16 @@
 import {CoverUpload} from './CoverUpload'
 import {lazy, Suspense, useEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {SquarePen, Layers, Search, Plus, Check, History} from 'lucide-react'
+import {SquarePen, Layers, Search, Plus, Check, History, FileInput} from 'lucide-react'
 import {freshDraft, legacyWorkspace, cleanBody, platforms, type Draft} from './data'
 import {openWorkspace,DraftConflict} from './workspace'
-import {isTarget} from './sendDraft'
+import {isTarget,rememberStudio} from './sendDraft'
 import {useDistribution} from './useDistribution'
 import './style.css'
 import './markdown.css'
 import {Workflow, readRoute} from './Workflow'
+import {ImportArticle} from './ImportArticle'
+import {MarkdownImportDialog} from './MarkdownImportDialog'
 
 const MarkdownEditor=lazy(async()=>({default:(await import('./MarkdownEditor')).MarkdownEditor}))
 
@@ -17,20 +19,33 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   const [active,setActive] = useState(initial.active)
   const [view,setView] = useState(readRoute)
   const editing = view.page==='editor'
+  useEffect(()=>{
+    if(typeof BroadcastChannel==='undefined')return
+    const channel=new BroadcastChannel('linkgo-imports')
+    channel.onmessage=event=>{
+      if(typeof event.data!=='string'||!event.data.startsWith('source-'))return
+      initial.readAdded(event.data).then(added=>{
+        if(added)setDrafts(all=>all.some(d=>d.id===added.id)?all:[added,...all])
+      }).catch(()=>setNotice('有新文章导入，请刷新查看。'))
+    }
+    return ()=>channel.close()
+  },[initial])
   const [emptyDraft]=useState(freshDraft)
   const draft = (editing && drafts.find(d=>d.id===view.id)) || drafts.find(d=>d.id===active) || drafts[0] || emptyDraft
   useEffect(()=>{
-    const navigate=()=>{setView(readRoute());setQuery('');setNotice('');window.scrollTo(0,0)}
+    const navigate=()=>{setView(readRoute());setImportOpen(false);setQuery('');setNotice('');window.scrollTo(0,0)}
     window.addEventListener('hashchange',navigate)
     return ()=>window.removeEventListener('hashchange',navigate)
   },[])
   useEffect(()=>{if(editing)setActive(draft.id)},[draft.id,editing])
   const [query,setQuery] = useState('')
+  const [importOpen,setImportOpen] = useState(false)
   function openArticle(d:Draft){
     location.hash='editor/'+d.id
     setView(readRoute())
     setActive(d.id)
     setQuery('')
+    setImportOpen(false)
   }
   const [saveError,setSaveError] = useState('')
   function reportSaveError(error:unknown){
@@ -68,7 +83,12 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   }
   const actions=<div className="article-actions">
     <button className="new" onClick={create}><Plus/>新建文章</button>
+    <button className="new" aria-label="导入 Markdown" onClick={()=>setImportOpen(true)}><FileInput/>导入</button>
   </div>
+  function imported(article:Draft){
+    setDrafts(all=>all.some(d=>d.id===article.id)?all:[article,...all])
+    setActive(article.id)
+  }
   const [coverBusy,setCoverBusy]=useState(false)
   const {start,busy,error,dialog:duplicateDialog}=useDistribution(draft)
   async function distribute(){
@@ -102,13 +122,20 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
       </label>)}{!shown.length && <p className="muted">未找到匹配的平台</p>}</div>
       {error&&<p role="alert">{error}</p>}
       <button className="primary" disabled={busy||coverBusy} onClick={distribute}>{busy?'正在检查稿件…':'一键分发'}</button>
-    </aside></div></main> :
+    </aside></div></main> : view.page==='import' ?
+      <ImportArticle key={view.id} ticket={view.id||''} workspace={initial} onSaved={imported}/> :
       <Workflow remove={removeDraft} saveError={saveError} view={view} drafts={drafts} update={updateDraft}/>}
+    {importOpen&&<MarkdownImportDialog workspace={initial} onClose={()=>setImportOpen(false)} onSaved={article=>{
+      imported(article)
+      setImportOpen(false)
+      location.hash='content/'+article.id
+    }}/>}
     {editing&&duplicateDialog}
     {notice && <div className="toast" role="status">{notice}</div>}
   </div>
 }
 const root=createRoot(document.getElementById('root')!)
+rememberStudio()
 openWorkspace(legacyWorkspace,cleanBody).then(initial=>root.render(<App initial={initial}/>)).catch(()=>{
   root.render(<main><section className="sheet" role="alert">本地草稿暂时无法读取，原有数据已保留。<button className="text-action" onClick={()=>location.reload()}>重新加载</button></section></main>)
 })
