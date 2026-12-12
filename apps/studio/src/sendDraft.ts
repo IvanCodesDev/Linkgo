@@ -349,7 +349,7 @@ export async function deliver(task:LocalTask,platform:Target,confirmedNoDraft=fa
     }
   }catch(error){result={state:'error',message:error instanceof Error?error.message:'分发失败'}}
   if(platform==='baijiahao'&&result.state==='error'){
-    result=baijiahaoReceipt(result.message,article.cover)??(prior?{...prior,verificationWarning:result.message}:result)
+    result=baijiahaoReceipt(result.message,!!article.cover)??(prior?{...prior,verificationWarning:result.message}:result)
   }
   finished=true
   task[platform]=result
