@@ -1,7 +1,7 @@
 import {CoverUpload} from './CoverUpload'
 import {lazy, Suspense, useEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Bell, SquarePen, Layers, Search, Plus, Check, X, History} from 'lucide-react'
+import {SquarePen, Layers, Search, Plus, Check, History} from 'lucide-react'
 import {freshDraft, loadWorkspace, platforms, storageKey, type Draft} from './data'
 import {isTarget} from './sendDraft'
 import './style.css'
@@ -10,7 +10,6 @@ import {Workflow, readRoute} from './Workflow'
 
 const MarkdownEditor=lazy(async()=>({default:(await import('./MarkdownEditor')).MarkdownEditor}))
 
-type Panel = '通知'
 function App(){
   const [initial] = useState(loadWorkspace)
   const [drafts,setDrafts] = useState(initial.drafts)
@@ -20,24 +19,21 @@ function App(){
   const [emptyDraft]=useState(freshDraft)
   const draft = (editing && drafts.find(d=>d.id===view.id)) || drafts.find(d=>d.id===active) || drafts[0] || emptyDraft
   useEffect(()=>{
-    const navigate=()=>{setView(readRoute());setPanel(null);setQuery('');setNotice('');window.scrollTo(0,0)}
+    const navigate=()=>{setView(readRoute());setQuery('');setNotice('');window.scrollTo(0,0)}
     window.addEventListener('hashchange',navigate)
     return ()=>window.removeEventListener('hashchange',navigate)
   },[])
   useEffect(()=>{if(editing)setActive(draft.id)},[draft.id,editing])
   const [query,setQuery] = useState('')
-  const [panel,setPanel] = useState<Panel|null>(null)
   function openArticle(d:Draft){
     location.hash='editor/'+d.id
     setView(readRoute())
     setActive(d.id)
     setQuery('')
-    setPanel(null)
   }
   const [saved,setSaved] = useState(true)
   const [notice,setNotice] = useState('')
   const title = useRef<HTMLInputElement>(null)
-  const dialog = useRef<HTMLDialogElement>(null)
   const updateDraft = (id:string, change: Partial<Draft>) => setDrafts(all=>all.map(d=>d.id===id?{...d,...change,modified:Date.now()}:d))
   const update = (change:Partial<Draft>)=>{
     if(drafts.length)updateDraft(draft.id,change)
@@ -60,7 +56,6 @@ function App(){
     try{localStorage.setItem(storageKey,JSON.stringify({active,drafts}));setSaved(true)}
     catch{setSaved(false)}
   },[active,drafts])
-  useEffect(()=>{if(panel) dialog.current?.showModal();else dialog.current?.close()},[panel])
   useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(''),3400);return ()=>clearTimeout(timer)},[notice])
   function create(){
     const next={...freshDraft(),modified:Date.now()}
@@ -87,7 +82,7 @@ function App(){
   }
   const shown=platforms.filter(([id,name])=>(name+id).toLowerCase().includes(query.trim().toLowerCase()))
   return <div className={editing?'studio':'studio flow-view'}>
-    <header><div className="brand"><img src="/assets/linkgo-wordmark.svg" alt="LinkGo"/></div><div className="account"><button aria-label="通知" onClick={()=>setPanel('通知')}><Bell/></button><img src="/assets/avatar.webp" alt="用户头像"/></div></header>
+    <header><div className="brand"><img src="/assets/linkgo-wordmark.svg" alt="LinkGo"/></div></header>
     <nav aria-label="工作台导航">
       <button className={editing?'current':''} aria-label="编辑文章" onClick={()=>editing?title.current?.focus():openArticle(draft)}><SquarePen/></button>
       <button className={['library','content','targets'].includes(view.page)?'current':''} aria-label="我的文章" onClick={()=>location.hash='library'}><Layers/></button>
@@ -107,9 +102,6 @@ function App(){
       </label>)}{!shown.length && <p className="muted">未找到匹配的平台</p>}</div>
       <button className="primary" disabled={busy||coverBusy} onClick={distribute}>{busy?'正在分发…':'一键分发'}</button>
     </aside></div></main> : <Workflow remove={removeDraft} saved={saved} view={view} drafts={drafts} update={updateDraft} create={create}/>}
-    <dialog ref={dialog} onCancel={()=>setPanel(null)} onClick={e=>{if(e.target===dialog.current)setPanel(null)}}><div className="modal-head"><h2>{panel}</h2><button aria-label="关闭" onClick={()=>setPanel(null)}><X size={18}/></button></div>
-    {panel==='通知' && <p className="muted">暂无新通知</p>}
-    </dialog>
     {notice && <div className="toast" role="status">{notice}</div>}
   </div>
 }

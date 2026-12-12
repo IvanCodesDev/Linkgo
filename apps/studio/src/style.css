@@ -20,8 +20,6 @@ svg { width: 18px; height: 18px; stroke-width: 1.75 }
 header { height: 66px; padding: 0 30px; display: flex; align-items: center; justify-content: space-between }
 .brand { display: flex; align-items: center; gap: 7px; font: 650 23px/1 "Segoe UI",sans-serif; letter-spacing: -.8px; color: #16212e }
 .brand img { display:block; width:auto; height:28px }
-.account { display: flex; align-items: center; gap: 20px }
-.account img { width: 29px; height: 29px; border-radius: 50% }
 nav { position: absolute; top: 100px; left: 25.5px; display: grid; gap: 18px }
 nav button { width: 35px; height: 35px; border-radius: 10px; color: #4d5867 }
 nav .current { background: #ffffffd9; color: #192d43 }

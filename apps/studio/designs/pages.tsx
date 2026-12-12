@@ -48,7 +48,7 @@ function App(){
     setTasks(all=>[next,...all]);location.hash='task/'+next.id
   }
   return <div className="studio flow-view">
-    <header><div className="brand"><img src="/assets/linkgo-wordmark.svg" alt="LinkGo"/></div><img className="avatar" src="/assets/avatar.webp" alt="用户头像"/></header>
+    <header><div className="brand"><img src="/assets/linkgo-wordmark.svg" alt="LinkGo"/></div></header>
     <nav aria-label="页面导航">
       <a href="/" aria-label="创作工作台"><SquarePen/></a>
       <a href="#library" aria-label="我的文章" className={home==='library'?'current':''}><Layers/></a>
