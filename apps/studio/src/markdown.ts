@@ -1,6 +1,6 @@
 import {mathToken,formulas} from './formulaSyntax'
 import {Marked} from 'marked'
-import {markdownLanguage} from '@codemirror/lang-markdown'
+import {parser as commonmark,GFM,Subscript,Superscript,Emoji} from '@lezer/markdown'
 import TurndownService from 'turndown'
 import hljs from 'highlight.js/lib/core'
 import javascript from 'highlight.js/lib/languages/javascript'
@@ -12,19 +12,47 @@ import xml from 'highlight.js/lib/languages/xml'
 import bash from 'highlight.js/lib/languages/bash'
 import {cleanBody, type Draft} from './data'
 
+// Match CodeMirror's Markdown dialect without loading the editor for imports or delivery.
+export const markdownParser=commonmark.configure([GFM,Subscript,Superscript,Emoji])
 for(const [name,language] of Object.entries({javascript,typescript,python,json,css,xml,bash}))hljs.registerLanguage(name,language)
 const escapeHtml=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
-const parser=new Marked({extensions:[mathToken],gfm:true,breaks:true,renderer:{
+function highlightCode(text:string,language:string){
+  return hljs.getLanguage(language)?hljs.highlight(text,{language,ignoreIllegals:true}).value:escapeHtml(text)
+}
+const createParser=(highlight=highlightCode)=>new Marked({extensions:[mathToken],gfm:true,breaks:true,renderer:{
   html({text}){return /^<mark class="notion-tone-(?:gray|brown|orange|yellow|green|blue|purple|pink|red)(?:_background)?">$/.test(text)||/^<(?:table|details|h[1-6])[\s>]/i.test(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del)>$/i.test(text)?text:escapeHtml(text)},
   checkbox({checked}){return '<span class="md-check">'+(checked?'☑':'☐')+'</span> '},
   code({text,lang}){
     const language=lang?.split(/\s/)[0]||''
-    const highlighted=hljs.getLanguage(language)?hljs.highlight(text,{language,ignoreIllegals:true}).value:escapeHtml(text)
+    const highlighted=highlight(text,language)
     const classAttr=/^[\w+-]+$/.test(language)?' class="language-'+language+'"':''
     return '<pre><code'+classAttr+'>'+highlighted+'</code></pre>'
   }
 }})
+const parser=createParser()
+
+// Reuse unchanged code blocks only for the lifetime of this editor's current document.
+export function createEditorRenderer(highlight=highlightCode){
+  let previous=new Map<string,string>()
+  let current=new Map<string,string>()
+  const engine=createParser((text,language)=>{
+    const key=language+'\n'+text
+    const html=current.get(key)??previous.get(key)??highlight(text,language)
+    current.set(key,html)
+    return html
+  })
+  return (source:string,images:Map<string,string>)=>{
+    current=new Map()
+    const html=renderMarkdown(source,images,engine)
+    previous=current
+    return html
+  }
+}
 const converter=new TurndownService({headingStyle:'atx',codeBlockStyle:'fenced',bulletListMarker:'-'})
+// A line break or inline formatting can split the number from its following
+// space. Escape literal paragraph numbers only; Turndown emits real list markers separately.
+const escapeText=converter.escape.bind(converter)
+converter.escape=text=>escapeText(text).replace(/^(\s*\d{1,9})([.)])(?=\s|$)/,'$1\\$2')
 converter.addRule('disclosure',{filter:'details',replacement:(_,node)=>
   '\n\n'+(node as HTMLElement).outerHTML.replace(/\r?\n/g,'&#10;')+'\n\n'})
 converter.addRule('notionHighlight',{filter:'mark',replacement:(content,node)=>{
@@ -110,7 +138,7 @@ export function distributionMarkdown(source:string|undefined,html:string){
   if(!images.length)return source
   const edits:{from:number,to:number,insert:string}[]=[]
   let imageIndex=0
-  markdownLanguage.parser.parse(source).iterate({enter(node){
+  markdownParser.parse(source).iterate({enter(node){
     if(node.name!=='Image')return
     const image=images[imageIndex++]
     if(!image)return
@@ -130,9 +158,10 @@ export function distributionMarkdown(source:string|undefined,html:string){
 
 // Local images keep a short reference in the editable source and the actual bytes in the saved HTML.
 export function openMarkdown(draft:Draft){
+  const images=new Map<string,string>()
+  if(draft.markdown!==undefined&&!/data:|&#/i.test(draft.body))return {source:draft.markdown,images}
   const content=document.createElement('template')
   content.innerHTML=cleanBody(draft.body)
-  const images=new Map<string,string>()
   for(const image of content.content.querySelectorAll('img')){
     const src=image.getAttribute('src')||''
     if(!src.startsWith('data:'))continue
@@ -142,9 +171,11 @@ export function openMarkdown(draft:Draft){
   }
   return {source:draft.markdown??pastedMarkdown(content.innerHTML),images}
 }
-export function renderMarkdown(source:string,images:Map<string,string>){
+export function renderMarkdown(source:string,images:Map<string,string>,engine=parser){
+  const html=cleanBody(engine.parse(source,{async:false}))
+  if(!images.size&&!html.includes('/_linkgo/files/'))return html
   const template=document.createElement('template')
-  template.innerHTML=cleanBody(parser.parse(source,{async:false}))
+  template.innerHTML=html
   for(const image of template.content.querySelectorAll('img')){
     const ref=image.getAttribute('src')||''
     const local=images.get(ref)

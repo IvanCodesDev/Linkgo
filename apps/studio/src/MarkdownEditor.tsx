@@ -1,5 +1,5 @@
 import {ArticleBody} from './ArticleBody'
-import {useEffect,useLayoutEffect,useRef,useState} from 'react'
+import {useDeferredValue,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {EditorState} from '@codemirror/state'
 import {EditorView, highlightSpecialChars, keymap, placeholder} from '@codemirror/view'
 import {markdown,markdownKeymap} from '@codemirror/lang-markdown'
@@ -7,7 +7,7 @@ import {undo,redo,indentMore,indentLess,isolateHistory,history,defaultKeymap,his
 import {syntaxHighlighting, defaultHighlightStyle} from '@codemirror/language'
 import {Bold,Italic,List,ListOrdered,Quote,Undo2,Redo2,Link as LinkIcon,Type,Underline,Strikethrough,Highlighter,Superscript,Subscript,SquareCheck,Code,FileCode,Table2,Minus,Image as Picture,Video,Music2,Paperclip,FolderOpen,Columns2,Eye,SquarePen,IndentIncrease,IndentDecrease,ImagePlus,Braces} from 'lucide-react'
 import {Choice} from './Choice'
-import {openMarkdown,renderMarkdown,pastedMarkdown} from './markdown'
+import {openMarkdown,createEditorRenderer,pastedMarkdown} from './markdown'
 import type {Draft} from './data'
 
 import {notionPaste} from './notionPaste'
@@ -41,6 +41,7 @@ function prefixLines(view:EditorView,prefix:string){
 export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change:Partial<Draft>)=>void,notify:(text:string)=>void}){
   const [initial]=useState(()=>openMarkdown(draft))
   const [mode,setMode]=useState<Mode>('编辑')
+  const preview=useDeferredValue(mode==='分栏'?draft.body:null)
   const [heading,setHeading]=useState('0')
   const host=useRef<HTMLDivElement>(null)
   const cm=useRef<EditorView|null>(null)
@@ -92,6 +93,7 @@ export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change
     finally{uploading.current=false;insertion.current=null;if(cm.current===view)setUploadStatus('')}
   }
   useLayoutEffect(()=>{
+    const renderMarkdown=createEditorRenderer()
     const pastes=new Set<{from:number,to:number}>()
     let pasteQueue=Promise.resolve()
     const view=new EditorView({parent:host.current!,state:EditorState.create({doc:initial.source,extensions:[
@@ -216,7 +218,7 @@ export function MarkdownEditor({draft,update,notify}:{draft:Draft,update:(change
     <input ref={picker} type="file" hidden onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';if(cm.current)void addFiles(files,cm.current,replacement.current);replacement.current=null}}/>
     <div className={'md-panes'+(mode==='分栏'?' paired':'')}>
       <div ref={host} className="md-source" hidden={mode==='预览'}/>
-      {mode!=='编辑'&&<ArticleBody body={draft.body} className="md-preview" label="文章预览"/>}
+      {mode!=='编辑'&&<ArticleBody body={mode==='分栏'?preview??draft.body:draft.body} className="md-preview" label="文章预览"/>}
     </div>
     <div className="md-foot"><div className="history-controls">
       {mode!=='预览'&&<><button aria-label="撤销" onClick={()=>run(undo)}><Undo2/></button><button aria-label="重做" onClick={()=>run(redo)}><Redo2/></button></>}
