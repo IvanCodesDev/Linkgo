@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {communityRequest,volcengineBody,volcengineDraft} from '../extension/volcengineDraft.js'
+import {openLinkedDraft} from '../extension/openLinkedDraft.js'
+
+const site='https://developer.volcengine.com'
+const editor=site+'/articles/draft'
+const id='7718053314343993382'
+const url=editor+'/'+id
+const cdn='https://p3-volc-community-sign.byteimg.com/tos-cn-i-tlddhu82om/'
+const marker=i=>'linkgoasset'+String(i).padStart(32,'0')
+const article={
+  title:'测试稿',taskId:'test',platform:'volcengine',cover:marker(0),
+  markdown:'![封面]('+marker(0)+')\n\n## 小节\n\n公式 $x^2$\n\n![配图]('+marker(1)+')\n\n~~~js\nlet x=2\n~~~\n\n###### 末尾',
+  images:[0,1].map(i=>({marker:marker(i),source:'data:image/png;base64,'+btoa(String(i))}))
+}
+
+function setup(t){
+  const state={storage:{},puts:0,creates:0,reads:0,grants:0,closed:0}
+  const ok=data=>Response.json({err_no:0,data})
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  globalThis.location=new URL(editor)
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){
+      this.result='data:'+blob.type+';base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+      this.onload()
+    }
+  }
+  globalThis.chrome={
+    tabs:{
+      async create(tab){assert.equal(tab.url,editor);assert.equal(tab.active,false);return {id:17}},
+      async get(){return {url:editor,status:'complete'}},
+      async remove(tab){assert.equal(tab,17);state.closed++}
+    },
+    storage:{local:{
+      async get(){return structuredClone(state.storage)},
+      async set(data){Object.assign(state.storage,structuredClone(data))},
+      async remove(key){delete state.storage[key]}
+    }},
+    scripting:{async executeScript({func,args}){
+      assert.equal(func,communityRequest)
+      return [{result:await func(...args)}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.location;delete globalThis.FileReader})
+  t.mock.method(globalThis,'fetch',async(address,init={})=>{
+    const u=new URL(address,site)
+    if(u.protocol==='data:')return new Response('image',{headers:{'Content-Type':'image/png'}})
+    if(u.origin===site)assert.equal(init.credentials,'same-origin')
+    if(u.pathname==='/api/fe/v1/user')return state.loggedOut?Response.json({err_no:401}):ok({user_id:'42'})
+    if(u.pathname==='/api/fe/v1/image/get-token')return ok({access_key_id:'A',secret_access_key:'secret',session_token:'temporary'})
+    if(u.searchParams.get('Action')==='ApplyImageUpload'){
+      assert.equal(u.searchParams.get('ServiceId'),'tlddhu82om')
+      const n=++state.grants
+      return Response.json({Result:{UploadAddress:{SessionKey:'key',StoreInfos:[{Auth:'auth',StoreUri:'tos-cn-i-tlddhu82om/'+n}],
+        UploadHosts:[state.block&&n>1?'unknown.invalid':n===1?'a.bytedtos.com':'tlddhu82om.up.imagex-cn-north-1.volces.com']}}})
+    }
+    if(init.method==='PUT'){
+      assert.ok(['a.bytedtos.com','tlddhu82om.up.imagex-cn-north-1.volces.com'].includes(u.hostname))
+      state.puts++
+      return new Response()
+    }
+    if(u.searchParams.get('Action')==='CommitImageUpload'){
+      return Response.json({Result:{Results:[{Uri:'tos-cn-i-tlddhu82om/'+state.grants,UriStatus:2000}]}})
+    }
+    if(u.pathname==='/api/fe/v1/image/get-url')return ok({main_url:cdn+u.searchParams.get('uri').split('/').pop()+'~tplv-image.image?sign=old'})
+    if(u.pathname==='/proxy_tech_api/v1/draft/publish'){
+      state.creates++
+      state.saved=JSON.parse(init.body).article_info
+      if(state.lost)throw new DOMException('timeout','TimeoutError')
+      return ok({article_info:{draft_id:id}})
+    }
+    if(u.pathname==='/proxy_tech_api/v1/draft/get'){
+      state.reads++
+      assert.equal(JSON.parse(init.body).draft_id,id)
+      const content=state.saved.content.replaceAll('sign=old','sign=fresh').replace(/!\[.*?\]/g,'![picture.image]')
+      return ok({title:article.title,draft_id:id,content:state.wrong?content.replace('######','###'):content})
+    }
+    assert.fail('Unexpected request '+u.pathname)
+  })
+  state.run=(changes={})=>volcengineDraft({...article,...changes},()=>{})
+  return state
+}
+
+test('Volcengine preserves first image, math, heading levels and code through platform rewrites',async t=>{
+  const s=setup(t)
+  assert.deepEqual(await s.run(),{url})
+  assert.equal(s.puts,2)
+  assert.equal(s.saved.content,article.markdown.replace(marker(0),cdn+'1~tplv-image.image?sign=old').replace(marker(1),cdn+'2~tplv-image.image?sign=old'))
+  assert.equal(s.creates,1)
+  assert.equal(s.closed,1)
+  assert.equal(s.reads,1)
+  assert.doesNotMatch(JSON.stringify(s.storage),/secret|sign=|data:image|temporary/)
+})
+
+test('Volcengine complex distribution keeps 28 headings and 11 pictures plus cover in a single saved draft',async t=>{
+  const s=setup(t)
+  const images=Array.from({length:11},(_,i)=>({marker:marker(i),source:'data:image/png;base64,'+btoa('chart'+i)}))
+  const pic=i=>'![路段 '+i+']('+marker(i)+')'
+  const markdown=[pic(0),'# 交通','## 观测','### 数据','|路段|客流|\n|---|---|\n|公园|24|','#### 统计','##### 复核','###### 边界',
+    '记第 $i$ 组为 $x_i$。','$$\n\\bar{x}=\\frac{1}{n}\\sum_i x_i\n$$',
+    '~~~python\ndef mean(xs):\n    return sum(xs) / len(xs)\n~~~',
+    ...Array.from({length:10},(_,i)=>['## 路段 '+(i+1),pic(i+1),'### 复核记录','第 '+(i+1)+' 组']).flat(),
+    '## 复查',pic(1),'###### 末段核对','全文结束'].join('\n\n')
+  const entry=editor+'/?from=creator'
+  chrome.tabs.get=async()=>({url:entry,status:'loading'})
+  globalThis.location=new URL(entry)
+  assert.deepEqual(await s.run({images,markdown}),{url})
+  assert.deepEqual(await s.run({images,markdown,verifyOnly:true}),{url})
+  assert.equal(s.creates,1)
+  assert.equal(s.reads,2)
+  assert.equal(s.puts,11)
+  assert.equal(s.saved.content.match(/^#{1,6} /gm).length,28)
+  assert.equal(s.saved.content.match(/!\[/g).length,12)
+  assert.equal(s.saved.content,images.reduce((body,img,i)=>body.replaceAll(img.marker,cdn+(i+1)+'~tplv-image.image?sign=old'),markdown))
+})
+
+test('Volcengine never targets another editor or a lookalike origin',async t=>{
+  const s=setup(t)
+  chrome.tabs.get=async()=>({url:editor+'/999',status:'complete'})
+  await assert.rejects(s.run(),/写作页未就绪/)
+  chrome.tabs.get=async()=>({url:'https://developer.volcengine.com.invalid/articles/draft',status:'complete'})
+  await assert.rejects(s.run(),/登录火山引擎/)
+  assert.equal(s.grants,0)
+  assert.equal(s.creates,0)
+})
+
+test('Volcengine resumes committed media only, never uploads to an unknown host',async t=>{
+  const s=setup(t)
+  s.block=true
+  await assert.rejects(s.run(),/第 2\/2 张图片.*无可用上传节点/)
+  assert.equal(s.puts,1)
+  assert.equal(s.creates,0)
+  s.block=false
+  assert.equal((await s.run()).url,url)
+  assert.equal(s.puts,2)
+})
+
+test('Volcengine verifies by stored ID without creating a second draft after a read failure',async t=>{
+  const s=setup(t)
+  s.wrong=true
+  await assert.rejects(s.run(),/未确认保存.*不匹配/)
+  s.wrong=false
+  assert.equal((await s.run({verifyOnly:true})).url,url)
+  assert.equal(s.creates,1)
+  assert.equal(s.puts,2)
+})
+
+test('Volcengine does not retry a lost save or treat login failure as success',async t=>{
+  const s=setup(t)
+  s.loggedOut=true
+  await assert.rejects(s.run(),/请登录火山引擎/)
+  assert.equal(s.grants,0)
+  s.loggedOut=false
+  s.lost=true
+  await assert.rejects(s.run(),/核对平台草稿箱/)
+  await assert.rejects(s.run(),/核对平台草稿箱/)
+  assert.equal(s.creates,1)
+  s.lost=false
+  await s.run({confirmedNoDraft:true})
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,2)
+})
+
+test('Volcengine rejects reordered and missing images and ignores only platform formatting',()=>{
+  const a='![封面]('+cdn+'aa?x=1)\n![图]('+cdn+'bb)'
+  const b=a.replace('封面','picture.image').replace('p3-','p6-').replace('?x=1','?x=2')
+  assert.equal(volcengineBody(a),volcengineBody(b))
+  assert.notEqual(volcengineBody(a),volcengineBody(b.split('\n').reverse().join('\n')))
+  assert.notEqual(volcengineBody(a),volcengineBody(b.split('\n')[0]))
+  assert.notEqual(volcengineBody(a),volcengineBody(b.replace('aa','cc')))
+})
+
+test('Only an explicit open action navigates to the exact Volcengine draft',async t=>{
+  const s=setup(t)
+  await assert.rejects(s.run({title:'字'.repeat(51)}),/50 个字符/)
+  await assert.rejects(s.run({markdown:'字'.repeat(100001)}),/100000/)
+  await assert.rejects(openLinkedDraft('volcengine',editor,3),/编辑地址/)
+  await assert.rejects(openLinkedDraft('volcengine',url.replace('.com/','.com.invalid/'),3),/编辑地址/)
+  let opened
+  chrome.tabs.create=async tab=>{opened=tab}
+  await openLinkedDraft('volcengine',url,3)
+  assert.deepEqual(opened,{url,windowId:3,active:true})
+})
