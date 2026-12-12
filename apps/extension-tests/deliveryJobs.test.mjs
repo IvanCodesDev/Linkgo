@@ -33,6 +33,29 @@ test('two callers share progress and retrieve the same saved receipt',async()=>{
   assert.deepEqual(await deliveryStatus(message,origin),{result:draft})
 })
 
+test('repair requires an existing failed receipt and is never combined with verification or new creation',async()=>{
+  const job={...message,platform:'infoq',repair:true}
+  const key='delivery:'+origin+':infoq:test-task'
+  const records=storage()
+  let calls=0
+  const deliver=async req=>{
+    assert.ok(req.repair)
+    calls++
+    return {url:'https://xie.infoq.cn/draft/123'}
+  }
+  await assert.rejects(startDelivery(job,origin,deliver),/回执/)
+  records[key]={result:{error:'标题数量不符，请核对草稿箱'},needsCheck:true}
+  for(const flag of ['verifyOnly','confirmedNoDraft','openOnly']){
+    await assert.rejects(startDelivery({...job,[flag]:true},origin,deliver),/回执/)
+  }
+  assert.equal(calls,0)
+  await startDelivery(job,origin,deliver)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls,1)
+  await assert.rejects(startDelivery(job,origin,deliver),/回执/)
+  assert.equal(calls,1)
+})
+
 test('interrupted and uncertain saves require verification or explicit confirmation',async()=>{
   const key='delivery:'+origin+':tencent:test-task'
   storage({[key]:{pending:true}})

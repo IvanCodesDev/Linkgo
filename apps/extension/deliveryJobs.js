@@ -6,7 +6,7 @@ const active = new Map()
 const interrupted = '分发已中断，尚未确认保存结果，请先核对平台草稿箱'
 
 function jobKey(origin, platform, taskId) {
-  if (!['juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','primebot','toutiao','baijiahao'].includes(platform) ||
+  if (!['oschina','douyin','x','juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','volcengine','primebot','toutiao','baijiahao'].includes(platform) ||
       typeof taskId !== 'string' || !/^[\w-]{1,80}$/.test(taskId)) throw new Error('分发任务编号无效')
   return ['delivery', origin, platform, taskId].join(':')
 }
@@ -61,15 +61,21 @@ export async function startDelivery(message, origin, deliver, context={}) {
       return
     }
     const recheck=message.platform==='baijiahao' && message.verifyOnly && saved?.result?.verificationWarning
+    // A repair is an explicit write to an existing draft. Read-only checks
+    // and retries must never turn into repairs, or vice versa.
+    if(message.repair && (!['infoq','xiaohongshu','douyin','x'].includes(message.platform)||message.verifyOnly||
+        message.confirmedNoDraft||message.openOnly||!saved?.result?.error||!saved.needsCheck)){
+      throw new Error('尚无可修复的分发回执，请先核对草稿箱')
+    }
     if(message.platform==='baijiahao' && saved?.receiptId)message={...message,verifyOnly:true}
     const verifyReceipt=message.verifyOnly && ['primebot','toutiao','baijiahao'].includes(message.platform)
-    const readOnly = verifyReceipt || message.verifyOnly && ['xiaohongshu','tencent','51cto'].includes(message.platform)
+    const readOnly = verifyReceipt || message.verifyOnly && ['oschina','douyin','x','juejin','volcengine','xiaohongshu','infoq','tencent','51cto'].includes(message.platform)
     if (verifyReceipt) {
       const id=saved?.receiptId || saved?.result?.error?.match(/草稿编号 ([a-zA-Z0-9_-]{1,80})(?:\s|。|$)/)?.[1]
       if (saved?.result?.url && !recheck) { active.delete(key);return }
       if (!id) throw new Error('没有可核对的草稿编号，请先核对平台草稿箱')
       message={...message,receiptId:id,coverUri:saved?.coverUri}
-      if(message.platform==='baijiahao')message={...message,savedCoverPlacement:saved.result?.coverPlacement,savedCoverWarning:saved.result?.coverWarning}
+      if(message.platform==='baijiahao')message={...message,numbered:saved.result?.numbered,savedCoverPlacement:saved.result?.coverPlacement,savedCoverWarning:saved.result?.coverWarning}
     }
     if (message.verifyOnly && !readOnly) throw new Error('当前平台不支持从草稿箱核对稿件')
     const blockedLookup = message.platform === '51cto' && ctoLookupBlocked(saved?.result?.error)
@@ -83,7 +89,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
         return
       }
     }
-    if ((saved?.result && !saved.result.error && !recheck) || (blockedLookup && !readOnly) || ((saved?.pending || saved?.needsCheck) && !message.confirmedNoDraft && !readOnly)) {
+    if ((saved?.result && !saved.result.error && !recheck) || (blockedLookup && !readOnly) || ((saved?.pending || saved?.needsCheck) && !message.confirmedNoDraft && !readOnly && !message.repair)) {
       active.delete(key)
       return
     }
@@ -118,7 +124,10 @@ export async function startDelivery(message, origin, deliver, context={}) {
         }
       }
     }
-    const needsCheck=Boolean(result?.error && (message.verifyOnly || /核对.*草稿箱|尚未确认|未确认保存|未收到.*草稿编号/.test(result.error)))
+    // These adapters track remote IDs independently and always verify a
+    // saved ID first. A login failure during readback must allow login retry.
+    const loginRequired=['oschina','x','douyin'].includes(message.platform)&&/^请登录/.test(result?.error||'')
+    const needsCheck=Boolean(!loginRequired&&result?.error && (message.verifyOnly || message.repair || /核对.*草稿箱|尚未确认|未确认保存|未收到.*草稿编号/.test(result.error)))
     await chrome.storage.local.set({[key]:{result,needsCheck,...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}})
     active.delete(key)
   }
