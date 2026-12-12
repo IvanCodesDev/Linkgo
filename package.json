@@ -3,6 +3,8 @@
   "private": true,
   "scripts": {
     "setup": "npm ci --prefix apps/studio",
+    "setup:tests": "npm ci --prefix apps/extension-tests/dom",
+    "test": "node --test apps/extension-tests/*.test.mjs apps/extension-tests/dom/*.test.mjs",
     "dev": "node apps/studio/scripts/dev.mjs"
   }
 }
