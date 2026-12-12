@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LinkGo 文章分发",
-  "version": "0.5.17",
+  "version": "0.6.0",
   "minimum_chrome_version": "106",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0eV19LS7ja5XGxoiuNIbytSOeTaWQ1ionTzJI9sX6SeiXx5hdLg7emDwxjvGyeszmjKIE1laysmMKlq9T0Iks9261SPSZbBUC5A4oOb9Yf+sWMo6AQovUXo60M9mEHIvnC1JmF6nh3xq9FfyW6FWHI8xwexvkQQMKTrW8D9N8tdxRvOy4ovscnI9zvbQvxmtHeHI7auYTM0CQeO6AVkCiObOoX9FYKPU/elzL8Lq//e3wBWe8+SovyWHn5evhVu2lB/smvdl/UoZWw+lvSdcrVkAi58qA5/PIfPPO6OKydvaztI2DpauZFWfOndjLTc/gk9mQQXauuKiUlWu25jB6wIDAQAB",
   "background": {
@@ -23,12 +23,16 @@
     "https://developer.cloud.tencent.com/*",
     "https://developer.aliyun.com/*",
     "https://huaweicloud.atomgit.com/*",
+    "https://developer.volcengine.com/*",
     "https://dev.primebot.com/*",
     "https://mp.toutiao.com/*",
     "https://baijiahao.baidu.com/*",
     "https://blog.51cto.com/*",
     "https://zhuanlan.zhihu.com/*",
     "https://xie.infoq.cn/*",
+    "https://my.oschina.net/*",
+    "https://creator.douyin.com/*",
+    "https://x.com/*",
     "https://creator.xiaohongshu.com/*",
     "https://notion.so/*",
     "https://www.notion.so/*",
@@ -50,6 +54,7 @@
     ]
   },
   "permissions": [
+    "activeTab",
     "scripting",
     "storage"
   ],
@@ -60,6 +65,8 @@
     "128": "icons/linkgo-128.png"
   },
   "action": {
+    "default_title": "LinkGo · 导入文章",
+    "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/linkgo-16.png",
       "32": "icons/linkgo-32.png",
