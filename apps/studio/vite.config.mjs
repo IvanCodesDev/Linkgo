@@ -1,4 +1,6 @@
 import {defineConfig} from 'vite'
-import notionImages from './scripts/notionImages.mjs'
+import sourceImages from './scripts/sourceImages.mjs'
 
-export default defineConfig({plugins:[notionImages]})
+export default defineConfig({
+  plugins: [sourceImages],
+})

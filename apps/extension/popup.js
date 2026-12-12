@@ -1,0 +1,43 @@
+import {articleSource,captureArticle} from './articleSource.js'
+import {openImport,lastStudio} from './sourceTransfer.js'
+
+const title=document.querySelector('#title')
+const summary=document.querySelector('#summary')
+const button=document.querySelector('#open')
+
+function show(label,detail,action,run){
+  title.textContent=label
+  summary.textContent=detail
+  button.textContent=action
+  button.disabled=false
+  button.hidden=false
+  button.onclick=async()=>{
+    button.disabled=true
+    try{await run()}
+    catch(error){summary.textContent=error.message||'操作失败，请重试'}
+    finally{button.disabled=false}
+  }
+}
+
+async function scan(){
+  try{
+    const [tab]=await chrome.tabs.query({active:true,currentWindow:true})
+    const source=articleSource(tab?.url)
+    if(!source){
+      show('从文章页导入','打开 CSDN 或微信公众号的已发表文章，再点 LinkGo 图标。','打开工作台',async()=>chrome.tabs.create({url:await lastStudio()}))
+      return
+    }
+    const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureArticle,args:[source.platform,tab.url]})
+    const content=frame?.result
+    if(!content||content.error)throw new Error(content?.error||'请等待正文加载后重试')
+    const name=source.platform==='csdn'?'CSDN':'微信公众号'
+    show(content.title,name+' · '+content.count+' 张图片','导入工作台',async()=>{
+      const current=await chrome.tabs.get(tab.id)
+      if(current.url!==tab.url)throw new Error('页面已切换，请重新打开 LinkGo')
+      await openImport({...content,source},await lastStudio())
+    })
+  }catch(error){
+    show('暂时无法导入',error.message||'请等待原文加载后重试','重新读取',scan)
+  }
+}
+void scan()
