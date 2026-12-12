@@ -1,0 +1,164 @@
+import {withDraftTab} from './draftTabs.js'
+import {imageData} from './imageData.js'
+import {creatorPage} from './creatorPage.js'
+
+const sites={
+  x:{name:'X',list:'https://x.com/compose/articles'},
+  douyin:{name:'抖音',list:'https://creator.douyin.com/creator-micro/content/upload?default-tab=5'}
+}
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const keyFor=(platform,id)=>'creator:'+platform+':'+id
+const login=platform=>'请登录'+(platform==='x'?' X ':'抖音创作者中心')+'后继续分发'
+
+// A site may add tracking information. Only store a reusable, editor-specific
+// address. For a local Douyin draft, resolve its unique card again on open.
+export function creatorAddress(platform,address){
+  let url
+  try{url=new URL(address)}catch{return}
+  if(url.username||url.password)return
+  if(platform==='x'&&url.origin==='https://x.com'&&/^\/compose\/articles\/edit\/[1-9]\d{0,24}$/.test(url.pathname))
+    return url.origin+url.pathname
+  if(platform!=='douyin'||url.origin!=='https://creator.douyin.com'||url.pathname!=='/creator-micro/content/post/article')return
+  const params=url.searchParams
+  if(params.get('type')==='new')return
+  const identifier=['creation_id','draft_id','draftId','local_id','localId','draftID'].find(key=>/^[a-zA-Z0-9_-]{1,100}$/.test(params.get(key)||''))
+  if(!identifier)return
+  const safe=new URL(url.origin+url.pathname)
+  for(const key of [identifier,'type','default-tab','media_type','enter_from','init_timestamp']){
+    const value=params.get(key)
+    if(value&&/^[\w-]{1,100}$/.test(value))safe.searchParams.set(key,value)
+  }
+  return safe.href
+}
+
+async function call(tab,platform,mode,data){
+  const site=sites[platform]
+  for(let i=0;i<120;i++){
+    const current=await chrome.tabs.get(tab.id)
+    if(!current.pendingUrl&&current.url!=='about:blank'){
+      if(!current.url)throw new Error(login(platform))
+      const url=new URL(current.url)
+      if(url.origin!==new URL(site.list).origin||/\/(?:login|signin|passport)(?:\/|$)/.test(url.pathname))throw new Error(login(platform))
+      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:creatorPage,args:[platform,mode,data]})
+      const result=frame?.result
+      if(!result||result.error)throw new Error(result?.error||site.name+' 编辑器未返回结果')
+      return result
+    }
+    await delay(250)
+  }
+  throw new Error(site.name+' 写作页未就绪')
+}
+
+async function recover(platform,receipt,windowId){
+  const site=sites[platform]
+  const url=creatorAddress(platform,receipt.url)
+  if(!receipt.hash||!receipt.title)throw new Error(site.name+' 未收到完整回执，请核对草稿箱')
+  return withDraftTab(url||site.list,async(tab,reveal)=>{
+    if(!url)await call(tab,platform,'locate',{title:receipt.title})
+    const result=await call(tab,platform,'verify',receipt)
+    if(!result.ok)throw new Error(site.name+' 草稿与原稿不符，请核对草稿箱')
+    if(windowId!==undefined)await reveal(windowId)
+    return {opened:true,url:creatorAddress(platform,result.url)}
+  })
+}
+
+export async function openCreatorDraft(platform,mediaId,windowId){
+  if(!Object.hasOwn(sites,platform)||!Number.isInteger(windowId)||typeof mediaId!=='string'||
+    !mediaId.startsWith(platform+'-')||!/^[\w-]{1,80}$/.test(mediaId.slice(platform.length+1)))throw new Error('草稿编号无效')
+  const key=keyFor(platform,mediaId.slice(platform.length+1))
+  const receipt=(await chrome.storage.local.get(key))[key]
+  if(!receipt?.verified)throw new Error('本机没有这篇已核对草稿的回执')
+  // A user may have edited an already verified draft. Open it by ID without
+  // requiring the edited version to remain identical to the original.
+  const url=creatorAddress(platform,receipt.url)
+  if(url){
+    const candidates=await chrome.tabs.query({windowId,url:new URL(url).origin+'/*'})
+    const editor=candidates.find(tab=>!tab.pendingUrl&&creatorAddress(platform,tab.url)===url)
+    if(editor)await chrome.tabs.update(editor.id,{active:true})
+    else await chrome.tabs.create({url,active:true,windowId})
+    return {opened:true}
+  }
+  return recover(platform,receipt,windowId)
+}
+
+export async function creatorDraft(article,report){
+  const {platform,taskId}=article
+  const site=sites[platform]
+  const title=article.title.trim()
+  if(!Object.hasOwn(sites,platform)||!/^[\w-]{1,80}$/.test(taskId)||!title||!article.html?.trim())throw new Error('需要有效任务、标题和正文')
+  if(platform==='douyin'&&Array.from(title).length>30)throw new Error('抖音文章标题最多 30 个字，请缩短标题后再分发')
+  const key=keyFor(platform,taskId)
+  const saved=(await chrome.storage.local.get(key))[key]
+  const uncertain=site.name+' 未确认保存，请核对草稿箱'
+  const verify=async receipt=>{
+    report(94,'重开'+site.name+'草稿并核对图文')
+    try{
+      const {url}=await recover(platform,receipt)
+      if(url)receipt.url=url
+    }
+    catch(error){
+      if(error.message===login(platform)||/草稿箱|^请登录/.test(error.message))throw error
+      throw new Error(uncertain+'。'+error.message)
+    }
+    await chrome.storage.local.set({[key]:{...receipt,verified:true}})
+    return {mediaId:platform+'-'+taskId,coverPlacement:receipt.coverPlacement}
+  }
+  if(saved?.title&&saved.title!==title)throw new Error('任务与已存草稿标题不符，请核对草稿箱')
+  if(saved?.hash&&(saved.verified||!article.repair||article.verifyOnly))return verify(saved)
+  const prior=creatorAddress(platform,saved?.url)
+  const pendingX=platform==='x'&&prior&&saved?.pending
+  if(article.verifyOnly||article.repair&&!saved?.hash&&!pendingX||saved&&!article.repair&&!pendingX)throw new Error(uncertain)
+  if(saved&&platform==='x'&&!prior)throw new Error(uncertain)
+
+  const files={}
+  for(const [i,{marker,source,formula}] of article.images.entries()){
+    if(!/^linkgoasset[a-f0-9]{32}$/.test(marker))throw new Error('配图标识无效')
+    report(32+Math.floor(12*i/article.images.length),'读取配图 '+(i+1)+'/'+article.images.length)
+    files[marker]=await imageData(source,{portable:true,maxBytes:5*1024*1024,
+      minSide:platform==='douyin'?110:0,formulaWidth:formula?1000:0})
+  }
+  report(45,'检查'+site.name+'长文权限')
+  let receipt
+  try{
+    await withDraftTab(prior||site.list,async tab=>{
+      let url=prior
+      if(!url){
+        const page=await call(tab,platform,saved?'locate':'new',{title})
+        url=creatorAddress(platform,page.url)
+        // X issues its draft ID before the title field has even mounted.
+        // A failed form load must not create another blank article on retry.
+        if(platform==='x'&&url){
+          receipt={title,url,pending:true}
+          await chrome.storage.local.set({[key]:receipt})
+        }
+      }
+      const data={title,html:article.html,cover:article.cover||'',coverFirst:article.coverFirst,excerpt:article.excerpt||'',coverPlacement:saved?.coverPlacement}
+      const plan=await call(tab,platform,saved?.hash?'resume':'plan',{...data,hash:saved?.hash,url})
+      if(!plan.hash||!Array.isArray(plan.pictures)||plan.pictures.some(id=>!files[id])||data.cover&&!files[data.cover])
+        throw new Error(site.name+' 图片与稿件不匹配')
+      if(saved?.hash&&saved.hash!==plan.hash&&saved.hash!==plan.legacyHash)throw new Error(uncertain+'。原稿内容不一致')
+      receipt={title,hash:plan.hash,coverPlacement:plan.coverPlacement,count:plan.pictures.length,url:creatorAddress(platform,plan.url)}
+      await chrome.storage.local.set({[key]:receipt})
+      report(50,'填写标题和正文')
+      if(!plan.hasText)await call(tab,platform,'write',{...data,...receipt,resume:!!saved?.hash})
+      for(let i=plan.pictures.length-1-(plan.inserted||0);i>=0;i--){
+        const count=plan.pictures.length-i
+        report(60+Math.floor(26*(count-1)/plan.pictures.length),'上传第 '+count+'/'+plan.pictures.length+' 处配图')
+        await call(tab,platform,'picture',{title,url:receipt.url,offset:plan.offsets[i],index:i,inserted:count-1,file:files[plan.pictures[i]]})
+      }
+      if(receipt.coverPlacement==='native'&&!plan.hasCover){
+        report(86,'上传独立封面')
+        await call(tab,platform,'cover',{title,url:receipt.url,file:files[data.cover]})
+      }
+      report(88,'核对并暂存'+site.name+'长文')
+      const done=await call(tab,platform,'save',receipt)
+      if(!done.ok)throw new Error(uncertain)
+      receipt.url=creatorAddress(platform,done.url)||receipt.url
+      await chrome.storage.local.set({[key]:receipt})
+    })
+  }catch(error){
+    if(!receipt&&!saved||/^请登录|草稿箱/.test(error.message))throw error
+    throw new Error(uncertain+'。'+error.message)
+  }
+  return verify(receipt)
+}

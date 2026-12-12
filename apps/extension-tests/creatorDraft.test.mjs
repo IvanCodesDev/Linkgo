@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {runInNewContext} from 'node:vm'
+import {creatorAddress,creatorDraft,openCreatorDraft} from '../extension/creatorDraft.js'
+import {oschinaDraft,oscRequest} from '../extension/oschinaDraft.js'
+
+const x='https://x.com/compose/articles/edit/2131566663221018624'
+const dy='https://creator.douyin.com/creator-micro/content/post/article?creation_id=mock9&enter_from=draft&init_timestamp=12345'
+const article={taskId:'article-1',title:'示例',html:'<p>内容</p>',images:[],markdown:'内容'}
+const noop=()=>{}
+
+function mockBrowser(t,step){
+  const db={},created=[],tabs=new Map(),actions=[],activated=[]
+  const previous=globalThis.chrome
+  globalThis.chrome={
+    storage:{local:{async get(k){return {[k]:db[k]}},async set(o){Object.assign(db,structuredClone(o))},async remove(k){delete db[k]}}},
+    tabs:{
+      async create(options){created.push(options);const tab={id:created.length,...options};tabs.set(tab.id,tab);return tab},
+      async query({windowId}){return [...tabs.values()].filter(tab=>tab.windowId===windowId)},
+      async update(id,options){if(options.active)activated.push(id)},
+      async get(id){return tabs.get(id)},async remove(id){tabs.delete(id)}
+    },
+    scripting:{async executeScript({func,args,target}){
+      const action=func===oscRequest?args[0]:func.name==='checkOscDraft'?'check':args[1]
+      actions.push(action)
+      return [{result:await step(action,tabs.get(target.tabId),args)}]
+    }}
+  }
+  t.after(()=>{globalThis.chrome=previous})
+  return {db,created,actions,activated}
+}
+
+test('Only stable editor IDs re-open. Never follow login pages, tracking params or a blank composer',()=>{
+  assert.equal(creatorAddress('x',x+'?tracking=123#fragment'),x)
+  assert.equal(creatorAddress('douyin',dy+'&next=other'),dy)
+  for(const url of [x+'/other',x.replace('x.com','x.com.example.org'),x.replace('x.com','user@x.com'),x.replace('https','http'),dy])assert.equal(creatorAddress('x',url),undefined)
+  for(const url of [dy+'&type=new',dy.replace('mock9','%2Fhello'),dy.replace('creation_id','other'),x])assert.equal(creatorAddress('douyin',url),undefined)
+})
+
+for(const [platform,url] of [['douyin',dy],['x',x]]){
+  test(platform+' requires fresh readback before returning a draft, never re-creates it on retry',async t=>{
+    let ok=false
+    const {created,actions,activated}=mockBrowser(t,async mode=>{
+      if(mode==='plan')return {url,pictures:[],hash:'hash'}
+      if(mode==='verify')return {ok,url}
+      return {ok:true,url}
+    })
+    const data={...article,platform}
+    await assert.rejects(creatorDraft(data,noop),/核对草稿箱/)
+    await assert.rejects(openCreatorDraft(platform,platform+'-article-1',1),/未|没有/)
+    await assert.rejects(creatorDraft({...data,confirmedNoDraft:true},noop),/核对草稿箱/)
+    ok=true
+    const result=await creatorDraft({...data,verifyOnly:true},noop)
+    assert.equal(actions.filter(m=>m==='new').length,1)
+    assert.equal(actions.filter(m=>m==='write').length,1)
+    assert.equal(actions.filter(m=>m==='verify').length,3)
+    assert.ok(created.every(tab=>tab.active===false))
+    await openCreatorDraft(platform,result.mediaId,2)
+    assert.deepEqual(created.at(-1),{url,active:true,windowId:2})
+    const total=created.length
+    await openCreatorDraft(platform,result.mediaId,2)
+    assert.deepEqual(activated,[total])
+    assert.equal(created.length,total)
+  })
+  test(platform+' explicit repair requires a matching receipt and never starts a new article',async t=>{
+    const {db,actions}=mockBrowser(t,async mode=>mode==='resume'?{url,hash:'h',pictures:[],hasText:true}:{ok:true,url})
+    const data={...article,platform,repair:true}
+    await assert.rejects(creatorDraft(data,noop),/核对草稿箱/)
+    db['creator:'+platform+':article-1']={url,title:data.title,hash:'h'}
+    await creatorDraft(data,noop)
+    assert.deepEqual(actions,['resume','save','verify'])
+  })
+}
+
+test('OSChina reuses a private draft receipt if the first readback fails',async t=>{
+  let ok=false
+  const {created,actions}=mockBrowser(t,async mode=>{
+    if(mode==='account')return {id:'42'}
+    if(mode==='save')return {id:'98765'}
+    if(mode==='check')return {ok}
+    assert.fail(mode)
+  })
+  await assert.rejects(oschinaDraft(article,noop),/98765/)
+  ok=true
+  const {url}=await oschinaDraft({...article,verifyOnly:true},noop)
+  assert.equal(url,'https://my.oschina.net/u/42/blog/write/draft/98765')
+  assert.equal(created.at(-1).url,url)
+  assert.deepEqual(actions,['account','account','save','check','check'])
+})
+test('OSChina changes of account stop before any write',async t=>{
+  let id=1
+  const {actions}=mockBrowser(t,async()=>({id:String(id++)}))
+  await assert.rejects(oschinaDraft(article,noop),/账号已切换/)
+  assert.deepEqual(actions,['account','account'])
+})
+
+test('OSChina resumes a 20-image draft at image 18 after a failed upload and marker regeneration',async t=>{
+  const positions=[]
+  let interrupted=false
+  const {db,actions}=mockBrowser(t,async(mode,tab,args)=>{
+    if(mode==='account')return {id:'42'}
+    if(mode==='image'){
+      const {index}=args[1]
+      positions.push(index)
+      if(index===18&&!interrupted){interrupted=true;return {status:403}}
+      return {src:'https://static.oschina.net/'+index+'.png'}
+    }
+    if(mode==='save'){
+      assert.equal(args[1].content.split('static.oschina.net').length,21)
+      return {id:'98765'}
+    }
+    if(mode==='check')return {ok:true}
+    assert.fail(mode)
+  })
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){
+      this.result='data:image/png;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+      this.onload()
+    }
+  }
+  t.after(()=>{delete globalThis.FileReader})
+  function run(offset){
+    const images=Array.from({length:20},(_,i)=>({marker:'linkgoasset'+String(i+offset).padStart(32,'0'),source:'data:image/png;base64,'+btoa(String(i))}))
+    return oschinaDraft({...article,images,markdown:images.map(img=>'![]('+img.marker+')').join('\n')},noop)
+  }
+  await assert.rejects(run(0),/18\/20/)
+  assert.equal(actions.includes('save'),false)
+  await run(100)
+  assert.deepEqual(positions,[...Array.from({length:18},(_,i)=>i+1),18,19,20])
+  assert.equal(actions.filter(mode=>mode==='save').length,1)
+  assert.deepEqual(Object.keys(db),['osc-draft:article-1'])
+})
+
+test('The ID returned by X is reserved even if the article form never mounted',async t=>{
+  let fail=true
+  const {actions,created}=mockBrowser(t,async mode=>{
+    if(mode==='plan'&&fail)return {error:'编辑器未就绪'}
+    return {ok:true,url:x,hash:'test',pictures:[]}
+  })
+  const data={...article,platform:'x'}
+  await assert.rejects(creatorDraft(data,noop),/核对草稿箱/)
+  fail=false
+  await creatorDraft({...data,repair:true},noop)
+  assert.equal(actions.filter(m=>m==='new').length,1)
+  assert.ok(created.slice(1).every(tab=>tab.url===x))
+})
+
+test('OSChina signed-out response keeps the task retryable without sending the article',async t=>{
+  const {actions}=mockBrowser(t,async()=>({status:401}))
+  await assert.rejects(oschinaDraft(article,noop),/请登录开源中国/)
+  assert.deepEqual(actions,['account'])
+})
+
+test('OSChina uses first-party upload and private Markdown draft routes only',async()=>{
+  const calls=[]
+  const request=runInNewContext('('+oscRequest.toString()+')',{
+    AbortSignal,Blob,FormData,atob,location:{origin:'https://my.oschina.net'},
+    fetch:async(url,options)=>{
+      calls.push({url,options})
+      const result=[{userId:23},'https://static.oschina.net/p.png',{id:456}][calls.length-1]
+      return {ok:true,json:async()=>({success:true,result})}
+    }
+  })
+  const user=(await request('account')).id
+  const image=await request('image',{data:'data:image/png;base64,AQID',index:1})
+  const content='![封面]('+image.src+')\n\n## 标题\n\n'+article.markdown
+  const id=(await request('save',{user,content,title:article.title})).id
+  assert.equal(id,'456')
+  assert.equal((await request('publish',{})).wrongPage,true)
+  assert.deepEqual(calls.map(c=>new URL(c.url).pathname),[
+    '/oschinapi/user/myDetails','/oschinapi/ai/creation/project/uploadDetail','/oschinapi/api/draft/save_draft'
+  ])
+  assert.equal(calls[1].options.body.get('file').size,3)
+  const body=JSON.parse(calls[2].options.body)
+  assert.equal(body.privacy,true)
+  assert.equal(body.user,23)
+  assert.equal(body.contentType,1)
+  assert.equal(body.content,'![封面](https://static.oschina.net/p.png)\n\n## 标题\n\n内容')
+})
