@@ -1,5 +1,7 @@
 import {withDraftTab} from './draftTabs.js'
+import {prepareToutiaoHtml} from './toutiaoHeadings.js'
 import {imageData} from './imageData.js'
+import {uploadCache} from './uploadCache.js'
 import {coverInEditor} from './baijiahaoCover.js'
 
 const editor='https://baijiahao.baidu.com/builder/rc/edit?type=news'
@@ -157,7 +159,7 @@ export async function baijiahaoPage(action, payload) {
       const info=await request('/builder/app/appinfo')
       if(!info.data?.user?.userid)throw new Error('百家号未确认创作者身份')
       if(!window.__BJH__INIT__AUTH__)throw new Error('百家号已登录，但写作页没有提供草稿保存凭据')
-      return {ready:true}
+      return {ready:true,account:String(info.data.user.userid)}
     }
     if(action==='upload'){
       if(!payload.data.startsWith('data:image/'))throw new Error('百家号图片格式无效')
@@ -209,6 +211,11 @@ export async function baijiahaoDraft(message,report,checkpoint){
             if(!probe[0]?.result){await new Promise(resolve=>setTimeout(resolve,300));continue}
           }
           const run=async(action,payload={})=>{
+            if(action==='layout'){
+              const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:prepareToutiaoHtml,args:[payload.html,'baijiahao']})
+              if(!frame?.result)throw new Error('无法准备百家号正文')
+              return frame.result
+            }
             const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:baijiahaoPage,args:[action,payload]})
             if(!frame?.result||frame.result.error)throw new Error(frame?.result?.error||(action==='save'?uncertain:'百家号编辑器未响应'))
             return frame.result
@@ -223,24 +230,34 @@ export async function baijiahaoDraft(message,report,checkpoint){
     // Never close, navigate or write to the user's own editor.
     return existing?visit(existing):withDraftTab(url,visit)
   }
-  const title=message.title.trim(),html=message.html
+  const title=message.title.trim()
+  let html=message.html
+  const numbered=message.verifyOnly?message.numbered:/<h[1-6]\b/i.test(html)
   if(!title)throw new Error('请填写百家号文章标题')
   const id=message.verifyOnly?message.receiptId:await inEditor(editor,async run=>{
     report(34,'检查百家号登录状态')
-    await run('session')
+    const {account}=await run('session')
+    if(numbered)html=await run('layout',{html})
     const assets=[],images=(message.images||[]).filter(img=>img.marker!==message.cover||html.includes(img.marker))
+    const cache=await uploadCache('baijiahao',message.taskId,images.length&&account)
     for(const [i,img] of images.entries()){
       report(40+Math.floor(45*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
-      const uploaded=await run('upload',{data:await imageData(img.source)})
+      const data=await imageData(img.source)
+      const uploaded=await cache.use(data,()=>run('upload',{data}))
       assets.push([img.marker,uploaded.url])
     }
+    if(images.length&&account&&(await run('session')).account!==account)throw new Error('百家号账号已切换，请确认后重试')
     report(90,'保存百家号草稿')
-    try{return (await run('save',{title,html,assets})).id}
+    try{
+      const saved=await run('save',{title,html,assets})
+      await cache.clear()
+      return saved.id
+    }
     catch(error){if(!/百家号/.test(error.message))throw new Error(uncertain);throw error}
   })
   if(!/^[1-9]\d{0,24}$/.test(id))throw new Error('缺少有效的百家号草稿编号')
   const url=editor+'&article_id='+id
-  const receipt={url}
+  const receipt=numbered?{url,numbered:true}:{url}
   if(message.cover)receipt.coverPlacement=message.verifyOnly?message.savedCoverPlacement||'firstImage':'pending'
   if(message.savedCoverWarning)receipt.coverWarning=message.savedCoverWarning
   try{
@@ -260,8 +277,9 @@ export async function baijiahaoDraft(message,report,checkpoint){
       if(message.openOnly && !existing)throw new Error('未找到已打开的草稿编辑页')
     }
     await inEditor(url,async run=>{
+      if(message.verifyOnly&&numbered)html=await run('layout',{html})
       let pending='未读取到草稿内容'
-      for(let i=0;i<40;i++){
+      for(let i=0;i<85;i++){
         const result=await run('verify',{id,title,html})
         if(result.ready)return
         pending=result.pending||pending

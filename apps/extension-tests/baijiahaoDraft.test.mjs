@@ -149,16 +149,22 @@ test('a successful save is checkpointed before readback and survives an editor f
   const steps=[]
   globalThis.chrome={
     tabs:{create:async opts=>{current=opts.url;return {id:1}},get:async()=>({status:'complete',url:current}),remove:async()=>{}},
-    scripting:{executeScript:async({args:[action]})=>{
+    scripting:{executeScript:async({args:[action,platform]})=>{
+      if(platform==='baijiahao'){
+        assert.equal(action,article.html)
+        steps.push('layout')
+        return [{result:'<h3>1.1 第二节</h3><pre>const ok = true</pre>'}]
+      }
+      if(action==='save'||action==='verify')assert.match(platform.html,/^<h3>1\.1 /)
       steps.push(action)
       return [{result:action==='save'?{id}:action==='verify'?{error:'编辑页加载失败'}:{ready:true}}]
     }}
   }
   t.after(()=>delete globalThis.chrome)
   const result=await baijiahaoDraft({...article,cover:'image'},()=>{},async (value,saved)=>{steps.push('persist');checkpoint=[value,saved.url]})
-  assert.deepEqual(steps,['session','save','persist','verify'])
+  assert.deepEqual(steps,['session','layout','save','persist','verify'])
   assert.deepEqual(checkpoint,[id,url])
-  assert.deepEqual(result,{url,coverPlacement:'pending',coverWarning:'缺少草稿编号、标题或封面',verificationWarning:'编辑页加载失败'})
+  assert.deepEqual(result,{url,numbered:true,coverPlacement:'pending',coverWarning:'缺少草稿编号、标题或封面',verificationWarning:'编辑页加载失败'})
 })
 
 test('verifying an existing draft with a cover never uploads or rewrites the cover',async t=>{

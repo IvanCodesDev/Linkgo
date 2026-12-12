@@ -52,21 +52,22 @@ export async function coverInEditor({id,title,data,fillOnly=false}){
     }
   }
   function saveButton(){
-    const action=/^(保存草稿|存为草稿|存草稿|存入草稿箱|保存至草稿箱|保存到草稿箱|存草稿箱)([（(]?Ctrl\+S[)）]?)?$/i
+    const action=/^(保存草稿|存为草稿|存草稿|存入草稿箱|保存至草稿箱|保存到草稿箱|存草稿箱)([（(]?(Ctrl|Command|⌘)\+?S[)）]?)?$/i
     for(const node of document.querySelectorAll('button,[role=button],a,span,div,input[type=button]')){
-      if(!action.test(clean(node.value||node.textContent))||node.closest(outside))continue
+      if(node.closest(outside)||![node.value,node.textContent,node.getAttribute('aria-label'),node.title].some(v=>action.test(clean(v))))continue
       const button=node.closest('button,[role=button],a')||node
       if(!visible(button)||button.disabled||button.getAttribute('aria-disabled')==='true'||/发布|预览/.test(button.textContent))continue
       let bar=button.parentElement
       for(let i=0;bar&&i<6&&bar!==document.body;i++,bar=bar.parentElement){
         const text=clean(bar.innerText||bar.textContent)
         if(text.length<250&&text.includes('预览')&&text.includes('发布'))return button
+        if(button.closest('[role=menu]')&&button.closest('[role=menuitem]')&&action.test(clean(button.textContent)))return button
       }
     }
   }
   try{
     checkPage()
-    await waitFor(titleMatches,'请先打开原草稿，待标题加载后再补封面')
+    await waitFor(titleMatches,'请先打开原草稿，待标题加载后再补封面',100)
     const field=await waitFor(coverRow,'没有找到百家号单图封面入口')
     field.scrollIntoView?.({block:'center',behavior:'instant'})
     if(!data){
@@ -154,7 +155,25 @@ export async function coverInEditor({id,title,data,fillOnly=false}){
       if(!titleMatches()||!preview()||dialogs().length)throw new Error('未确认当前编辑页已显示封面')
       return {src:preview(),filled:true}
     }
-    const save=await waitFor(saveButton,'单图已填入，但未找到底部的存草稿按钮',18)
+    // Compact layouts may keep the draft action inside a footer overflow
+    // menu. Only expand a labelled More control next to preview/publish.
+    if(!saveButton()){
+      const more=Array.from(document.querySelectorAll('button,[role=button]')).find(el=>{
+        if(!visible(el)||el.disabled||el.closest(outside))return false
+        const text=clean(el.parentElement?.parentElement?.textContent)
+        return text.length<220&&text.includes('预览')&&text.includes('发布')&&
+          [el.textContent,el.title,el.getAttribute('aria-label')].some(s=>/^(更多|更多操作)$/.test(clean(s)))
+      })
+      if(more&&!/发布|预览/.test(more.textContent))more.click()
+    }
+    const save=await waitFor(saveButton,'未找到存草稿按钮',32).catch(error=>{
+      if(error.message!=='未找到存草稿按钮')throw error
+      const nodes=Array.from(document.querySelectorAll('button,[role=button],a,span,div')).filter(node=>
+        /^(存草稿|保存草稿|存为草稿)$/.test(clean(node.textContent))&&!node.closest('[contenteditable=true]'))
+      const reason=!nodes.length?'当前布局无存草稿按钮':nodes.every(el=>!visible(el))?'当前布局隐藏了存草稿按钮':
+        nodes.some(el=>el.closest('[disabled],[aria-disabled=true]'))?'存草稿按钮仍不可用':'未识别到安全的存草稿入口'
+      throw new Error('已选择单图，'+reason)
+    })
     checkPage()
     if(!titleMatches()||dialogs().length)throw new Error('编辑页仍有弹窗或标题已改变，已停止保存')
     if(!preview())throw new Error('保存前单图封面已消失')
