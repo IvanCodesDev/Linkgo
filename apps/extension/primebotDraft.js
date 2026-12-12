@@ -1,5 +1,6 @@
 import {withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
+import {uploadCache} from './uploadCache.js'
 
 const origin='https://dev.primebot.com'
 const writer=origin+'/submit/article?source=learn'
@@ -23,7 +24,7 @@ export async function primebotEditor(action, payload) {
       return result
     }
     const collection='/api/member/learn/contents'
-    if (action==='session') return {ready:true}
+    if (action==='session') return {ready:true,account:String(window.__QIYUAN_USER__.userId)}
     if (action==='verify') {
       if (!/^[a-zA-Z0-9_-]{1,80}$/.test(payload.id)) throw new Error('草稿编号无效')
       const {data}=await request(collection+'/'+payload.id)
@@ -109,29 +110,33 @@ export async function primebotDraft(message,report) {
       return frame.result
     }
     report(34,'检查启元学堂登录状态')
-    let ready=false
+    let ready
     for (let i=0;i<100;i++) {
       await new Promise(resolve=>setTimeout(resolve,300))
       const page=await chrome.tabs.get(tab.id)
       if (page.status!=='complete' || page.url!==writer) continue
-      try {await run('session');ready=true;break} catch(error) {
+      try {ready=await run('session');break} catch(error) {
         if (error.message!=='启元投稿页未就绪') throw error
       }
     }
     if (!ready) throw new Error('启元投稿页未就绪')
     let html=message.html,cover
     const images=message.verifyOnly?[]:message.images||[]
+    const cache=await uploadCache('primebot',message.taskId,images.length&&ready.account)
     for (const [i,{marker,source}] of images.entries()) {
       const isCover=marker===message.cover
       if (!isCover && !html.includes(marker)) throw new Error('启元稿件缺少图片位置')
       report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
-      const image=await run('upload',{marker,data:await imageData(source),cover:isCover})
+      const data=await imageData(source,{portable:true})
+      const image=await cache.use(data,()=>run('upload',{marker,data,cover:isCover}),isCover?'cover':'body')
       html=html.replaceAll('src="'+marker+'"',()=> 'src="'+image.url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"')
       if (isCover) cover=image
     }
     if (message.cover && !cover && !message.verifyOnly) throw new Error('启元未收到文章封面')
+    if(images.length&&ready.account&&(await run('session')).account!==ready.account)throw new Error('启元账号已切换，请确认后重试')
     report(92,message.verifyOnly?'核对启元学堂草稿':'保存启元学堂草稿')
     const id=message.verifyOnly?message.receiptId:(await run('save',{title,html,cover:cover||null})).id
+    await cache.clear()
     try {
       await run('verify',{title,html,id,cover:cover?.url||message.cover||'',recovery:!!message.verifyOnly})
     } catch(error) {

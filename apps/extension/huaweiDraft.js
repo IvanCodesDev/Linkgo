@@ -99,7 +99,7 @@ export async function huaweiDraft(message,report) {
       for (let i=0;i<120;i++) {
         await pause(250)
         const page=await chrome.tabs.get(tab.id)
-        if (page.status!=='complete' || page.url==='about:blank') continue
+        if (page.pendingUrl || page.url==='about:blank' || (!page.url && page.status!=='complete')) continue
         if (!page.url || new URL(page.url).pathname==='/login') throw new Error(login)
         if (page.url.split('#')[0]===expected) return
       }

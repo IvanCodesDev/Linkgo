@@ -1,5 +1,6 @@
 import {withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
+import {uploadCache} from './uploadCache.js'
 
 const origin='https://developer.aliyun.com'
 const editor=origin+'/article/new'
@@ -37,7 +38,7 @@ export async function aliyunEditorRequest(action, payload) {
     if (action==='session') {
       const user=await api('my/user/getUser')
       if (!user?.uccId) throw new Error('阿里云未返回社区用户身份')
-      return {ready:true}
+      return {ready:true,account:String(user.uccId)}
     }
     if (action==='image') {
       const file=await (await fetch(payload.data)).blob()
@@ -78,7 +79,12 @@ async function waitForEditor(tabId) {
   for (let i=0;i<100;i++) {
     await new Promise(resolve=>setTimeout(resolve,300))
     const tab=await chrome.tabs.get(tabId)
-    if (tab.status!=='complete' || tab.url==='about:blank') continue
+    if (tab.pendingUrl || tab.url==='about:blank') continue
+    if(tab.status!=='complete'){
+      if(!tab.url?.startsWith(editor))continue
+      const [probe]=await chrome.scripting.executeScript({target:{tabId},func:()=>document.readyState!=='loading'}).catch(()=>[])
+      if(!probe?.result)continue
+    }
     if (tab.url && new URL(tab.url).origin===origin) return
     // Chrome hides the URL after a redirect outside the extension's hosts.
     // Confirm expiration with the official identity endpoint before offering login.
@@ -101,7 +107,8 @@ export async function aliyunDraft(message,report) {
     }
     report(34,'检查阿里云写作会话')
     await waitForEditor(tab.id)
-    await run('session')
+    const {account}=await run('session')
+    const cache=await uploadCache('aliyun',message.taskId,account)
     let markdown=message.markdown
     const images=message.images||[]
     for (const [i,{marker,source}] of images.entries()) {
@@ -122,11 +129,13 @@ export async function aliyunDraft(message,report) {
           })
         } finally { bitmap.close() }
       }
-      const {image}=await run('image',{marker,data})
-      markdown=markdown.replaceAll(marker,()=>image)
+      const asset=await cache.use(data,async()=>({url:(await run('image',{marker,data})).image}))
+      markdown=markdown.replaceAll(marker,()=>asset.url)
     }
+    if(images.length&&account&&(await run('session')).account!==account)throw new Error('阿里云账号已切换，请确认后重试')
     report(92,'保存阿里云草稿')
     const {id}=await run('save',{title:message.title,excerpt:message.excerpt||'',markdown})
+    await cache.clear()
     return {url:editor+'?edit='+id}
   })
 }
