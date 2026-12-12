@@ -3,6 +3,21 @@ import type {TokenizerAndRendererExtension} from 'marked'
 export const formulaPattern=/^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n]+?)\\\)|\$(?!\s)([^\n$]+?)(?<!\s)\$(?!\d))/
 export const formulas=()=>new RegExp(formulaPattern.source.slice(1),'g')
 export function isDisplay(raw:string){return raw.startsWith('$$')||raw.startsWith('\\[')}
+
+export function hasFormula(html:string){
+  if(!/[$\\]|&#|&(?:dollar|bsol);/.test(html))return false
+  const template=document.createElement('template')
+  template.innerHTML=html
+  const walker=document.createTreeWalker(template.content,NodeFilter.SHOW_TEXT)
+  const pattern=formulas()
+  while(walker.nextNode()){
+    const node=walker.currentNode as Text
+    if(pattern.test(node.data)&&!node.parentElement?.closest('pre,code'))return true
+    pattern.lastIndex=0
+  }
+  return false
+}
+
 const escape=(s:string)=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
 export const mathToken:TokenizerAndRendererExtension={
   name:'latex',level:'inline',

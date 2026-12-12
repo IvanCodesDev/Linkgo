@@ -1,15 +1,17 @@
 import {useMemo,useRef,useState,type ReactNode} from 'react'
 import type {Draft} from './data'
 import {renderDraftBody} from './markdown'
-import {formulaBody} from './formulaBody'
+import {useFormulaPreview} from './ArticleBody'
 
 export function TaskSnapshot({article,children,footer}:{article:Draft,children:ReactNode,footer:ReactNode}){
   const [open,setOpen]=useState(false)
   const body=useRef<HTMLDivElement>(null)
+  const source=useMemo(()=>open?renderDraftBody(article):'',[open,article.body,article.markdown])
+  const html=useFormulaPreview(source)
   const manuscript=useMemo(()=>{
     if(!open)return null
     const template=document.createElement('template')
-    template.innerHTML=formulaBody(renderDraftBody(article))
+    template.innerHTML=html
     const headings=Array.from(template.content.querySelectorAll('h1,h2,h3,h4,h5,h6'),(node,index)=>{
       node.id='snapshot-section-'+index
       node.setAttribute('tabindex','-1')
@@ -18,7 +20,7 @@ export function TaskSnapshot({article,children,footer}:{article:Draft,children:R
       return {id:node.id,title:label.textContent?.trim()||'未命名小节',level:Number(node.tagName.slice(1))}
     })
     return {headings,markup:{__html:template.innerHTML}}
-  },[article,open])
+  },[html,open])
   const hasOutline=Boolean(manuscript?.headings.length)
   function jump(id:string){
     const heading=body.current?.querySelector<HTMLElement>('#'+id)
