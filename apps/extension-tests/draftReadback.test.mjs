@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {csdnEditor} from '../extension/csdn.js'
-import {createInCreator,juejinBody,saveJuejin} from '../extension/juejinDraft.js'
+import {createJuejinDraft,juejinBody,saveJuejin} from '../extension/juejinDraft.js'
 import {primebotInline} from '../studio/src/formulaRenderer.ts'
 
 test('CSDN preserves an existing article and saves and verifies a distinct draft',async t=>{
@@ -41,7 +41,7 @@ test('Juejin uses a draft endpoint and preserves its 64-bit ID',async t=>{
     request={url,opts}
     return Response.json({err_no:0,data:{id}})
   }
-  assert.deepEqual(await createInCreator('{}'),{id})
+  assert.deepEqual(await createJuejinDraft('{}'),{id})
   assert.equal(request.url,'https://api.juejin.cn/content_api/v1/article_draft/create')
   assert.equal(request.opts.credentials,'include')
 })
@@ -63,21 +63,24 @@ test('Juejin stores the receipt before opening the editor for verification',asyn
   globalThis.chrome={
     tabs:{async create(tab){tabs.push(tab);return {id:tabs.length}},async get(id){return {...tabs[id-1],status:'complete'}},async remove(){}},
     storage:{local:{async set(data){Object.assign(store,data)}}},
-    scripting:{async executeScript({func,args}){
-      if(func===createInCreator){
-        const body=JSON.parse(args[0])
-        assert.equal(body.mark_content,markdown)
-        assert.equal(body.cover_image,'https://example.com/cover.png')
-        assert.deepEqual(body.tag_ids,[])
-        return [{result:{id:'123456'}}]
-      }
+    scripting:{async executeScript(){
       assert.equal(store.key.id,'123456')
       return [{result:markdown}]
     }}
   }
+  const writes=[]
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    writes.push({url,body:JSON.parse(opts.body),redirect:opts.redirect})
+    return Response.json({err_no:0,data:{id:'123456'}})
+  })
   t.after(()=>{delete globalThis.chrome})
   assert.equal(await saveJuejin({key:'key',title,markdown,coverUrl:'https://example.com/cover.png'},()=>{}),url)
-  assert.equal(tabs.length,2)
+  assert.equal(writes.length,1)
+  assert.equal(writes[0].redirect,'error')
+  assert.equal(writes[0].body.mark_content,markdown)
+  assert.equal(writes[0].body.cover_image,'https://example.com/cover.png')
+  assert.deepEqual(writes[0].body.tag_ids,[])
+  assert.deepEqual(tabs,[{url,active:false}])
 })
 
 test('Primebot keeps symbols and nested text labels in the same sentence',()=>{

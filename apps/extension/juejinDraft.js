@@ -1,5 +1,59 @@
 import {withDraftTab} from './draftTabs.js'
 
+// Juejin treats a line beginning with $$ as a block opener. When a
+// multiline expression ends in "...$$" the rest of the article can become
+// one KaTeX error. Separate both delimiters, leaving the TeX itself alone.
+export function juejinMath(source,compact=false){
+  if(!source.includes('$$'))return source
+  const lines=source.split('\n')
+  let fence,raw,start=-1
+  for(let i=0;i<lines.length;i++){
+    const line=lines[i]
+    if(fence){
+      if(fence.test(line))fence=null
+      continue
+    }
+    if(raw){
+      if(raw.test(line))raw=null
+      continue
+    }
+    const code=line.match(/^ {0,3}([\x60]{3,}|~{3,})/)
+    if(code){
+      start=-1
+      fence=new RegExp('^ {0,3}'+code[1][0]+'{'+code[1].length+',}\\s*$')
+      continue
+    }
+    const html=line.match(/^ {0,3}<(pre|code|script|style|textarea)\b/i)
+    if(html){
+      start=-1
+      const end=new RegExp('</'+html[1]+'>','i')
+      if(!end.test(line))raw=end
+      continue
+    }
+    if(/^ {0,3}#{1,6}\s/.test(line))start=-1
+    const open=line.match(/^( {0,3})\$\$(.*)$/)
+    if(start!==-1&&/(?<!\\)\$\$\s*$/.test(line)&&(!open||!open[2].trim())){
+      const indent=lines[start].match(/^ */)[0]
+      const first=lines[start].slice(indent.length+2)
+      const last=line.replace(/\$\$\s*$/,'')
+      const delimiter=indent+'$$'
+      if(compact){
+        if(!first.trim()&&!last.trim()&&i>start+2){
+          lines[start]=delimiter+lines[start+1]
+          lines[start+1]=null
+          lines[i]=lines[i-1]+'$$'
+          lines[i-1]=null
+        }
+      }else{
+        if(first.trim())lines[start]=delimiter+'\n'+indent+first
+        if(last.trim())lines[i]=last+'\n'+delimiter
+      }
+      start=-1
+    }else if(open)start=open[2].includes('$$')?-1:i
+  }
+  return lines.filter(line=>line!==null).join('\n')
+}
+
 // ImageX regenerates thumbnail variants and signed query strings. The object
 // key in the path, not its temporary credentials, identifies an uploaded image.
 export function juejinBody(body,legacy=false){
@@ -30,7 +84,7 @@ async function editorBody(tabId,id,title){
 
 // Recover a dropped create response without submitting again. A matching
 // title alone is insufficient: older drafts can have exactly the same title.
-export async function recoverJuejin(key,saved,title,markdown,images,report){
+export async function recoverJuejin(key,saved,title,markdown,images,report,recordId){
   report(92,'核对已打开的掘金草稿')
   let expected=saved?.expected
   if(!expected&&saved?.uploaded){
@@ -57,29 +111,46 @@ export async function recoverJuejin(key,saved,title,markdown,images,report){
     const id=await findCreatorDraft(title,expected)
     if(id)candidates.add(id)
   }
-  if(candidates.size!==1)return
+  if(candidates.size>1)throw Error('未确认掘金草稿编号，多篇草稿内容一致，请核对草稿箱')
+  if(!candidates.size)return
   const [id]=candidates
-  const receipt={id,expected,version:2}
-  await chrome.storage.local.set({[key]:receipt})
+  const receipt=await recordDraft(key,id,expected,recordId,saved?.firstImage)
   // Read a clean copy, not just the potentially edited open document.
   return checkJuejin(receipt,title,markdown,report)
 }
 
-export async function checkJuejin({id,expected,version},title,markdown,report){
+export async function checkJuejin({id,expected,version},title,markdown,report,{candidate=false}={}){
   if(!/^[1-9]\d+$/.test(id))throw new Error('掘金草稿编号无效，请核对草稿箱')
   report(96,'重开并核对掘金草稿')
   const url='https://juejin.cn/editor/drafts/'+id
   return withDraftTab(url,async tab=>{
-    for(let i=0;i<100;i++){
+    for(let i=0;i<(candidate?24:100);i++){
       await new Promise(resolve=>setTimeout(resolve,500))
       const page=await chrome.tabs.get(tab.id)
-      if(!page.url||page.pendingUrl||page.url.split(/[?#]/)[0].replace(/\/$/,'')!==url)continue
+      if(!page.url||page.pendingUrl)continue
+      const address=page.url.split(/[?#]/)[0].replace(/\/$/,'')
+      if(address!==url){
+        if(page.status==='complete'&&address==='https://juejin.cn/login')throw Error('请登录掘金后核对原稿')
+        if(page.status==='complete'&&/^https:\/\/juejin\.cn\/editor\/drafts\/[1-9]\d*$/.test(address))
+          throw Error('掘金草稿编号不一致，已停止核对')
+        continue
+      }
       const actual=await editorBody(tab.id,id,title)
       if(!actual)continue
-      if(await fingerprint(version===2?juejinBody(actual):actual)===expected)return url
+      const body=version===2?juejinBody(actual):actual
+      let matches=await fingerprint(body)===expected
+      // Older receipts predate the delimiter fix. Permit only the two
+      // added line breaks on an already identified draft.
+      if(!matches&&version===2&&body.includes('$$')){
+        const compact=juejinMath(body,true)
+        if(compact!==body)matches=await fingerprint(compact)===expected
+      }
       // Receipts predating stable object fingerprints only have a signed-body
       // hash. Match the exact draft ID, title, text, and every image position.
-      if(!version&&juejinBody(actual,true)===juejinBody(markdown,true))return url
+      if(matches||!version&&juejinBody(actual,true)===juejinBody(markdown,true)){
+        const current=await chrome.tabs.get(tab.id)
+        if(!current.pendingUrl&&current.url?.split(/[?#]/)[0].replace(/\/$/,'')===url)return url
+      }else if(candidate&&page.status==='complete'&&i>=6)return null
     }
     throw new Error('掘金已返回草稿编号，尚未确认完整正文，请核对草稿箱')
   })
@@ -89,13 +160,13 @@ export async function checkJuejin({id,expected,version},title,markdown,report){
 // in a fresh creator tab. Neither a name nor a position proves identity.
 async function findCreatorDraft(title,expected){
   const list='https://juejin.cn/creator/content/article/drafts'
-  return withDraftTab(list,async tab=>{
+  const ids=await withDraftTab(list,async tab=>{
     for(let i=0;i<20;i++){
       await new Promise(resolve=>setTimeout(resolve,600))
       const current=await chrome.tabs.get(tab.id)
-      if(current.pendingUrl||current.url?.split(/[?#]/)[0]!==list)continue
+      if(current.pendingUrl||current.url?.split(/[?#]/)[0].replace(/\/$/,'')!==list)continue
       const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',args:[title],func:t=>{
-        if(location.pathname!=='/creator/content/article/drafts')return []
+        if(location.origin!=='https://juejin.cn'||location.pathname.replace(/\/$/,'')!=='/creator/content/article/drafts')return []
         const ids=new Set()
         for(const node of document.querySelectorAll('a,span,div,p,h3,h4')){
           if(node.children.length||node.textContent.trim()!==t)continue
@@ -105,86 +176,161 @@ async function findCreatorDraft(title,expected){
           for(let el=node,depth=0;el&&depth<5;el=el.parentElement,depth++){
             const props=el.__vue__?.$props || el.__vueParentComponent?.props
             const item=props?.draft||props?.item||props?.data
-            if(item?.title===t && typeof item.id==='string' && /^[1-9]\d+$/.test(item.id))ids.add(item.id)
+            const id=item?.draft_id??item?.id
+            if(item?.title===t && typeof id==='string' && /^[1-9]\d+$/.test(id))ids.add(id)
           }
         }
         return [...ids]
       }})
-      if(!Array.isArray(frame?.result)||frame.result.length>1)return
-      if(!frame.result.length)continue
-      const id=frame.result[0]
-      if(!/^[1-9]\d+$/.test(id))return
-      const match=await checkJuejin({id,expected,version:2},title,'',()=>{}).catch(()=>null)
-      return match?id:undefined
+      if(!Array.isArray(frame?.result))return
+      if(frame.result.length)return [...new Set(frame.result)]
     }
   }).catch(()=>undefined)
+  if(!ids?.length)return
+  const uncertain='未确认掘金草稿编号，同名草稿尚未核实，请核对草稿箱'
+  if(ids.length>4||ids.some(id=>typeof id!=='string'||!/^[1-9]\d+$/.test(id)))throw Error(uncertain)
+  let found
+  for(const id of ids){
+    const match=await checkJuejin({id,expected,version:2},title,'',()=>{},{candidate:true})
+      .catch(()=>{throw Error(uncertain)})
+    if(!match)continue
+    if(found)throw Error('未确认掘金草稿编号，多篇草稿内容一致，请核对草稿箱')
+    found=id
+  }
+  return found
 }
 
-// Create in the author's own creator session. The response supplies the ID
-// even when the site's editor would navigate away during autosave.
-export async function createInCreator(body){
-  if(location.origin!=='https://juejin.cn'||!location.pathname.startsWith('/creator/'))return {error:'请登录掘金'}
+// Run in the extension worker, just like the account and image requests.
+// A cross-origin fetch injected in a creator tab can lose its response
+// when the tab navigates or its page request fails. Never retry this POST.
+export async function createJuejinDraft(body){
   try{
     const res=await fetch('https://api.juejin.cn/content_api/v1/article_draft/create',{
-      method:'POST',credentials:'include',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(45000)
+      method:'POST',credentials:'include',redirect:'error',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(25000)
     })
+    if(res.status===403){
+      // Only a refused transport can switch to the normal web writer.
+      // Respect explicit account, permission and moderation decisions.
+      const denied=await res.json().catch(()=>null)
+      if(denied?.err_no||denied?.err_msg){
+        const detail=String(denied.err_msg||denied.err_no).slice(0,100)
+        return {rejected:true,error:/登录|login/i.test(detail)?'请登录掘金后继续分发':'掘金拒绝保存草稿：'+detail}
+      }
+      return {useEditor:true}
+    }
     if(!res.ok)return {error:'掘金保存请求失败（HTTP '+res.status+'），请核对草稿箱'}
     const raw=await res.text()
     const result=JSON.parse(raw.replace(/("(?:id|draft_id)"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
     if(!Number.isInteger(result.err_no))return {error:'未确认掘金草稿编号，请核对草稿箱'}
     if(result.err_no!==0)return {rejected:true,error:'掘金拒绝保存草稿（'+result.err_no+'）：'+String(result.err_msg||'').slice(0,100)}
     return {id:result.data?.id??result.data?.draft_id}
-  }catch(error){return {error:'掘金保存回执中断（'+error.name+'），请核对草稿箱'}}
+  }catch(error){
+    const cause=error.name==='TimeoutError'?'请求超时':error.name==='SyntaxError'?'返回格式异常':'网络中断'
+    return {error:'掘金保存回执中断（'+cause+'），请核对草稿箱'}
+  }
 }
 
-export async function saveJuejin({key,title,markdown,coverUrl,excerpt,checkpoint},report){
+async function recordDraft(key,id,expected,recordId,firstImage){
+  const receipt={id,expected,version:2,...(firstImage?{firstImage:true}:{})}
+  await recordId?.(id)
+  try{await chrome.storage.local.set({[key]:receipt})}
+  catch{
+    // The job checkpoint has its own session backup. Without it the
+    // caller still needs to know that the draft may already exist.
+    if(!recordId)throw Error('掘金回执暂时不可用，请核对草稿箱')
+  }
+  return receipt
+}
+
+// Only the new, empty Markdown writer created by this attempt is writable.
+// Never click a publish control or reuse a tab restored from a prior session.
+export function fillJuejinEditor(title,markdown){
+  if(location.origin!=='https://juejin.cn'||location.pathname!=='/editor/drafts/new')return {blocked:true}
+  const input=document.querySelector('input.title-input')
+  const cm=document.querySelector('.CodeMirror')?.CodeMirror
+  if(!input||!cm?.setValue||!cm.getValue||input.disabled||input.readOnly||cm.getOption?.('readOnly'))return {waiting:true}
+  if(input.value||cm.getValue())return {blocked:true}
+  if(input.maxLength>0&&title.length>input.maxLength)return {tooLong:true}
+  input.value=title
+  input.dispatchEvent(new Event('input',{bubbles:true}))
+  cm.setValue(markdown)
+  return {filled:input.value===title&&cm.getValue().replace(/\r\n?/g,'\n')===markdown.replace(/\r\n?/g,'\n')}
+}
+
+async function autosave({key,title,markdown,coverUrl,coverFirst,checkpoint,onFirstImage},report,recordId){
+  const firstImage=!!coverUrl
+  if(firstImage)onFirstImage?.()
+  if(firstImage&&!coverFirst)markdown='![文章封面]('+coverUrl+')\n\n'+markdown
+  const expected=await fingerprint(juejinBody(markdown))
+  const url='https://juejin.cn/editor/drafts/new?v=2'
+  report(89,'等待掘金写作页')
+  let started=false
+  const receipt=await withDraftTab(url,async tab=>{
+    for(let i=0;i<100;i++){
+      await new Promise(resolve=>setTimeout(resolve,500))
+      const page=await chrome.tabs.get(tab.id)
+      if(page.pendingUrl||!page.url||page.url==='about:blank')continue
+      if(!started){
+        if(page.status!=='complete')continue
+        if(page.url!==url)throw Error(page.url.includes('/login')?'请登录掘金':'掘金未打开空白写作页')
+        if(!i)continue
+        await chrome.storage.local.set({[key]:{...checkpoint,expected,version:2,firstImage}})
+        started=true
+        const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:fillJuejinEditor,args:[title,markdown]})
+        if(frame?.result?.waiting||frame?.result?.blocked||frame?.result?.tooLong){
+          started=false
+          await chrome.storage.local.set({[key]:checkpoint||{}})
+          if(frame.result.blocked)throw Error('掘金写作页已有内容，已停止写入')
+          if(frame.result.tooLong)throw Error('文章标题超出掘金长度限制')
+          continue
+        }
+        if(!frame?.result?.filled)throw Error('掘金正文写入尚未确认，请核对草稿箱')
+        report(92,'等待掘金自动保存')
+      }
+      const id=page.url.match(/^https:\/\/juejin\.cn\/editor\/drafts\/([1-9]\d*)\/?(?:[?#]|$)/)?.[1]
+      if(!id)continue
+      const actual=await editorBody(tab.id,id,title)
+      if(!actual||await fingerprint(juejinBody(actual))!==expected)continue
+      const stored=await recordDraft(key,id,expected,recordId,firstImage)
+      await new Promise(resolve=>setTimeout(resolve,2000))
+      return stored
+    }
+    throw Error('掘金写作页未就绪')
+  }).catch(async error=>{
+    if(!started)throw error
+    const id=await findCreatorDraft(title,expected)
+    if(!id)throw Error('未确认掘金自动保存结果，请核对草稿箱')
+    return recordDraft(key,id,expected,recordId,firstImage)
+  })
+  return checkJuejin(receipt,title,markdown,report)
+}
+
+export async function saveJuejin(options,report,recordId){
+  options={...options,markdown:juejinMath(options.markdown.replace(/\r\n?/g,'\n'))}
+  const {key,title,markdown,coverUrl,excerpt,checkpoint}=options
   report(85,'保存掘金草稿')
+  if(options.useEditor)return autosave(options,report,recordId)
   const expected=await fingerprint(juejinBody(markdown))
   const body=JSON.stringify({title,mark_content:markdown,edit_type:10,html_content:'deprecated',brief_content:excerpt||'',
     cover_image:coverUrl,category_id:'0',tag_ids:[],link_url:''})
-  let submitted=false
-  const data=await withDraftTab('https://juejin.cn/creator/content/article/drafts',async tab=>{
-    for(let i=0;i<100;i++){
-      await new Promise(resolve=>setTimeout(resolve,350))
-      const page=await chrome.tabs.get(tab.id)
-      if(!page.url||page.pendingUrl||page.status!=='complete'||page.url==='about:blank')continue
-      if(!page.url.startsWith('https://juejin.cn/creator/'))throw new Error('请登录掘金')
-      await chrome.storage.local.set({[key]:{...checkpoint,expected,version:2}})
-      submitted=true
-      report(89,'等待掘金草稿编号')
-      // A suspended tab can also suspend its AbortSignal timeout. Bound the
-      // extension-side wait independently, and checkpoint before tab cleanup.
-      let timer
-      try{
-        const [frame]=await Promise.race([
-          chrome.scripting.executeScript({target:{tabId:tab.id},world:'ISOLATED',func:createInCreator,args:[body]}).catch(()=>[]),
-          new Promise(resolve=>{timer=setTimeout(()=>resolve([]),50000)})
-        ])
-        if(frame?.result?.error){
-          // Only a definite rejection can release the pending write. Timeouts
-          // keep the expected content hash and must go through readback first.
-          if(frame.result.rejected){
-            await chrome.storage.local.set({[key]:checkpoint||{}})
-            submitted=false
-          }
-          throw new Error(frame.result.error)
-        }
-        const id=String(frame?.result?.id??'')
-        if(!/^[1-9]\d+$/.test(id))throw new Error('未确认掘金草稿编号，请核对草稿箱')
-        const receipt={id,expected,version:2}
-        await chrome.storage.local.set({[key]:receipt}).catch(()=>{throw new Error('掘金回执暂时不可用，请核对草稿箱')})
-        return receipt
-      }finally{clearTimeout(timer)}
-    }
-    throw new Error('掘金创作中心未就绪')
-  }).catch(async error=>{
-    if(!submitted||!error.message.includes('核对草稿箱'))throw error
+  await chrome.storage.local.set({[key]:{...checkpoint,expected,version:2}})
+  report(89,'等待掘金草稿编号')
+  const result=await createJuejinDraft(body)
+  if(result.useEditor){
+    await chrome.storage.local.set({[key]:checkpoint||{}})
+    return autosave(options,report,recordId)
+  }
+  if(result.rejected){
+    // Only a definite rejection can release the pending write.
+    await chrome.storage.local.set({[key]:checkpoint||{}})
+    throw Error(result.error)
+  }
+  let id=String(result.id??'')
+  if(!/^[1-9]\d+$/.test(id)){
     report(93,'核对掘金最近草稿')
-    const id=await findCreatorDraft(title,expected)
-    if(!id)throw error
-    const receipt={id,expected,version:2}
-    await chrome.storage.local.set({[key]:receipt})
-    return receipt
-  })
-  return checkJuejin(data,title,markdown,report)
+    id=await findCreatorDraft(title,expected)
+    if(!id)throw Error(result.error||'未确认掘金草稿编号，请核对草稿箱')
+  }
+  const receipt=await recordDraft(key,id,expected,recordId)
+  return checkJuejin(receipt,title,markdown,report)
 }
