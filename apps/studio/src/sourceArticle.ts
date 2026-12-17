@@ -1,6 +1,7 @@
 import {articleSource} from '../../extension/articleSource.js'
 import {isArticleCdn} from '../../extension/articleCdn.mjs'
 import {storeFile} from './articleFiles'
+import {importImages} from './importImages'
 import {pastedMarkdown,renderMarkdown} from './markdown'
 import type {Draft,ArticleSource} from './data'
 
@@ -28,7 +29,7 @@ async function localImage(address:string,signal:AbortSignal){
   const bitmap=await createImageBitmap(blob)
   bitmap.close()
   signal.throwIfAborted()
-  return storeFile(new File([blob],'文章配图',{type:blob.type}),true)
+  return storeFile(new File([blob],'文章配图',{type:blob.type}),signal)
 }
 
 function checkConversion(before:DocumentFragment,after:DocumentFragment){
@@ -79,24 +80,19 @@ export async function prepareImport(content:CapturedArticle,id:string,completed:
   if(pictures.length!==content.count||!pictures.length&&!root.textContent?.trim())throw new Error('正文或图片数量不符，请从原文重新读取')
   const originals=pictures.map(img=>img.getAttribute('src')||'')
   const unique=[...new Set(originals)]
-  let cursor=0,done=0
   const failed=new Set<string>()
-  async function consume(){
-    while(cursor<unique.length){
-      signal.throwIfAborted()
-      const src=unique[cursor++]
-      try{
-        if(!completed.has(src))completed.set(src,await save(src,signal))
-      }catch(error){
-        signal.throwIfAborted()
-        if(error instanceof DOMException&&error.name==='QuotaExceededError')throw new Error('本地存储空间不足，请清理空间后重试')
-        failed.add(src)
-      }
-      progress('读取原图 '+(++done)+' / '+unique.length)
+  await importImages(unique,signal,async(src,worker)=>{
+    if(completed.has(src))return
+    try{
+      const path=await save(src,worker)
+      worker.throwIfAborted()
+      completed.set(src,path)
+    }catch(error){
+      worker.throwIfAborted()
+      if(error instanceof DOMException&&error.name==='QuotaExceededError')throw new Error('本地存储空间不足，请清理空间后重试')
+      failed.add(src)
     }
-  }
-  if(unique.length)progress('读取原图 0 / '+unique.length)
-  await Promise.all(Array.from({length:Math.min(4,unique.length)},consume))
+  },(done,total)=>progress('读取原图 '+done+' / '+total))
   signal.throwIfAborted()
   if(failed.size){
     const positions=originals.flatMap((src,i)=>failed.has(src)?[i+1]:[])

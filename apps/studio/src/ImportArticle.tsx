@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import type {Draft} from './data'
 import {DraftConflict,type openWorkspace} from './workspace'
-import {finishImport,readSourceArticle} from './sendDraft'
+import {finishImport,readSourceArticle} from './extensionClient'
 import {prepareImport} from './sourceArticle'
 
 type Props={ticket:string,workspace:Awaited<ReturnType<typeof openWorkspace>>,onSaved:(article:Draft)=>void}
@@ -21,7 +21,7 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
       const id='source-'+ticket
       let article=workspace.drafts.find(d=>d.id===id)
       if(!article){
-        const content=await readSourceArticle(ticket)
+        const content=await readSourceArticle(ticket,signal)
         signal.throwIfAborted()
         setTitle(content.title)
         article=await prepareImport(content,id,images.current,setStep,signal)

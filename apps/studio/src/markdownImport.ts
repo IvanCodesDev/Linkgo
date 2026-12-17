@@ -1,10 +1,10 @@
 import type {Draft} from './data'
 import {storeFile} from './articleFiles'
-import {markdownParser,renderMarkdown} from './markdown'
+import {linkDestination,markdownParser,renderMarkdownElement} from './markdown'
 
 export const isMarkdown=(file:File)=>/\.(?:md|markdown)$/i.test(file.name)
 export const relativeName=(file:File)=>file.webkitRelativePath||file.name
-const formats:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',avif:'image/avif'}
+const formats:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',avif:'image/avif',bmp:'image/bmp'}
 const format=(file:File)=>formats[/\.([a-z]+)$/i.exec(file.name)?.[1].toLowerCase()??'']
 
 // Resolve against the selected document's directory, never against the
@@ -28,18 +28,19 @@ function resolvePath(documentFile:File,src:string){
 }
 
 function render(source:string){
-  const template=document.createElement('template')
-  template.innerHTML=renderMarkdown(source,new Map())
-  return template
+  return renderMarkdownElement(source,new Map())
 }
 type Range={from:number,to:number}
 type Picture={range:Range,src:string,file?:File,alt?:string}
-export type MarkdownPlan={title:string,source:string,pictures:Picture[],missing:string[],files:File[],obsolete:Range[]}
+export type MarkdownPlan={title:string,source:string,pictures:Picture[],missing:string[],files:File[],obsolete:Range[],archive?:{cover?:File,links:(Range&{file:File})[],attachments:File[]}}
 
-export async function inspectMarkdown(file:File,selection:File[],supplements=new Map<string,File>()):Promise<MarkdownPlan>{
+export async function inspectMarkdown(file:File,selection:File[],supplements=new Map<string,File>(),signal?:AbortSignal):Promise<MarkdownPlan>{
+  signal?.throwIfAborted()
   if(!isMarkdown(file))throw new Error('请选择 .md 或 .markdown 文件')
   if(file.size>5*1024*1024)throw new Error('Markdown 文件超过 5 MB，请拆分后导入')
   const bytes=await file.arrayBuffer()
+  // Selection can change while a file is being read. Avoid parsing a discarded article.
+  signal?.throwIfAborted()
   let source:string
   try{source=new TextDecoder('utf-8',{fatal:true}).decode(bytes).replace(/\r\n?/g,'\n')}
   catch{throw new Error('请将文章另存为 UTF-8 编码后重试')}
@@ -47,13 +48,13 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
   let title=file.name.replace(/\.(md|markdown)$/i,'').trim()||'未命名文章'
   const heading=/^(?:[ \t]*\n)* {0,3}#[ \t]+[^\n]*(?:\n|$)/.exec(source)
   if(heading&&source.slice(heading[0].length).trim()){
-    const h=render(heading[0]).content.querySelector('h1')
+    const h=render(heading[0]).querySelector('h1')
     if(h?.textContent?.trim()&&!h.querySelector('img,a')){
       title=h.textContent.trim()
       source=source.slice(heading[0].length).replace(/^(?:[ \t]*\n)+/,'')
     }
   }
-  const content=render(source).content
+  const content=render(source)
   const images=Array.from(content.querySelectorAll('img'))
   if(!content.textContent?.trim()&&!images.length)throw new Error('没有可导入的正文')
   const label=(value:string)=>value.trim().replace(/\s+/g,' ').toLowerCase()
@@ -72,7 +73,7 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
       if(/<img\b/i.test(source.slice(node.from,node.to)))throw new Error('请把 HTML 图片改为 Markdown 图片语法后导入')
     }
     if(node.name!=='Image')return
-    const url=node.node.getChild('URL')
+    const url=linkDestination(node.node)
     if(!url&&source[node.to]==='(')throw new Error('图片路径格式不正确，含空格的路径请用尖括号包住，例如 <图 1.png>')
     const {from,to}=url??node
     const ref=node.node.getChild('LinkLabel')
@@ -103,7 +104,7 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
     }
     if(!picture)missing.add(path)
     else{
-      if(!format(picture))throw new Error('不支持图片「'+path+'」，请使用 PNG、JPG、WebP、GIF 或 AVIF')
+      if(!format(picture))throw new Error('不支持图片「'+path+'」，请使用 PNG、JPG、WebP、GIF、BMP 或 AVIF')
       if(!picture.size||picture.size>24*1024*1024)throw new Error('图片为空或超过 24 MB，请检查「'+path+'」')
       used.add(picture)
     }
@@ -117,10 +118,10 @@ async function saveImage(file:File,signal:AbortSignal){
   bitmap.close()
   signal.throwIfAborted()
   const type=format(file)
-  return storeFile(file.type===type?file:new File([file],file.name,{type}),true)
+  return storeFile(file.type===type?file:new File([file],file.name,{type}),signal)
 }
 
-export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progress:(label:string)=>void,save=saveImage):Promise<Draft>{
+export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progress:(label:string)=>void,save=saveImage,saveAttachment=storeFile):Promise<Draft>{
   if(plan.missing.length)throw new Error('请先补齐文章图片')
   const urls=new Map<File,string>()
   for(const file of plan.files){
@@ -130,6 +131,20 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
   }
   signal.throwIfAborted()
   const edits=plan.obsolete.map(range=>({...range,replacement:''}))
+  const archive=plan.archive
+  if(archive){
+    if(archive.cover&&!urls.has(archive.cover)){
+      progress('保存封面')
+      urls.set(archive.cover,await save(archive.cover,signal))
+    }
+    for(const [i,file] of archive.attachments.entries()){
+      signal.throwIfAborted()
+      progress('保存附件 '+(i+1)+' / '+archive.attachments.length)
+      urls.set(file,await saveAttachment(file,signal))
+    }
+    signal.throwIfAborted()
+    for(const {from,to,file} of archive.links)edits.push({from,to,replacement:urls.get(file)!})
+  }
   for(const {range,file,alt} of plan.pictures){
     if(!file)continue
     const url=urls.get(file)!
@@ -143,16 +158,18 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
   }
   markdown+=plan.source.slice(start)
   const rendered=render(markdown)
-  const images=Array.from(rendered.content.querySelectorAll('img'))
+  const images=Array.from(rendered.querySelectorAll('img'))
   if(images.length!==plan.pictures.length||plan.pictures.some(({file,src},i)=>images[i].getAttribute('src')!==(file?urls.get(file):src))){
     throw new Error('图片引用转换不完整，已停止导入')
   }
   if(plan.obsolete.length){
     // A reference definition may double as a text link. Never delete that link silently.
-    const links=(root:DocumentFragment)=>Array.from(root.querySelectorAll('a'),a=>a.getAttribute('href'))
-    if(JSON.stringify(links(render(plan.source).content))!==JSON.stringify(links(rendered.content))){
+    const links=(root:Element)=>Array.from(root.querySelectorAll('a,audio,video'),a=>a.getAttribute('href')??a.getAttribute('src'))
+    const before=links(render(plan.source))
+    const changes=new Map(archive?.links.map(({file})=>[relativeName(file),urls.get(file)]))
+    if(JSON.stringify(before.map(path=>path&&changes.get(path)||path))!==JSON.stringify(links(rendered))){
       throw new Error('图片和文字链接共用本地引用，请先将文字链接改为公开网址')
     }
   }
-  return {id:'source-'+crypto.randomUUID(),title:plan.title,body:rendered.innerHTML,markdown,source:{platform:'markdown'},targets:[],modified:Date.now()}
+  return {id:'source-'+crypto.randomUUID(),...(archive?.cover?{cover:urls.get(archive.cover)}:{}),title:plan.title,body:rendered.innerHTML,markdown,source:{platform:'markdown'},targets:[],modified:Date.now()}
 }

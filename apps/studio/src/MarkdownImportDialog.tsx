@@ -33,20 +33,55 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
     setProgress('')
     setSelected(file)
     setFiles(selection)
-    if(!file){
-      if(!selection.some(isMarkdown))setError('没有找到 Markdown 文件，请选择文章或包含文章的文件夹')
-      return
-    }
     try{
-      const result=await inspectMarkdown(file,selection,supplements.current)
+      if(selection[0]?.webkitRelativePath&&selection.some(isMarkdown)){
+        const {inspectBackupFolder}=await import('./markdownArchive')
+        const backup=await inspectBackupFolder(selection,controller.signal,supplements.current)
+        if(controller.signal.aborted)return
+        if(backup){
+          setSelected(selection.find(f=>isMarkdown(f)&&relativeName(f).split('/').length===2))
+          setPlan(backup)
+          return
+        }
+      }
+      if(!file){
+        if(!selection.some(isMarkdown))setError('没有找到 Markdown 文件，请选择文章或包含文章的文件夹')
+        return
+      }
+      const result=await inspectMarkdown(file,selection,supplements.current,controller.signal)
       if(!controller.signal.aborted)setPlan(result)
     }catch(e){
       if(!controller.signal.aborted)setError(e instanceof Error?e.message:'读取文件失败，请重新选择')
     }
   }
+  async function inspectBackup(file:File){
+    current.current?.abort()
+    const controller=current.current=new AbortController()
+    supplements.current.clear()
+    setFiles([])
+    setSelected(undefined)
+    setPlan(undefined)
+    setError('')
+    setProgress('正在检查备份…')
+    try{
+      const {inspectArchive}=await import('./markdownArchive')
+      const result=await inspectArchive(file,controller.signal,percent=>{
+        if(!controller.signal.aborted)setProgress(percent===100?'正在读取正文…':'正在校验备份 '+percent+'%')
+      })
+      if(!controller.signal.aborted)setPlan(result)
+    }catch(e){
+      if(!controller.signal.aborted)setError(e instanceof Error?e.message:'读取备份失败，请重新选择')
+    }finally{
+      if(!controller.signal.aborted)setProgress('')
+    }
+  }
   function choose(list:FileList|null){
     if(!list?.length||progress)return
     let selection=Array.from(list)
+    if(selection.length===1&&/\.zip$/i.test(selection[0].name)){
+      void inspectBackup(selection[0])
+      return
+    }
     const articles=selection.filter(isMarkdown)
     if(!articles.length&&selected){
       // A separately selected image directory keeps its own name, e.g. assets/1.png.
@@ -76,21 +111,21 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
   return <dialog className="markdown-import" ref={dialog} aria-labelledby="import-heading" onCancel={close}
     onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();choose(event.dataTransfer.files)}}>
     <div className="modal-head"><h2 id="import-heading">导入 Markdown</h2><button aria-label="关闭" onClick={close}><X/></button></div>
-    <p className="muted">可拖入文章和配图。图片在子目录时，请选择包含文章和图片的文件夹。</p>
+    <p className="muted">可拖入文章和配图，或选择单篇 Markdown 备份 ZIP。图片在子目录时请选择文件夹。</p>
     <div className="import-pickers">
       <button disabled={!!progress} onClick={()=>picker.current?.click()}><FileText/>选择文件</button>
       <button disabled={!!progress} onClick={()=>folder.current?.click()}><FolderOpen/>选择文件夹</button>
     </div>
-    <input hidden multiple type="file" ref={picker} accept=".md,.markdown,.jpg,.jpeg,.png,.webp,.gif,.avif" onChange={e=>{choose(e.target.files);e.target.value=''}}/>
+    <input hidden multiple type="file" ref={picker} accept=".md,.markdown,.zip,.bmp,.jpg,.jpeg,.png,.webp,.gif,.avif" onChange={e=>{choose(e.target.files);e.target.value=''}}/>
     <input hidden multiple type="file" ref={folder} {...{webkitdirectory:''}} onChange={e=>{choose(e.target.files);e.target.value=''}}/>
-    <input hidden type="file" ref={replacement} accept=".jpg,.jpeg,.png,.webp,.gif,.avif" onChange={e=>{
+    <input hidden type="file" ref={replacement} accept=".jpg,.jpeg,.png,.webp,.gif,.avif,.bmp" onChange={e=>{
       const file=e.target.files?.[0],path=e.target.dataset.path
       e.target.value=''
       if(!file||!path)return
       supplements.current.set(path,file)
       void inspect(files,selected,true)
     }}/>
-    {documents.length>1&&!progress&&<Choice label="选择要导入的文章" placeholder="选择一篇文章"
+    {documents.length>1&&!plan?.archive&&!progress&&<Choice label="选择要导入的文章" placeholder="选择一篇文章"
       value={selected?relativeName(selected):''} options={documents.map(f=>[relativeName(f),relativeName(f)])}
       onChange={value=>void inspect(files,documents.find(f=>relativeName(f)===value))}/>}
     {plan&&<div className="import-summary">
@@ -104,6 +139,13 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
           }}>补选</button></li>)}</ul></div>:
         <p className="muted">{plan.pictures.length} 处配图 · {plan.files.length} 张本地图片{plan.pictures.some(p=>!p.file)?' · 网络图片保留原链接':''}</p>}
     </div>}
+    {!plan&&progress&&<p role="status">{progress} <button className="text-action" onClick={()=>{
+      current.current?.abort()
+      setProgress('')
+    }}>取消校验</button></p>}
+    {plan?.archive&&!!(plan.archive.attachments.length||plan.archive.cover)&&<p className="muted">
+      {[plan.archive.cover?'含独立封面':'',plan.archive.attachments.length?plan.archive.attachments.length+' 个附件':''].filter(Boolean).join(' · ')}
+    </p>}
     {error&&<p role="alert">{error}</p>}
     {plan&&!plan.missing.length&&<button className="primary" disabled={!!progress} onClick={save} aria-live="polite">{progress||'导入并查看'}</button>}
   </dialog>

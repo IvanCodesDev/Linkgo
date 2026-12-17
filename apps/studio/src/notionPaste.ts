@@ -1,8 +1,9 @@
 import {desktopImageUrl} from '../../extension/notionAttachment.mjs'
-import {readNotionImage} from './sendDraft'
+import {readNotionImage} from './extensionClient'
 import {storeFile} from './articleFiles'
 import {pastedMarkdown,renderMarkdown} from './markdown'
 import {notionClipboardBlocks} from './notionBlocks'
+import {importImages} from './importImages'
 
 const notionSite = /(^|\.)notion\.(so|site|com)$/i
 const imageFields = ['data-original','data-src','data-actualsrc','src']
@@ -11,6 +12,15 @@ const mediaMarker = /(?:\b(?:src|data-src|data-original)=["']|!\[[^\]\n]*\]\(<?)
 
 function urlOf(value:string, base:string){
   try {return new URL(value,base)} catch {return undefined}
+}
+
+// A temporary download link can outlive its preview in a saved draft.
+// Keep ordinary public image URLs as a fallback, never signed credentials.
+function temporaryImage(value:string,base:string){
+  const url=urlOf(value,base)
+  if(!url||url.protocol!=='https:')return false
+  return !!(url.username||url.password)||[...url.searchParams.keys()].some(key=>
+    /^(?:x-amz-.+|x-goog-signature|signature|expires|key-pair-id|access_token|token)$/i.test(key))
 }
 
 function normalizeHtml(root:DocumentFragment){
@@ -81,25 +91,68 @@ function normalizeHtml(root:DocumentFragment){
   for(const aside of root.querySelectorAll('aside'))retag(aside,'blockquote')
 }
 
-async function readImage(url:string,id:string,spaceId:string){
+async function readImage(url:string,id:string,spaceId:string,signal:AbortSignal){
+  function deadline(ms:number){
+    const timeout=AbortSignal.timeout(ms)
+    return AbortSignal.any?AbortSignal.any([signal,timeout]):timeout
+  }
   if(url.startsWith('attachment:') && id && spaceId){
     try{
       const response=await fetch('/_linkgo/notion-image',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({address:url,blockId:id,spaceId}),signal:AbortSignal.timeout(20000)})
+        body:JSON.stringify({address:url,blockId:id,spaceId}),signal:deadline(20000)})
       if(response.ok && response.headers.get('content-type')?.startsWith('image/'))return await response.blob()
     }catch{ /* Static deployments and private files can use the extension. */ }
   }
   if(/^(https:\/\/|data:image\/|blob:)/i.test(url)){
     try{
-      const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6500)})
+      const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:deadline(6500)})
       if(response.ok){
         const blob=await response.blob()
         if(blob.type.startsWith('image/') && blob.size)return blob
       }
     }catch{ /* The source tab can still have access to a private image. */ }
   }
-  const data=await readNotionImage(url,id,spaceId)
-  return (await fetch(data)).blob()
+  signal.throwIfAborted()
+  const data=await readNotionImage(url,id,spaceId,signal)
+  return (await fetch(data,{signal})).blob()
+}
+
+// Desktop clipboard files often share "image.png". Reserve unambiguous
+// matches first, then pair the remaining files in clipboard order only
+// when the clipboard contains a complete set of images.
+function matchClipboardImages(urls:string[],files:File[]){
+  const matches=new Map<number,File>()
+  if(!files.length)return matches
+  const names=new Map<string,number[]>()
+  urls.forEach((url,index)=>{
+    const raw=/^attachment:[^:]+:(.+)$/i.exec(url)?.[1]??url.split(/[?#]/)[0].split('/').at(-1)
+    if(!raw)return
+    let name=raw
+    try{name=decodeURIComponent(raw)}catch{ /* Literal percent in a filename. */ }
+    if(!names.has(name))names.set(name,[])
+    names.get(name)!.push(index)
+  })
+  const byName=new Map<string,File[]>()
+  for(const file of files){
+    if(!byName.has(file.name))byName.set(file.name,[])
+    byName.get(file.name)!.push(file)
+  }
+  const used=new Set<File>()
+  for(const [name,indices] of names){
+    const group=byName.get(name)
+    if(!group)continue
+    if(group.length===indices.length)indices.forEach((index,i)=>matches.set(index,group[i]))
+    else if(group.length===1&&files.length!==urls.length&&indices.every(i=>urls[i]===urls[indices[0]])){
+      for(const i of indices)matches.set(i,group[0])
+    }else continue
+    for(const file of group)used.add(file)
+  }
+  if(urls.length===files.length){
+    const unused=files.filter(file=>!used.has(file))
+    let next=0
+    for(let i=0;i<urls.length;i++)if(!matches.has(i))matches.set(i,unused[next++])
+  }
+  return matches
 }
 
 export function notionPaste(data:DataTransfer){
@@ -134,16 +187,19 @@ export function notionPaste(data:DataTransfer){
   const base=urlOf(origin,'https://www.notion.so/')?.href||'https://www.notion.so/'
   const files=Array.from(data.files).filter(file=>file.type.startsWith('image/'))
   const images=Array.from(fragment.content.querySelectorAll('img'))
-  const matchFiles=files.length===images.length
-  const resources=images.map((image,index)=>{
+  const resources=images.map(image=>{
     const id=image.closest('[data-block-id]')?.getAttribute('data-block-id')||image.closest('[id]')?.id||''
     const spaceId=image.closest<HTMLElement>('[data-notion-space]')?.dataset.notionSpace || pageSpace
     const value=imageFields.map(attr=>image.getAttribute(attr)).find(Boolean) || image.getAttribute('srcset')?.split(/\s+/)[0] || ''
     const url=value && urlOf(value,base)?.href || ''
-    const file=files.find(f=>url.split('?')[0].endsWith('/'+encodeURIComponent(f.name))) || (matchFiles?files[index]:undefined)
+    // Clipboard HTML may link the thumbnail to the same expiring original.
+    const link=image.closest('a[href]')
+    if(link&&temporaryImage(link.getAttribute('href')!,base)&&!link.textContent?.trim())link.removeAttribute('href')
     for(const field of [...imageFields,'srcset'])image.removeAttribute(field)
-    return {image,url:value?.startsWith('attachment:')?value:url,id,spaceId,file}
+    return {image,url:value?.startsWith('attachment:')?value:url,id,spaceId,file:undefined as File|undefined}
   })
+  const matched=matchClipboardImages(resources.map(item=>item.url),files)
+  for(const [i,file] of matched)resources[i].file=file
   if(!images.length && files.length){
     for(const file of files){
       const image=document.createElement('img')
@@ -153,23 +209,29 @@ export function notionPaste(data:DataTransfer){
     }
   }
   normalizeHtml(fragment.content)
-  return async ()=>{
+  return async (signal:AbortSignal,progress:(done:number,total:number)=>void)=>{
+    signal.throwIfAborted()
     const stored=new Map<string|File,Promise<string>>()
     let failed=0, linked=0
-    async function save({image,url,id,spaceId,file}:typeof resources[number]){
+    async function save({image,url,id,spaceId,file}:typeof resources[number],signal:AbortSignal){
       if(!fragment.content.contains(image))return
       try{
-        const key=file||url+'#'+id
+        const key=file||JSON.stringify([spaceId,id,url])
         let local=stored.get(key)
         if(!local){
           local=(async()=>{
-            const blob=file||await readImage(url,id,spaceId)
-            return storeFile(file||new File([blob],image.alt||'Notion 图片',{type:blob.type}))
+            const blob=file||await readImage(url,id,spaceId,signal)
+            signal.throwIfAborted()
+            return storeFile(file||new File([blob],image.alt||'Notion 图片',{type:blob.type}),signal)
           })()
           stored.set(key,local)
         }
-        image.setAttribute('src',await local)
-      }catch{
+        const path=await local
+        signal.throwIfAborted()
+        image.setAttribute('src',path)
+      }catch(error){
+        signal.throwIfAborted()
+        if(error instanceof DOMException&&error.name==='QuotaExceededError')throw error
         // A static/older studio can still display the stable Notion URL when
         // CORS prevents reading its bytes. Never persist the expiring CDN URL.
         const remote=desktopImageUrl(url,id,spaceId)
@@ -178,20 +240,31 @@ export function notionPaste(data:DataTransfer){
           probe.referrerPolicy='no-referrer'
           probe.src=remote.href
           let timer:number|undefined
+          let cancel:()=>void
+          const deadline=new Promise<never>((_,reject)=>{
+            cancel=()=>reject(signal.reason)
+            signal.addEventListener('abort',cancel,{once:true})
+            timer=window.setTimeout(reject,12000)
+          })
           try{
-            await Promise.race([probe.decode(),new Promise<never>((_,reject)=>{timer=window.setTimeout(reject,12000)})])
+            await Promise.race([probe.decode(),deadline])
+            signal.throwIfAborted()
             image.setAttribute('src',remote.href)
             linked++
             return
-          }catch{ /* Keep an explicit failure if the browser cannot display it. */ }
-          finally{clearTimeout(timer)}
+          }catch{signal.throwIfAborted()}
+          finally{
+            window.clearTimeout(timer)
+            signal.removeEventListener('abort',cancel!)
+            probe.removeAttribute('src')
+          }
         }
         failed++
-        if(/^https:\/\//i.test(url))image.setAttribute('src',url)
-        else image.replaceWith('〔'+(image.alt||'Notion 图片')+'未导入〕')
+        if(/^https:\/\//i.test(url)&&!temporaryImage(url,base))image.setAttribute('src',url)
+        else image.replaceWith('〔Notion 图片未导入'+(image.alt?'：'+image.alt:'')+'〕')
       }
     }
-    for(let i=0;i<resources.length;i+=4)await Promise.all(resources.slice(i,i+4).map(save))
+    await importImages(resources,signal,save,progress)
     return {source:pastedMarkdown(fragment.innerHTML,base),failed,linked}
   }
 }

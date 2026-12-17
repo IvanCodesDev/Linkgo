@@ -1,50 +1,216 @@
 export type FileKind='image'|'video'|'audio'|'file'
 export const fileKinds:Record<FileKind,string>={image:'图片',video:'视频',audio:'音频',file:'附件'}
-export function kindOf(file:File):FileKind{
+export function kindOf(file:Pick<File,'type'>):FileKind{
   for(const kind of ['image','video','audio'] as const)if(file.type.startsWith(kind+'/'))return kind
   return 'file'
 }
-let starting:Promise<void>|undefined
-async function start(){
-  if(!navigator.serviceWorker)throw new Error('当前浏览器无法保存本地媒体，请使用 HTTPS 或本机预览地址。')
-  await navigator.serviceWorker.register('/article-files.js')
-  await navigator.serviceWorker.ready
-  if(!navigator.serviceWorker.controller)await new Promise<void>((resolve,reject)=>{
-    const done=()=>{clearTimeout(timer);navigator.serviceWorker.removeEventListener('controllerchange',done);resolve()}
-    const timer=setTimeout(()=>{navigator.serviceWorker.removeEventListener('controllerchange',done);reject(new Error('本地文件服务未就绪，请刷新后重试。'))},8000)
-    navigator.serviceWorker.addEventListener('controllerchange',done)
-    if(navigator.serviceWorker.controller)done()
-  })
+const cacheName='linkgo-article-files-v1'
+// Identify local media without following URLs from the document.
+export function filePath(raw:string|null|undefined){
+  if(!raw?.includes('/_linkgo/files/'))return
+  try{
+    const origin=globalThis.location?.origin??document.location.origin
+    const url=new URL(raw,origin)
+    if(url.origin===origin&&!url.username&&!url.password&&!url.search&&/^\/_linkgo\/files\/(?:image|file|audio|video)\/[\w-]+$/.test(url.pathname))return url.pathname
+  }catch{ /* Ignore malformed links in older drafts. */ }
 }
-export async function storeFile(file:File,byContent=false){
-  starting??=start().catch(err=>{starting=undefined;throw err})
+// Inventory must work without installing a worker or creating an empty cache.
+export async function existingFileCache(){
+  if(!globalThis.caches)throw new Error('当前浏览器无法访问本地文件缓存。')
+  if(await caches.has(cacheName))return caches.open(cacheName)
+}
+const workerPath='/article-files.js'
+let starting:Promise<void>|undefined
+function controlled(service:ServiceWorkerContainer){
+  return service.controller?.scriptURL===new URL(workerPath,location.origin).href
+}
+
+// A registration alone doesn't guarantee this tab can resolve local URLs.
+// Wait for control, bounding registration and activation by one deadline.
+export async function ensureFileService(){
+  const service=navigator.serviceWorker
+  if(!service)throw new Error('当前浏览器无法保存本地媒体，请使用 HTTPS 或本机预览地址。')
+  if(controlled(service))return
+  if(!starting)starting=new Promise<void>((resolve,reject)=>{
+    const check=()=>{if(controlled(service))finish()}
+    const finish=(error?:Error)=>{
+      clearTimeout(timer)
+      service.removeEventListener('controllerchange',check)
+      if(error)reject(error)
+      else resolve()
+    }
+    const timer=setTimeout(()=>finish(new Error('本地文件服务未就绪，请重试。')),8000)
+    service.addEventListener('controllerchange',check)
+    Promise.resolve().then(()=>service.register(workerPath)).then(registration=>{
+      // An already active registration won't fire "activate" again on reload.
+      if(controlled(service))finish()
+      else registration.active?.postMessage('linkgo:claim-files')
+    }).catch(()=>finish(new Error('本地文件服务启动失败，请检查浏览器设置。')))
+  }).finally(()=>{starting=undefined})
   await starting
+}
+
+export async function resumeFileService(){
+  if(!globalThis.caches||!navigator.serviceWorker||controlled(navigator.serviceWorker))return
+  if(await caches.has(cacheName))await ensureFileService()
+}
+
+export async function openFileCache(){
+  await ensureFileService()
+  return caches.open(cacheName)
+}
+
+// Keep the same SHA-256 as existing images and ZIPs. WebCrypto needs one
+// contiguous buffer, so feed large blobs to an incremental hash instead.
+export async function digest(blob:Blob,signal?:AbortSignal,progress?:(percent:number)=>void){
+  signal?.throwIfAborted()
+  const chunk=2*1024*1024
+  let result:Uint8Array
+  if(blob.size<=chunk){
+    const bytes=await blob.arrayBuffer()
+    signal?.throwIfAborted()
+    result=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))
+  }else{
+    const {sha256}=await import('@noble/hashes/sha2.js')
+    const hash=sha256.create()
+    let previous=-1
+    for(let offset=0;offset<blob.size;offset+=chunk){
+      signal?.throwIfAborted()
+      const bytes=await blob.slice(offset,offset+chunk).arrayBuffer()
+      signal?.throwIfAborted()
+      hash.update(new Uint8Array(bytes))
+      const percent=Math.floor((offset+bytes.byteLength)*100/blob.size)
+      if(progress&&percent>previous){
+        progress(percent)
+        previous=percent
+      }
+    }
+    result=hash.digest()
+  }
+  signal?.throwIfAborted()
+  return Array.from(result,byte=>byte.toString(16).padStart(2,'0')).join('')
+}
+export function attachmentName(name:unknown){
+  if(typeof name!=='string'||name.length>255||/[\\/\x00-\x1f]/.test(name)||/^\.+$/.test(name))return
+  return name||undefined
+}
+export function originalName(response:Response){
+  const value=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
+  try{return value?attachmentName(decodeURIComponent(value)):undefined}catch{return}
+}
+function storedType(file:Pick<File,'type'>){
+  return kindOf(file)==='file'?'application/octet-stream':file.type.split(';')[0]
+}
+// These are the same identities used by version 1 library restores. Media
+// needs its MIME type and downloaded attachments also need the original name.
+export async function assetKey(type:string,name:string|undefined,hash:string,signal?:AbortSignal){
+  const kind=kindOf({type})
+  if(kind==='image')return hash
+  if(kind==='file'&&!attachmentName(name))throw new Error('附件名称无效，请重新选择。')
+  return digest(new Blob([JSON.stringify([storedType({type}),kind==='file'?name:'',hash])]),signal)
+}
+async function assetPath(file:File,hash:string,signal?:AbortSignal){
+  return '/_linkgo/files/'+kindOf(file)+'/'+await assetKey(file.type,file.name,hash,signal)
+}
+export async function imagePath(file:Blob){
+  return '/_linkgo/files/image/'+await digest(file)
+}
+export function canRestoreFile(src:string){
+  return /^\/_linkgo\/files\/(?:image|video|audio|file)\/[0-9a-f]{64}$/.test(src)
+}
+export async function matchesAsset(path:string,type:string,name:string|undefined,hash:string,signal:AbortSignal){
+  const kind=kindOf({type})
+  if(!canRestoreFile(path)||kind!==path.split('/')[3]||kind==='file'&&!attachmentName(name))return false
+  return path.endsWith('/'+await assetKey(type,name,hash,signal))
+}
+export function canRestoreImage(src:string){
+  return /^\/_linkgo\/files\/image\/[0-9a-f]{64}$/.test(src)
+}
+export function isLocalImage(src:string){
+  return src.startsWith('/_linkgo/files/image/')
+}
+export async function storeFile(file:File,signal?:AbortSignal){
+  signal?.throwIfAborted()
+  if(!file.size)throw new Error('文件为空，请重新选择。')
+  await ensureFileService()
   const kind=kindOf(file)
-  // A second import of an unchanged image must produce the same snapshot.
-  const digest=byContent&&kind==='image'?await crypto.subtle.digest('SHA-256',await file.arrayBuffer()):null
-  const key=digest?Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join(''):crypto.randomUUID()
-  const url='/_linkgo/files/'+kind+'/'+key
-  const headers=new Headers({'Content-Type':kind==='file'?'application/octet-stream':file.type,'Accept-Ranges':'bytes',
+  const hash=await digest(file,signal)
+  return writeFile(file,kind,await assetPath(file,hash,signal),signal,hash)
+}
+// Restore destinations are computed locally from verified bytes and metadata,
+// never supplied by a ZIP entry. Concurrent restores can share the same key.
+export async function storeBackupAsset(file:File,key:string,signal?:AbortSignal){
+  if(!file.size||!/^[a-f0-9]{64}$/.test(key))throw new Error('备份文件无效。')
+  const kind=kindOf(file)
+  return writeFile(file,kind,'/_linkgo/files/'+kind+'/'+key,signal)
+}
+async function writeFile(file:File,kind:FileKind,url:string,signal?:AbortSignal,reuseHash?:string){
+  signal?.throwIfAborted()
+  const headers=new Headers({'Content-Type':storedType(file),'Accept-Ranges':'bytes',
     'Content-Length':String(file.size),'X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'"})
   if(kind==='file')headers.set('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(file.name))
-  const cache=await caches.open('linkgo-article-files-v1')
-  if(digest&&await cache.match(url))return url
-  await cache.put(url,new Response(file,{headers}))
+  try{
+    const cache=await caches.open(cacheName)
+    if(reuseHash){
+      const existing=await cache.match(url)
+      signal?.throwIfAborted()
+      if(existing?.ok&&existing.headers.get('Content-Length')===String(file.size)&&
+        existing.headers.get('Content-Type')===storedType(file)&&(kind!=='file'||originalName(existing)===file.name)){
+        // A valid-looking cache key and byte count do not prove the stored
+        // content survived intact. A fresh original can heal that exact key.
+        const cached=await existing.blob().catch(()=>undefined)
+        if(cached?.size===file.size&&await digest(cached,signal)===reuseHash)return url
+      }
+    }
+    signal?.throwIfAborted()
+    await cache.put(url,new Response(file,{headers}))
+  }catch(error){
+    signal?.throwIfAborted()
+    if(error instanceof Error&&error.name==='QuotaExceededError')
+      throw new DOMException('浏览器存储空间不足，请腾出空间后重试。','QuotaExceededError')
+    throw new Error('无法保存本地文件，请检查浏览器存储设置。')
+  }
   return url
 }
-export function fileMarkup(label:string,url:string,kind:FileKind){
-  return (kind==='image'?'!':'')+'['+(label.replace(/[\[\]\\\n\r]/g,' ').trim()||fileKinds[kind])+']('+url+')'
-}
-export function articleResources(source:string){
-  // Skip code samples. Their Markdown-like text is literal article content.
-  const pattern=/^(?: {0,3})(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*(?=\n|$)|(?![\s\S]))|(`+)[^`\n]*?\2|(!?)\[([^\]\n]*)\]\(([^\s)]+)\)/gm
-  const items=[]
-  for(const match of source.matchAll(pattern)){
-    const [, , ,image,label,url]=match
-    if(!url)continue
-    const local=/^\/_linkgo\/files\/(image|video|audio|file)\/[\da-f-]+$/.exec(url)
-    if(!image&&!local)continue
-    items.push({from:match.index!,to:match.index!+match[0].length,markup:match[0],label,url,kind:(image?'image':local![1]) as FileKind})
+
+// Restore only exact originals so all references, including immutable task
+// snapshots, continue to resolve without rewriting any Markdown or receipts.
+export async function repairFiles(missing:string[],files:File[],signal:AbortSignal,progress:(count:number)=>void){
+  const needed=new Set(missing.filter(canRestoreFile))
+  const kinds=new Set([...needed].map(path=>path.split('/')[3]))
+  const restored:string[]=[]
+  for(const [index,file] of files.entries()){
+    signal.throwIfAborted()
+    if(!needed.size)break
+    progress(index+1)
+    const kind=kindOf(file)
+    if(!file.size||!kinds.has(kind))continue
+    const url=await assetPath(file,await digest(file,signal),signal)
+    if(!needed.has(url))continue
+    signal.throwIfAborted()
+    await ensureFileService()
+    signal.throwIfAborted()
+    await writeFile(file,kind,url,signal)
+    restored.push(url)
+    needed.delete(url)
   }
-  return items
+  return restored
+}
+export function restoreImages(missing:string[],files:File[],signal:AbortSignal,progress:(count:number)=>void){
+  return repairFiles(missing.filter(canRestoreImage),files,signal,progress)
+}
+export function fileLabel(label:string,kind:FileKind){
+  const text=label.replace(/[\r\n]/g,' ').trim()||fileKinds[kind]
+  return text.replace(/[\\[\]*_`<>~&|]/g,'\\$&')
+}
+
+export function fileMarkup(label:string,url:string,kind:FileKind){
+  return (kind==='image'?'!':'')+'['+fileLabel(label,kind)+']('+url+')'
+}
+
+export function formatBytes(bytes:number){
+  const units=['B','KiB','MiB','GiB','TiB']
+  let index=0
+  while(bytes>=1024&&index<units.length-1){bytes/=1024;index++}
+  return Number(bytes.toFixed(1))+' '+units[index]
 }

@@ -90,6 +90,8 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     setActive(article.id)
   }
   const [coverBusy,setCoverBusy]=useState(false)
+  const [importBusy,setImportBusy]=useState(false)
+  const mediaBusy=coverBusy||importBusy
   const {start,busy,error,dialog:duplicateDialog}=useDistribution(draft)
   async function distribute(){
     if(!draft.title.trim()){setNotice('请先填写文章标题');title.current?.focus();return}
@@ -111,7 +113,7 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     <div className="columns"><section className="sheet">
     <input className="title" ref={title} aria-label="文章标题" placeholder="输入文章标题" value={draft.title} onChange={e=>update({title:e.target.value})}/>
     <CoverUpload key={draft.id} cover={draft.cover} onChange={cover=>update({cover})} onBusy={setCoverBusy}/>
-    <Suspense fallback={<p className="subline">正在加载编辑器…</p>}><MarkdownEditor key={draft.id} draft={draft} update={update} notify={setNotice}/></Suspense>
+    <Suspense fallback={<p className="subline">正在加载编辑器…</p>}><MarkdownEditor key={draft.id} draft={draft} update={update} notify={setNotice} onBusy={setImportBusy} coverBusy={coverBusy}/></Suspense>
     </section>
     <aside><h2>目标平台</h2>
       <label className="search"><Search/><input type="search" placeholder="搜索平台" aria-label="搜索平台" value={query} onChange={e=>setQuery(e.target.value)}/></label>
@@ -121,7 +123,7 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
         {!isTarget(id)&&<small>待接入</small>}
       </label>)}{!shown.length && <p className="muted">未找到匹配的平台</p>}</div>
       {error&&<p role="alert">{error}</p>}
-      <button className="primary" disabled={busy||coverBusy} onClick={distribute}>{busy?'正在检查稿件…':'一键分发'}</button>
+      <button className="primary" disabled={busy||mediaBusy} onClick={distribute}>{busy?'正在检查稿件…':'一键分发'}</button>
     </aside></div></main> : view.page==='import' ?
       <ImportArticle key={view.id} ticket={view.id||''} workspace={initial} onSaved={imported}/> :
       <Workflow remove={removeDraft} saveError={saveError} view={view} drafts={drafts} update={updateDraft}/>}
@@ -139,4 +141,3 @@ rememberStudio()
 openWorkspace(legacyWorkspace,cleanBody).then(initial=>root.render(<App initial={initial}/>)).catch(()=>{
   root.render(<main><section className="sheet" role="alert">本地草稿暂时无法读取，原有数据已保留。<button className="text-action" onClick={()=>location.reload()}>重新加载</button></section></main>)
 })
-

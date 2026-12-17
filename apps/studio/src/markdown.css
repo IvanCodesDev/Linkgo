@@ -74,19 +74,22 @@
 .article-body .md-attachment { display:inline-block; padding:5px 11px; border:1px solid #dce5ed; border-radius:7px; overflow-wrap:anywhere }
 .article-body mark { background:#fff0bd; color:inherit }
 .resources { width:min(480px,92vw) }
+.resources > input[type=search] { width:100%;border:1px solid #dee5eb;border-radius:16px;margin-bottom:12px;padding:8px 14px }
 .resource-row { display:grid; grid-template-columns:20px minmax(0,1fr); gap:12px; align-items:start; padding:14px 0; border-top:1px solid #e8edf2 }
 .resource-row > svg { margin-top:8px; color:#66798a }
 .resource-row form,.resource-actions { display:flex; align-items:center; gap:10px; font-size:12px }
 .resource-row form input { min-width:0; flex:1; border:1px solid #dee5eb; border-radius:7px }
 .resource-row button { white-space:nowrap; padding:3px }
-.resource-actions { margin-top:7px; color:#587085 }
+.resource-actions { flex-wrap:wrap; margin-top:7px; color:#587085 }
 .resource-actions span { margin-right:auto }
 @media(max-width:680px){
   .tool-group { position:static }
   .group-palette { left:0; top:100% }
   .md-tools .tool-section { margin-left:0; width:26px; padding-left:2px }
 }
-.upload-status { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#657688; font-size:12px; margin:0 10px }
+.import-progress { display:flex; align-items:center; min-width:0; margin:0 10px; gap:8px; font-size:12px }
+.import-progress button { flex:none; color:#306699; padding:4px }
+.upload-status { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#657688 }
 .article-body img.math-inline {display:inline-block;vertical-align:middle;margin:0;border-radius:0;max-width:100%} .article-body img.math-display {display:block;margin:1em auto;border-radius:0;max-width:100%}
 
 .article-body mark[class^="notion-tone-"] { background:transparent; color:var(--notion-ink,inherit) }
