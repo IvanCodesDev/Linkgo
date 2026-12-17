@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {aliyunEditorRequest} from '../extension/aliyunDraft.js'
+import {aliyunEditorRequest,waitForEditor} from '../extension/aliyunDraft.js'
+
+test('Aliyun catches pending sign-in, probes hidden destinations and preserves genuine timeouts',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  let page={status:'loading',pendingUrl:'https://account.aliyun.com/login/login.htm'}
+  globalThis.chrome={tabs:{get:async()=>page}}
+  t.after(()=>{delete globalThis.chrome})
+  let code=40001,reads=0
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,'https://developer.aliyun.com/developer/api/my/user/getUser')
+    reads++
+    return Response.json({code})
+  })
+  await assert.rejects(waitForEditor(7),/请登录/)
+  assert.equal(reads,0)
+  page={status:'loading'}
+  await assert.rejects(waitForEditor(7),/请登录/)
+  page={pendingUrl:'https://account.aliyun.com.invalid/login/login.htm'}
+  code=500
+  await assert.rejects(waitForEditor(7),/写作页未就绪/)
+  assert.equal(reads,2)
+})
 
 function editor(t,fetcher) {
   t.mock.method(globalThis,'fetch',fetcher)

@@ -2,8 +2,86 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {runInNewContext} from 'node:vm'
 import {communityDraft,markdownForm} from '../extension/communityDraft.js'
+import {imageDigest} from '../extension/uploadCache.js'
 
-function editor({picker=true,insert='',delay=0,previews=[]}={}){
+test('Tencent only accepts the pinned editor and author, even when a redirect shows the same text',async t=>{
+  const key='community:tencent:pin'
+  const url='https://cloud.tencent.com/developer/article/write-new?draftId=123'
+  const owner=await imageDigest('tencent:42')
+  const store={[key]:{owner,urls:[]}}
+  const job={platform:'tencent',taskId:'pin',title:'原稿',markdown:'正文',images:[],verifyOnly:true,receiptId:'123'}
+  let account='42',address=url,verified=true
+  const opened=[]
+  globalThis.chrome={
+    storage:{local:{get:async()=>store,set:async d=>Object.assign(store,d)}},
+    tabs:{create:async tab=>{opened.push(tab.url);return {id:1}},get:async()=>({url:address}),remove:async()=>{}},
+    scripting:{executeScript:async({args})=>{
+      assert.equal(args[1],'verify')
+      return [{result:{verified,account}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome})
+  const run=()=>communityDraft(job,()=>{})
+  assert.equal((await run()).url,url)
+  assert.equal(store[key].owner,owner)
+  account='43'
+  await assert.rejects(run(),/账号已切换/)
+  account='42'
+  address=url+'4'
+  await assert.rejects(run(),/编号不一致/)
+  address=url
+  verified=false
+  await assert.rejects(run(),/核对/)
+  assert.deepEqual(opened,[url,url,url,url])
+  store[key].url=url+'4'
+  await assert.rejects(run(),/编号不一致/)
+  assert.equal(opened.length,4)
+})
+
+test('Tencent never binds an older same-title card until the complete article matches',async t=>{
+  const key='community:tencent:card'
+  const entry='https://cloud.tencent.com/developer/article/write-new'
+  const url=entry+'?draftId=789'
+  const store={},ids=[]
+  let writes=0
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  globalThis.chrome={
+    storage:{local:{get:async()=>store,set:async d=>Object.assign(store,d)}},
+    tabs:{create:async({url})=>({id:url===entry?1:2}),get:async id=>({url:id===1?entry:url}),remove:async()=>{}},
+    scripting:{executeScript:async({func,args})=>{
+      if(func!==markdownForm)return [{result:{url}}]
+      if(args[1]==='verify')return [{result:{error:'正文内容不符，请核对草稿箱'}}]
+      if(args[1]==='write')writes++
+      return [{result:{ready:true,account:'42'}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome})
+  const job={platform:'tencent',taskId:'card',title:'同名',markdown:'正文',images:[]}
+  await assert.rejects(communityDraft(job,()=>{},undefined,id=>ids.push(id)),/正文内容不符/)
+  assert.deepEqual(ids,[])
+  assert.equal(writes,1)
+  assert.equal(store[key].url,undefined)
+  await assert.rejects(communityDraft({...job,verifyOnly:true,requireDraftId:true},()=>{}),/缺少腾讯云原草稿编号/)
+})
+
+test('old editor records with missing or shifted image mappings never fall through to a new submission',async t=>{
+  const key='community:tencent:stale'
+  let receipt
+  let opened=0
+  globalThis.chrome={storage:{local:{get:async()=>({[key]:receipt})}},tabs:{create:async()=>{opened++;throw Error('unexpected tab')}}}
+  t.after(()=>{delete globalThis.chrome})
+  const message={platform:'tencent',taskId:'stale',title:'原稿',markdown:'![配图](asset)',images:[{marker:'asset'}]}
+  const url='https://cloud.tencent.com/developer/article/write-new?draftId=17'
+  for(const urls of [undefined,[],['a','b'],[null],'a']){
+    receipt={url,urls}
+    await assert.rejects(communityDraft(message,()=>{}),/配图记录不完整/)
+  }
+  receipt={url:'https://cloud.tencent.com/developer/article/17',urls:['a']}
+  await assert.rejects(communityDraft(message,()=>{}),/原草稿地址无效/)
+  assert.equal(opened,0)
+})
+
+function editor({picker=true,insert='',delay=0,previews=[],profileAt=Infinity}={}){
   let now=0,readyAt=Infinity
   const events=[]
   const visible={getClientRects:()=>[{}]}
@@ -39,6 +117,7 @@ function editor({picker=true,insert='',delay=0,previews=[]}={}){
     defaultView:{File,Event,DataTransfer:class{files=[];items={add:f=>this.files.push(f)}},
       ClipboardEvent:class extends Event{constructor(type,opt){super(type,opt);this.clipboardData=opt.clipboardData}}},
     querySelectorAll(selector){
+      if(selector.startsWith('header a')&&now>=profileAt)return [{...visible,getAttribute:()=>'/developer/user/123'}]
       if(selector.includes('标题'))return [field]
       if(selector==='.CodeMirror')return [{...visible,CodeMirror:cm}]
       if(selector==='input[type=file]')return [{accept:'.md',closest:()=>null},{accept:'image/*',closest:()=>({})},...(picker?[control]:[])]
@@ -51,9 +130,21 @@ function editor({picker=true,insert='',delay=0,previews=[]}={}){
     document,URL,Event,atob,getComputedStyle:()=>({pointerEvents:'auto'}),
     Date:{now:()=>now},setTimeout(fn,ms){now+=ms;queueMicrotask(fn)}
   })
-  state.run=(mode,title='',body='',file='data:image/png;base64,AA==',preferPaste=false)=>run('tencent',mode,title,body,file,preferPaste)
+  state.run=(mode,title='',body='',file='data:image/png;base64,AA==',preferPaste=false,requireAuthor=false)=>run('tencent',mode,title,body,file,preferPaste,requireAuthor)
   return state
 }
+
+test('Tencent waits for a late profile on a bound draft and rejects a missing author',async()=>{
+  for(const profileAt of [2000,Infinity]){
+    const e=editor({profileAt})
+    e.field.value='原稿'
+    e.body='正文'
+    const result=await e.run('verify','原稿','正文','',false,true)
+    if(profileAt===Infinity)assert.match(result.error,/核对腾讯云原账号/)
+    else assert.equal(result.account,'123')
+    assert.deepEqual(e.events,[])
+  }
+})
 
 test('slow Tencent picker uploads once, then writes and checks headings, code and hosted image',async()=>{
   const e=editor({delay:9200,insert:'\n![image.png](<//example.com/a(b).png?x=1&y=2> "image.png")\n'})
@@ -112,7 +203,12 @@ for(const scenario of ['normal','interrupted','blank readback'])test('Tencent pr
   const message={platform:'tencent',taskId:'test',title:'图文验收',
     markdown:'## 图片\n\n![1](assetA)\n\n### 第二张\n\n![2](assetB)',
     images:['assetA','assetB'].map(marker=>({marker,source:'data:image/png;base64,AA=='}))}
-  assert.equal((await communityDraft(message,()=>{})).url,address)
+  const ids=[]
+  assert.equal((await communityDraft(message,()=>{},undefined,async id=>{
+    assert.equal(count,interrupted?2:1)
+    ids.push(id)
+  })).url,address)
+  assert.deepEqual(ids,['test_1'])
   assert.equal(writer.body,message.markdown.replace('assetA','https://example.com/1.png').replace('assetB','https://example.com/2.png'))
   assert.equal(count,interrupted||blankRead?3:2)
   const images=message.images.map(({marker})=>({marker,source:''}))
@@ -223,7 +319,7 @@ test('Tencent resumes separate failures at 4 and 7 without restarting or creatin
       }
       if(mode==='write'||mode==='verify')assert.equal(body,expected)
       if(mode==='write')writes++
-      return [{result:{ok:true}}]
+      return [{result:mode==='verify'?{verified:true}:{ok:true}}]
     }}
   }
   t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})

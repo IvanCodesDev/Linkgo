@@ -14,11 +14,11 @@ export async function aliyunEditorRequest(action, payload) {
   const unknownSave='阿里云未确认保存，请先核对平台草稿箱'
   let saving=false
   try {
-    if (location.origin!=='https://developer.aliyun.com' || location.pathname!=='/article/new')
+    if (location.origin!=='https://developer.aliyun.com' || location.pathname.replace(/\/$/,'')!=='/article/new')
       throw new Error('阿里云写作页未就绪')
     async function api(path, body) {
       const url=new URL('/developer/api/'+path,location.origin)
-      const options={credentials:'same-origin',signal:AbortSignal.timeout(30000)}
+      const options={credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(30000)}
       if (body) {
         const config=window.GLOBAL_CONFIG
         if (!config?.csrf_key || !config.csrf_val) throw new Error('阿里云编辑器缺少本次请求所需的配置')
@@ -75,24 +75,36 @@ export async function aliyunEditorRequest(action, payload) {
   }
 }
 
-async function waitForEditor(tabId) {
+export async function waitForEditor(tabId) {
   for (let i=0;i<100;i++) {
     await new Promise(resolve=>setTimeout(resolve,300))
     const tab=await chrome.tabs.get(tabId)
+    // A login redirect may never finish loading its secondary resources.
+    for(const address of [tab.pendingUrl,tab.url]){
+      if(!address)continue
+      const dest=new URL(address)
+      if(dest.origin==='https://account.aliyun.com'&&/^\/login(?:\/|$)/.test(dest.pathname))throw new Error(login)
+    }
     if (tab.pendingUrl || tab.url==='about:blank') continue
-    if(tab.status!=='complete'){
+    if(tab.status!=='complete'&&(tab.url||i<99)){
       if(!tab.url?.startsWith(editor))continue
       const [probe]=await chrome.scripting.executeScript({target:{tabId},func:()=>document.readyState!=='loading'}).catch(()=>[])
       if(!probe?.result)continue
     }
-    if (tab.url && new URL(tab.url).origin===origin) return
+    if(tab.url){
+      const current=new URL(tab.url)
+      if(current.origin===origin){
+        if(current.pathname.replace(/\/$/,'')==='/article/new')return
+        continue
+      }
+    }
     // Chrome hides the URL after a redirect outside the extension's hosts.
     // Confirm expiration with the official identity endpoint before offering login.
-    const response=await fetch(origin+'/developer/api/my/user/getUser',{credentials:'include',signal:AbortSignal.timeout(12000)})
-    const identity=await response.json().catch(()=>null)
-    if (response.status===401 || String(identity?.code)==='40001') throw new Error(login)
-    throw new Error('阿里云写作页未就绪')
+    break
   }
+  const response=await fetch(origin+'/developer/api/my/user/getUser',{credentials:'include',cache:'no-store',signal:AbortSignal.timeout(12000)}).catch(()=>null)
+  const identity=await response?.json().catch(()=>null)
+  if(response?.status===401||String(identity?.code)==='40001'||/未登录|登录已失效/.test(identity?.message||''))throw new Error(login)
   throw new Error('阿里云写作页未就绪，请稍后重试')
 }
 
@@ -132,7 +144,7 @@ export async function aliyunDraft(message,report) {
       const asset=await cache.use(data,async()=>({url:(await run('image',{marker,data})).image}))
       markdown=markdown.replaceAll(marker,()=>asset.url)
     }
-    if(images.length&&account&&(await run('session')).account!==account)throw new Error('阿里云账号已切换，请确认后重试')
+    if(account&&(await run('session')).account!==account)throw new Error('阿里云账号已切换，请确认后重试')
     report(92,'保存阿里云草稿')
     const {id}=await run('save',{title:message.title,excerpt:message.excerpt||'',markdown})
     await cache.clear()

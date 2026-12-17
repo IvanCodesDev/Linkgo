@@ -1,6 +1,6 @@
 import {withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
-import {uploadCache} from './uploadCache.js'
+import {uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
 
 const writer='https://mp.toutiao.com/profile_v4/graphic/publish'
@@ -165,7 +165,7 @@ export async function verifyInWriter(expected) {
   return {error:pending}
 }
 
-export async function toutiaoDraft(message,report) {
+export async function toutiaoDraft(message,report,checkpoint) {
   const title=message.title.trim(),length=Array.from(title).length
   if (length<2 || length>30) throw new Error('头条号文章标题需为 2 至 30 个字')
   // Background workers do not have a DOM. Prepare numbering in the isolated
@@ -186,29 +186,34 @@ export async function toutiaoDraft(message,report) {
     }
     throw new Error('头条号写作页未就绪')
   }
-  const {id,coverUri}=message.verifyOnly?{id:message.receiptId,coverUri:message.coverUri}:await withDraftTab(writer,async tab=>{
-    async function run(action,payload=null) {
+  function writerActions(tab){
+    return async function run(action,payload=null) {
       const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:toutiaoEditor,args:[action,payload]})
         .catch(()=>{throw new Error(action==='save'?uncertain:'头条号写作页连接中断')})
       if (!frame?.result) throw new Error(action==='save'?uncertain:'头条号未响应')
       if (frame.result.error) throw new Error(frame.result.error)
       return frame.result
     }
+  }
+  const {id,coverUri}=message.verifyOnly?{id:message.receiptId,coverUri:message.coverUri}:await withDraftTab(writer,async tab=>{
+    const run=writerActions(tab)
     report(34,'检查头条号登录状态')
     await loaded(tab.id,writer)
     const {localAuthor,account}=await run('session')
     const assets=new Map(),images=message.images||[]
-    const cache=await uploadCache('toutiao',message.taskId,images.length&&account)
+    const cache=await uploadCache('toutiao',message.taskId,account)
     for (const [i,{marker,source}] of images.entries()) {
       report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       const data=await imageData(source)
       assets.set(marker,await cache.use(data,()=>run('upload',{data})))
     }
-    if(images.length&&account&&(await run('session')).account!==account)throw new Error('头条号账号已切换，请确认后重试')
+    if(account&&(await run('session')).account!==account)throw new Error('头条号账号已切换，请确认后重试')
     report(90,'保存头条号草稿')
     const saved=await run('save',{title,html:await articleHtml(tab.id),assets:[...assets],cover:message.cover||null,localAuthor})
-    await cache.clear()
-    return {...saved,coverUri:assets.get(message.cover)?.uri||''}
+    const uri=assets.get(message.cover)?.uri||''
+    await checkpoint?.(saved.id,uri)
+    await cache.clear().catch(()=>{})
+    return {...saved,coverUri:uri}
   })
   if (!/^(?:[1-9]\d{0,24}|LOCAL\d{13})$/.test(id)) throw new Error('没有可核对的头条号草稿编号')
   const url=writer+'?pgc_id='+id
@@ -216,6 +221,7 @@ export async function toutiaoDraft(message,report) {
   try {
     await withDraftTab(url,async tab=>{
       await loaded(tab.id,url)
+      if(message.verifyOnly)await verifyDraftAccount('toutiao',message.taskId,async()=>(await writerActions(tab)('session')).account)
       const html=await articleHtml(tab.id)
       const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:verifyInWriter,args:[{title,html,coverUri:coverUri||''}]})
       if (!frame?.result?.verified) throw new Error(frame?.result?.error||'未确认完整稿件')

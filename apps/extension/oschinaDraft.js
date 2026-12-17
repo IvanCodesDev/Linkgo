@@ -7,7 +7,7 @@ const login='请登录开源中国后继续分发'
 const pending='开源中国未确认保存，请核对草稿箱'
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const valid=value=>/^[1-9]\d{0,19}$/.test(value)
-const editUrl=({user,id})=>home+'u/'+user+'/blog/write/draft/'+id
+const editUrl=({user,id})=>home+'u/'+user+'/blog/ai-write/draft/'+id
 
 // Runs on the author's own site, using its first-party session. The only
 // write routes here upload an attachment or save a private blog draft.
@@ -48,23 +48,29 @@ export async function oscRequest(action,payload){
 
 export async function checkOscDraft(path,title,expected){
   const normalize=text=>text.replace(/\r\n?/g,'\n').trim()
-  for(let i=0;i<60;i++){
+  let detail
+  const checked=new Set()
+  for(let i=0;i<120;i++){
     if(location.origin!=='https://my.oschina.net'||location.pathname.replace(/\/$/,'')!==path)return {wrongPage:true}
-    const header=document.querySelector('input[placeholder*="标题"],textarea[placeholder*="标题"],input#title,input[name="title"],.title-input input')
-    const cm=document.querySelector('.CodeMirror')?.CodeMirror
-    const cm6=document.querySelector('.cm-content')
-    const lines=cm6?.querySelectorAll('.cm-line')
-    const area=document.querySelector('textarea[name=content],textarea#content,.v-md-textarea-editor textarea,.bytemd textarea,.md-editor textarea,.markdown-body textarea,textarea:not([placeholder*="标题"]):not([aria-hidden])')
-    // A long CM6 document may only mount the visible lines in the DOM.
-    const raw=cm?.getValue?.()??cm6?.cmView?.view?.state?.doc?.toString()??
-      (lines?.length?[...lines].map(line=>line.textContent).join('\n'):area?.value)
-    if(header?.value===title&&raw){
-      const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(normalize(raw)))
-      if(Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===expected)return {ok:true}
+    const headers=[...document.querySelectorAll('input[placeholder*="标题"],textarea[placeholder*="标题"],input#title,input[name="title"],.title-input input,[contenteditable=true][data-placeholder*="标题"]')]
+    const match=headers.some(el=>(el.value??el.textContent).trim()===title)
+    const values=[]
+    for(const el of document.querySelectorAll('.CodeMirror,.cm-content,textarea:not([placeholder*="标题"]):not([aria-hidden]),.vditor-sv [contenteditable=true],.md-editor-input-wrapper [contenteditable=true]')){
+      const view=el.cmView
+      const raw=el.CodeMirror?.getValue?.()??view?.view?.state?.doc?.toString()??view?.rootView?.view?.state?.doc?.toString()??
+        el.value??(el.matches('.cm-content')?[...el.querySelectorAll('.cm-line')].map(line=>line.textContent).join('\n'):el.innerText)
+      if(raw)values.push(normalize(raw))
     }
+    for(const raw of values){
+      if(!match||checked.has(raw))continue
+      const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))
+      if(Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===expected)return {ok:true}
+      if(checked.size<5)checked.add(raw)
+    }
+    detail=!match?headers.length?'标题不符':'未找到标题栏':values.length?'Markdown 内容不符（读回 '+Math.max(...values.map(v=>v.length))+' 字符）':'未读到 Markdown 正文'
     await new Promise(resolve=>setTimeout(resolve,300))
   }
-  return {mismatch:true}
+  return {mismatch:true,detail}
 }
 
 async function onPage(tab,func,args){
@@ -99,7 +105,7 @@ async function verify(receipt,title,report){
   return withDraftTab(url,async tab=>{
     await ready(tab)
     const result=await onPage(tab,checkOscDraft,[new URL(url).pathname,title,receipt.expected]).catch(()=>null)
-    if(!result?.ok)throw new Error(pending+'。草稿编号 '+receipt.id+'，标题或 Markdown 尚未完整读回')
+    if(!result?.ok)throw new Error(pending+'。草稿编号 '+receipt.id+'，'+(result?.detail||'编辑器尚未载入'))
     return {url}
   })
 }
@@ -119,7 +125,7 @@ export async function oschinaDraft(article,report){
     if(!valid(user)||!Number.isSafeInteger(Number(user)))throw new Error(login)
     let content=article.markdown
     const images=article.images||[]
-    const cache=await uploadCache('oschina',article.taskId,images.length&&user)
+    const cache=await uploadCache('oschina',article.taskId,user)
     for(const [i,image] of images.entries()){
       const position=(i+1)+'/'+images.length
       if(!/^linkgoasset[\da-f]{32}$/.test(image.marker)||!content.includes(image.marker))throw new Error('开源中国稿件缺少图片位置')

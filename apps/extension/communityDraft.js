@@ -1,4 +1,5 @@
 import {withDraftTab} from './draftTabs.js'
+import {draftLink} from './draftLinks.mjs'
 import {uploadCto} from './upload51cto.js'
 import {imageData} from './imageData.js'
 import {imageDigest} from './uploadCache.js'
@@ -12,18 +13,28 @@ const sites={
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 
 function editAddress(platform,value){
-  const url=new URL(value)
-  if(!sites[platform].origins.includes(url.origin))return
-  if(platform==='51cto'){
-    if(/^\/blogger\/draft\/[1-9]\d*\/?$/.test(url.pathname)||
-      url.pathname==='/blogger/publish'&&/^[1-9]\d*$/.test(url.searchParams.get('did')||''))return url.href
-  }else if(/^(?:\/developer)?\/article\/write-new\/?$/.test(url.pathname)&&/^[\w-]+$/.test(url.searchParams.get('draftId')||''))return url.href
+  try{return draftLink(platform,value).url}catch{return}
 }
 
 async function pageCall(tab,platform,func,args){
   const target=tab.documentId?{tabId:tab.id,documentIds:[tab.documentId]}:{tabId:tab.id}
+  const enteringCto=platform==='51cto'&&func===saveCtoDraft&&args[0]==='ready'
+  const checkBlock=async stage=>{
+    const [block]=await chrome.scripting.executeScript({target,func:readCtoBlock,args:[stage]})
+    if(!block?.result)return
+    const error=new Error(block.result)
+    const gated=/HTTP 567|需要真人验证|站点防护拦截/.test(block.result)
+    if(enteringCto&&gated)error.code='CTO_ENTRY_BLOCKED'
+    if(stage==='list'&&gated)error.code='CTO_LIST_BLOCKED'
+    throw error
+  }
   for(let i=0;i<100;i++){
     const current=await chrome.tabs.get(tab.id)
+    // A block page may already be visible while Chrome still reports
+    // pendingUrl. Inspect it read-only, never write to a pending document.
+    if(enteringCto&&current.pendingUrl&&current.url===sites['51cto'].entry&&i>=40&&i%10===0){
+      await checkBlock('entry').catch(error=>{if(error.code==='CTO_ENTRY_BLOCKED'||error.message.startsWith('51CTO '))throw error})
+    }
     if(current.url && !current.pendingUrl && current.url!=='about:blank'){
       const url=new URL(current.url)
       if(/^\/(login|signin)(?:\/|$)/.test(url.pathname)||url.hostname==='home.51cto.com'&&url.pathname==='/index')throw new Error('请登录'+sites[platform].name+'后继续分发')
@@ -34,14 +45,7 @@ async function pageCall(tab,platform,func,args){
         if(url.pathname.replace(/\/$/,'')==='/creative-center/draft')stage='list'
         else if(func===markdownForm && args[1]==='verify')stage='verify'
         else if(func===findSavedLink)stage='writing'
-        const [block]=await chrome.scripting.executeScript({target,func:readCtoBlock,args:[stage]})
-        if(block?.result){
-          const error=new Error(block.result)
-          const gated=/HTTP 567|需要真人验证/.test(block.result)
-          if(func===saveCtoDraft&&args[0]==='ready'&&gated)error.code='CTO_ENTRY_BLOCKED'
-          if(stage==='list'&&gated)error.code='CTO_LIST_BLOCKED'
-          throw error
-        }
+        await checkBlock(stage)
       }
       if(func===markdownForm && !(platform==='tencent'?/^(?:\/developer)?\/article\/write-new\/?$/:/^\/blogger\/(?:publish\/?|draft\/[1-9]\d*\/?)$/).test(url.pathname))throw new Error('已离开文章编辑器，分发已停止')
       let run
@@ -71,7 +75,7 @@ async function pageCall(tab,platform,func,args){
 }
 
 // Runs in the site's authoring document. Do not submit or publish an article.
-export async function markdownForm(platform,mode,title,markdown,fileData,preferPaste=false){
+export async function markdownForm(platform,mode,title,markdown,fileData,preferPaste=false,requireAuthor=false){
   const visible=el=>el&&el.getClientRects().length>0
   const sleep=ms=>new Promise(r=>setTimeout(r,ms))
   const text=s=>s.replace(/\r\n?/g,'\n').replace(/\u200b/g,'')
@@ -147,9 +151,22 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
   }
   const expected=comparable(text(markdown))
   const matchesBody=()=>comparable(getBody())===expected
+  function author(){
+    const profile=find('header a[href*="/developer/user/"], [class*="user-avatar"] a[href*="/developer/user/"]')
+    const account=profile?.getAttribute?.('href')?.match(/\/developer\/user\/(\d+)(?:[/?#]|$)/)?.[1]
+    return account?{account}:{}
+  }
+  // The profile menu can hydrate later than the editor. Wait only when
+  // there is an earlier account binding, and recheck the body afterwards.
+  if(requireAuthor&&platform==='tencent'){
+    for(let i=0;i<20&&!author().account;i++)await sleep(250)
+    if(!author().account)return {error:'暂时无法核对腾讯云原账号，请稍后重试'}
+    locate()
+    if(!heading||(!cm&&!field))return {unloaded:verifying,error:'腾讯云编辑器未就绪'}
+  }
   if(mode==='verify'){
     do{
-      if(heading&&(cm||field)&&getTitle()===title&&matchesBody())return {verified:true}
+      if(heading&&(cm||field)&&getTitle()===title&&matchesBody())return verifying?{verified:true,...author()}:{verified:true}
       await sleep(400)
       locate()
     }while(Date.now()<end)
@@ -157,7 +174,7 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
       if(!heading||(!cm&&!field)||!getTitle()||!getBody())return {unloaded:true,error:'腾讯云已返回草稿编号，编辑器尚未加载完整内容，请核对草稿箱'}
       if(getTitle()!==title)return {error:'腾讯云草稿标题不一致，请核对草稿箱'}
       const actual=comparable(getBody())
-      if(actual===expected)return {verified:true}
+      if(actual===expected)return {verified:true,...author()}
       let pos=0
       while(pos<expected.length&&expected[pos]===actual[pos])pos++
       const line=expected.slice(0,pos).split('\n').length
@@ -166,11 +183,7 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
     return {error:label+' 草稿中尚未核对到完整标题和正文，请核对草稿箱'}
   }
   if(getTitle().trim()||getBody().trim())return {error:'编辑器已恢复其他稿件，已停止写入'}
-  if(mode==='ready'||mode==='probe'){
-    const profile=find('header a[href*="/developer/user/"], [class*="user-avatar"] a[href*="/developer/user/"]')
-    const account=profile?.getAttribute?.('href')?.match(/\/developer\/user\/(\d+)(?:[/?#]|$)/)?.[1]
-    return account?{ready:true,account}:{ready:true}
-  }
+  if(mode==='ready'||mode==='probe')return {ready:true,...author()}
   if(mode==='image'){
     // Only this empty, extension-owned Markdown document is used for uploads.
     // The image picker can be hidden. Never use the MD import or cover inputs.
@@ -354,15 +367,35 @@ async function openTencentCard(title){
   return {error:'腾讯云草稿箱中未找到这个标题，请核对平台草稿箱'}
 }
 
-export async function communityDraft({platform,title,markdown,excerpt,images,taskId,verifyOnly},report,writer){
+export async function communityDraft({platform,title,markdown,excerpt,images,taskId,verifyOnly,receiptId,requireDraftId},report,writer,recordId){
   const site=sites[platform]
   const key='community:'+platform+':'+taskId
   let receipt=(await chrome.storage.local.get(key))[key]
-  if(platform==='51cto' && receipt?.accepted && receipt.url && editAddress(platform,receipt.url))return {url:receipt.url}
+  const switched=site.name+'账号已切换，请切回原账号后重试'
+  const fingerprint=account=>account?imageDigest(platform+':'+account):undefined
+  let existing=receipt?.url&&editAddress(platform,receipt.url)
+  const wrongId='腾讯云草稿编号不一致，已停止核对'
+  if(platform==='tencent'&&receiptId){
+    if(!/^[\w-]+$/.test(receiptId))throw Error(wrongId)
+    const pinned=site.entry+'?draftId='+receiptId
+    if(receipt?.url&&existing!==pinned)throw Error(wrongId)
+    existing=pinned
+  }
+  if(platform==='tencent'&&requireDraftId&&!existing)throw Error('缺少腾讯云原草稿编号，请核对草稿箱')
+  if(platform==='51cto'&&receipt?.accepted&&existing)return {url:existing}
   async function verify(url,expected){
     report(96,'重开并核对'+site.name+'草稿')
     const read=()=>withDraftTab(url,async tab=>{
-      await pageCall(tab,platform,markdownForm,[platform,'verify',title,expected,''])
+      const result=await pageCall(tab,platform,markdownForm,[platform,'verify',title,expected,'',false,!!receipt?.owner])
+      if(platform==='tencent'){
+        const current=await chrome.tabs.get(tab.id)
+        if(current.pendingUrl||editAddress(platform,current.url)!==url)throw Error(wrongId)
+        if(!result.verified)throw Error('腾讯云未确认完整正文，请核对草稿箱')
+        if(receipt?.owner){
+          if(!result.account)throw Error('暂时无法核对腾讯云原账号，请稍后重试')
+          if(receipt.owner!==await fingerprint(result.account))throw Error(switched)
+        }
+      }
       return {url}
     })
     try{return await read()}
@@ -376,14 +409,27 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
   const applyImages=mapping=>images.reduce((body,img)=>Object.hasOwn(mapping,img.marker)?body.replaceAll(img.marker,()=>mapping[img.marker]):body,markdown).replace(/\r\n?/g,'\n')
   const embedded=images.filter(image=>markdown.includes(image.marker))
   const restore=urls=>Object.fromEntries(embedded.map((img,i)=>[img.marker,urls[i]]))
-  if(receipt?.url&&receipt.urls?.length===embedded.length)return verify(receipt.url,applyImages(restore(receipt.urls)))
+  if(receipt?.url||existing){
+    if(existing&&platform==='tencent')await recordId?.(draftLink(platform,existing).id)
+    // A recorded editor is evidence of an earlier submission. Missing or
+    // incompatible picture mappings must never fall through to a new write.
+    const urls=receipt?.urls??[]
+    if(!Array.isArray(urls)||urls.length!==embedded.length||urls.some(url=>typeof url!=='string'||!url))
+      throw new Error('已有草稿地址，但配图记录不完整，请核对平台草稿箱')
+    if(existing)return verify(existing,applyImages(restore(urls)))
+    if(!verifyOnly)throw new Error('原草稿地址无效，请先核对平台草稿箱')
+  }
   async function recover(urls){
     const list=platform==='51cto'?'https://blog.51cto.com/creative-center/draft':site.entry
     const findInList=async tab=>{
-      if(platform==='tencent')await pageCall(tab,platform,markdownForm,[platform,'probe','','',''])
+      if(platform==='tencent'){
+        const current=await pageCall(tab,platform,markdownForm,[platform,'probe','','','',false,!!receipt?.owner])
+        if(receipt?.owner&&receipt.owner!==await fingerprint(current.account))throw new Error(switched)
+      }
       for(let i=0;i<25;i++){
         const found=await pageCall(tab,platform,platform==='tencent'?openTencentCard:findSavedLink,[title])
-        if(found.url&&editAddress(platform,found.url))return found.url
+        const address=found.url&&editAddress(platform,found.url)
+        if(address)return address
         if(found.selected){
           for(let j=0;j<35;j++){
             const page=await chrome.tabs.get(tab.id)
@@ -400,18 +446,28 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     const url=platform==='51cto'&&verifyOnly&&writer?await findInList(writer):await withDraftTab(list,findInList)
     if(!urls||urls.length!==embedded.length)throw new Error('已找到同名编辑页，缺少本次上传图片的记录，请核对平台草稿箱')
     const confirmed=await verify(url,applyImages(restore(urls)))
-    await chrome.storage.local.set({[key]:{url,urls}})
+    // A matching card alone is not a receipt. Only pin a recovered ID
+    // after its author, title and complete body have been checked.
+    if(platform==='tencent')await recordId?.(draftLink(platform,url).id)
+    await chrome.storage.local.set({[key]:{url,urls,owner:receipt?.owner}}).catch(()=>{})
     return confirmed
   }
   if(verifyOnly)return recover(receipt?.urls??(embedded.length?null:[]))
   let failedImage=-1
   const work=async (tab,preferPaste=false)=>{
     report(34,'打开'+site.name+'写作页')
-    const ready=platform==='51cto'?await pageCall(tab,platform,saveCtoDraft,['ready',title]):
-      await pageCall(tab,platform,markdownForm,[platform,'ready','','',''])
-    const owner=ready.account?await imageDigest(platform+':'+ready.account):undefined
+    const checkEditor=()=>platform==='51cto'?pageCall(tab,platform,saveCtoDraft,['ready',title]):
+      pageCall(tab,platform,markdownForm,[platform,'ready','','','',false,!!receipt?.owner])
+    const ready=await checkEditor()
+    const owner=await fingerprint(ready.account)
+    if(receipt?.owner&&receipt.owner!==owner)throw new Error(switched)
+    if(owner&&!receipt?.owner){
+      // Media uploaded before the account was known cannot be attributed
+      // to the newly detected author.
+      receipt={owner}
+      await chrome.storage.local.set({[key]:receipt})
+    }
     const fresh=receipt?.digests&&Date.now()-receipt.startedAt<30*60*1000
-    if(fresh&&receipt.owner&&receipt.owner!==owner)throw new Error(site.name+'账号已切换，请切回原账号后重试')
     // If the editor exposes no account, only continue within this active
     // Tencent upload attempt. A later manual retry may be a different user.
     const resume=fresh&&(owner||preferPaste)
@@ -449,6 +505,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
       }
     }
     const body=applyImages(restore(urls))
+    if(owner&&(await checkEditor()).account!==ready.account)throw new Error(switched)
     await chrome.storage.local.set({[key]:{urls,digests,startedAt,owner}})
     if(platform==='51cto'){
       report(85,'提交 51CTO 草稿')
@@ -462,19 +519,28 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     report(83,'写入'+site.name+'编辑器')
     await pageCall(tab,platform,markdownForm,[platform,'write',title,body,''])
     report(90,'等待'+site.name+'保存草稿')
-    let url
+    let url,fromCard=false
     for(let i=0;i<65&&!url;i++){
       await wait(500)
       const page=await chrome.tabs.get(tab.id)
+      if(page.pendingUrl)continue
       url=page.url&&editAddress(platform,page.url)
       if(!url && i%6===5){
         const found=await pageCall(tab,platform,findSavedLink,[title])
         url=found.url&&editAddress(platform,found.url)
+        fromCard=!!url
       }
     }
     if(!url)return recover(urls)
-    await chrome.storage.local.set({[key]:{url,urls}})
-    return verify(url,body)
+    // The editor itself can return its ID immediately, but a link found
+    // by title could still be an older, unrelated draft.
+    const checked=fromCard?await verify(url,body):undefined
+    await recordId?.(draftLink(platform,url).id)
+    // The complete image mapping and author were persisted before writing.
+    // If the final cache write fails, the job ID still identifies this page.
+    try{await chrome.storage.local.set({[key]:{url,urls,owner}})}
+    catch{if(!recordId)throw Error('腾讯云草稿回执未保存，请核对草稿箱')}
+    return checked??verify(url,body)
   }
   if(platform==='51cto'&&writer)return work(writer)
   let previousFailure=-1

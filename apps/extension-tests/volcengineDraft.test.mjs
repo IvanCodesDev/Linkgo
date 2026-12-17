@@ -47,7 +47,11 @@ function setup(t){
     const u=new URL(address,site)
     if(u.protocol==='data:')return new Response('image',{headers:{'Content-Type':'image/png'}})
     if(u.origin===site)assert.equal(init.credentials,'same-origin')
-    if(u.pathname==='/api/fe/v1/user')return state.loggedOut?Response.json({err_no:401}):ok({user_id:'42'})
+    if(u.pathname==='/api/fe/v1/user'){
+      state.checks=(state.checks||0)+1
+      if(state.checks<=state.unavailable)return Response.json({err_no:500})
+      return state.loggedOut?Response.json({err_no:401}):ok({user_id:state.user||'42'})
+    }
     if(u.pathname==='/api/fe/v1/image/get-token')return ok({access_key_id:'A',secret_access_key:'secret',session_token:'temporary'})
     if(u.searchParams.get('Action')==='ApplyImageUpload'){
       assert.equal(u.searchParams.get('ServiceId'),'tlddhu82om')
@@ -67,6 +71,7 @@ function setup(t){
     if(u.pathname==='/proxy_tech_api/v1/draft/publish'){
       state.creates++
       state.saved=JSON.parse(init.body).article_info
+      if(state.saveGateway)return Response.json({err_no:502})
       if(state.lost)throw new DOMException('timeout','TimeoutError')
       return ok({article_info:{draft_id:id}})
     }
@@ -81,6 +86,47 @@ function setup(t){
   state.run=(changes={})=>volcengineDraft({...article,...changes},()=>{})
   return state
 }
+
+test('Volcengine identifies a delayed official sign-in redirect after a 500 without creating a draft',async t=>{
+  const s=setup(t)
+  s.unavailable=3
+  chrome.tabs.get=async()=>s.checks===3
+    ?{url:editor,pendingUrl:'https://signin.volcengine.com/auth/login?redirect=editor'}
+    :{url:editor,status:'complete'}
+  await assert.rejects(s.run(),/请登录火山引擎/)
+  assert.equal(s.creates,0)
+  assert.equal(s.grants,0)
+})
+
+test('Volcengine retries transient account codes but never replays an uncertain JSON save',async t=>{
+  const s=setup(t)
+  s.unavailable=3
+  await assert.rejects(s.run(),/检查登录状态暂时不可用.*500/)
+  assert.equal(s.checks,3)
+  assert.equal(s.puts,0)
+  s.unavailable=5
+  s.saveGateway=true
+  await assert.rejects(s.run(),/核对平台草稿箱/)
+  assert.equal(s.checks,7)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+  await assert.rejects(s.run(),/核对平台草稿箱/)
+  assert.equal(s.creates,1)
+})
+
+test('Volcengine refuses to verify or resend a known task from another account',async t=>{
+  const s=setup(t)
+  await assert.rejects(s.run({verifyOnly:true}),/草稿/)
+  assert.deepEqual(s.storage,{})
+  await s.run()
+  s.user='43'
+  await assert.rejects(s.run({verifyOnly:true}),/账号已切换/)
+  await assert.rejects(s.run({confirmedNoDraft:true}),/账号已切换/)
+  s.user='42'
+  assert.deepEqual(await s.run(),{url})
+  assert.equal(s.creates,1)
+  assert.equal(s.puts,2)
+})
 
 test('Volcengine preserves first image, math, heading levels and code through platform rewrites',async t=>{
   const s=setup(t)

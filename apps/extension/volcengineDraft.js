@@ -2,6 +2,7 @@ import {AwsClient} from './vendor/aws4fetch.js'
 import {imageData} from './imageData.js'
 import {uploadImageX} from './imageX.js'
 import {withDraftTab} from './draftTabs.js'
+import {bindDraftAccount} from './uploadCache.js'
 
 const site='https://developer.volcengine.com'
 const login='请登录火山引擎开发者社区后继续分发'
@@ -50,7 +51,18 @@ async function api(tab,stage,path,data){
     if(response?.wrongPage)throw new Error('火山引擎写作页未就绪')
     const status=response?.status
     if(status===401)throw new Error(login)
-    if(response?.result){result=response.result;break}
+    if(response?.result){
+      result=response.result
+      if(result.err_no===401||result.code===401)throw new Error(login)
+      // Some endpoints report a gateway failure inside a successful HTTP
+      // response. Treat that like HTTP 5xx for reads only. Never replay a save.
+      const code=Number(result.err_no??result.code)
+      if(code<500||code>599||!Number.isInteger(code))break
+      if(save)throw new Error(uncertain)
+      if(i===2)throw new Error('火山引擎'+stage+'暂时不可用（返回码 '+code+'），请稍后重试')
+      await new Promise(resolve=>setTimeout(resolve,1000*(i+1)))
+      continue
+    }
     if(save&&![400,403,413,422,429].includes(status))throw new Error(uncertain)
     if(save||i===2||status<500&&status!==429){
       const cause=status?'（HTTP '+status+'）':response?.timeout?'超时':'连接中断'
@@ -58,7 +70,6 @@ async function api(tab,stage,path,data){
     }
     await new Promise(resolve=>setTimeout(resolve,600*(i+1)))
   }
-  if(result?.err_no===401||result?.code===401)throw new Error(login)
   if(result?.err_no!==0){
     if(!Number.isInteger(result?.err_no))throw new Error(save?uncertain:'火山引擎'+stage+'未返回有效数据')
     throw new Error('火山引擎'+stage+'失败（返回码 '+result.err_no+'）')
@@ -67,9 +78,28 @@ async function api(tab,stage,path,data){
 }
 
 async function account(tab){
-  const user=await api(tab,'检查登录状态','/api/fe/v1/user')
+  let user
+  try{
+    user=await api(tab,'检查登录状态','/api/fe/v1/user')
+  }catch(error){
+    // A signed-out SPA may return 500 before redirecting. Keep the service
+    // error if the editor remains on-site. This never replays a write.
+    if(/暂时不可用|连接中断|HTTP 5\d\d|未就绪/.test(error.message)){
+      for(let i=0;i<8;i++){
+        const page=await chrome.tabs.get(tab.id).catch(()=>null)
+        if(!page)break
+        if(loginRedirect(page)||(!page.url&&!page.pendingUrl&&page.status==='complete'))throw new Error(login)
+        await new Promise(resolve=>setTimeout(resolve,500))
+      }
+    }
+    throw error
+  }
   if(!user?.user_id||user.user_id==='0')throw new Error(login)
   return String(user.user_id)
+}
+
+function loginRedirect(page){
+  return [page.pendingUrl,page.url].some(address=>address&&/^https:\/\/signin\.volcengine\.com\/auth\/login(?:[/?#]|$)/.test(address))
 }
 
 async function getClient(tab){
@@ -158,6 +188,7 @@ export async function volcengineDraft(message,report){
     for(let i=0;i<120;i++){
       await new Promise(resolve=>setTimeout(resolve,300))
       const page=await chrome.tabs.get(tab.id)
+      if(loginRedirect(page))throw new Error(login)
       if(page.pendingUrl||page.url==='about:blank')continue
       if(!page.url)throw new Error(login)
       const current=new URL(page.url)
@@ -172,6 +203,7 @@ export async function volcengineDraft(message,report){
 
 async function distribute(tab,message,title,report){
   const user=await account(tab)
+  await bindDraftAccount('volcengine',message.taskId,user,message.verifyOnly)
   const key='volcengine-draft:'+user+':'+message.taskId
   const saved=(await chrome.storage.local.get(key))[key]
   if(saved?.id)return verify(tab,saved,title,report,message.markdown)
