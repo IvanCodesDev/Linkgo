@@ -1,0 +1,206 @@
+import {imageData} from './imageData.js'
+import {imageDigest,bindDraftAccount} from './uploadCache.js'
+import {documentLink} from './documentLinks.mjs'
+
+const valid=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{5,128}$/.test(value)
+const login='请登录飞书并授权云文档'
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+
+function client(access){
+  if(!access||typeof access!=='string')throw Error(login)
+  return async(path,body,method=body?'POST':'GET')=>{
+    const headers={Authorization:'Bearer '+access}
+    if(body&&!(body instanceof FormData)){
+      headers['Content-Type']='application/json'
+      body=JSON.stringify(body)
+    }
+    const response=await fetch('https://open.feishu.cn/open-apis/'+path,{method,headers,body,redirect:'error',credentials:'omit',signal:AbortSignal.timeout(26000)})
+    if(response.status===401)throw Error(login)
+    if(response.status===403)throw Error('飞书没有文档或文件夹权限')
+    if(!response.ok)throw Error('飞书请求失败（HTTP '+response.status+'）')
+    const result=await response.json()
+    if([99991663,99991668,99991677].includes(result.code))throw Error(login)
+    if(result.code!==0||!result.data)throw Error('飞书未完成文档操作（返回码 '+Number(result.code)+'）')
+    return result.data
+  }
+}
+
+async function identity(call){
+  const {open_id}=await call('authen/v1/user_info')
+  if(!valid(open_id))throw Error(login)
+  return imageDigest('feishu:'+open_id)
+}
+
+export async function feishuFolders(access,parent){
+  const call=client(access)
+  const account=await identity(call)
+  if(parent&&!valid(parent))throw Error('飞书文件夹编号无效')
+  const folders=parent?[]:[{id:'root',name:'我的空间'}]
+  const visited=new Set()
+  let next=''
+  do{
+    const params=new URLSearchParams({page_size:'200'})
+    if(parent)params.set('folder_token',parent)
+    if(next)params.set('page_token',next)
+    const page=await call('drive/v1/files?'+params)
+    for(const f of page.files||[])if(f.type==='folder'&&valid(f.token))folders.push({id:f.token,name:f.name})
+    if(page.has_more&&(!page.next_page_token||visited.has(page.next_page_token)))throw Error('飞书文件夹列表不完整')
+    next=page.has_more?page.next_page_token:''
+    visited.add(next)
+  }while(next)
+  return {account,folders}
+}
+
+// Keep complete trees (including tables) in one request and preserve the
+// server's top-level order even when the returned block array is shuffled.
+export function blockBatches({blocks,first_level_block_ids:roots},limit=500){
+  if(!roots?.length||!blocks?.length)throw Error('飞书未转换正文')
+  const index=new Map(blocks.map(b=>[b.block_id,b]))
+  const seen=new Set(),groups=[]
+  function visit(id,tree){
+    if(seen.has(id)||!index.has(id))throw Error('飞书文档层级不完整')
+    seen.add(id)
+    const {parent_id,...node}=index.get(id)
+    if(node.table?.property){
+      const {merge_info,...property}=node.table.property
+      node.table={...node.table,property}
+    }
+    tree.push(node)
+    for(const child of node.children||[])visit(child,tree)
+  }
+  for(const id of roots){
+    const tree=[]
+    visit(id,tree)
+    if(tree.length>limit)throw Error('飞书单个表格或列表过长，请拆分后重试')
+    if(!groups.length||groups.at(-1).descendants.length+tree.length>limit)groups.push({children_id:[],descendants:[],index:-1})
+    groups.at(-1).children_id.push(id)
+    groups.at(-1).descendants.push(...tree)
+  }
+  if(seen.size!==blocks.length)throw Error('飞书正文存在未关联的内容')
+  return groups
+}
+
+async function readBack(call,id,title,converted,uploaded){
+  const base='docx/v1/documents/'+id
+  const {document}=await call(base)
+  if(document?.document_id!==id||document.title!==title)return false
+  const list=[]
+  const visited=new Set()
+  let next=''
+  do{
+    const page=await call(base+'/blocks?page_size=500'+(next?'&page_token='+encodeURIComponent(next):''))
+    list.push(...(page.items||[]))
+    if(page.has_more&&(!page.page_token||visited.has(page.page_token)))return false
+    next=page.has_more?page.page_token:''
+    visited.add(next)
+  }while(next)
+  const expected=converted.blocks
+  const text=b=>{
+    const value=Object.values(b).flatMap(item=>item?.elements?.map(el=>el.text_run?.content||el.equation?.content||'')||[]).join('')
+    return b.code?value.replace(/\r\n?/g,'\n').replace(/\n$/,''):value.replace(/\s/g,'')
+  }
+  const body=list.filter(b=>b.block_type!==1)
+  if(body.length!==expected.length||body.some(b=>b.block_type===27&&!b.image?.token))return false
+  const order=(blocks,roots)=>{
+    const byId=new Map(blocks.map(b=>[b.block_id,b]))
+    const out=[]
+    function append(id){
+      const item=byId.get(id)
+      if(!item)return
+      byId.delete(id)
+      out.push(item)
+      for(const child of item.children||[])append(child)
+    }
+    for(const root of roots)append(root)
+    return out
+  }
+  const original=order(expected,converted.first_level_block_ids)
+  const roots=list.find(b=>b.block_type===1)?.children
+  const actual=roots?order(body,roots):body
+  return actual.length===body.length&&actual.every((b,i)=>{
+    const source=original[i]
+    if(!source||b.block_type!==source.block_type||(b.children?.length??0)!==(source.children?.length??0))return false
+    if(b.block_type===27&&uploaded&&uploaded.get(source.block_id)!==b.image.token)return false
+    return text(b)===text(source)
+  })
+}
+
+export async function feishuDraft(article,progress,checkpoint){
+  const call=client(article.access)
+  const account=await identity(call)
+  const target=article.destination
+  if(!target||account!==target.account)throw Error('飞书账号已变更，请切回原账号')
+  if(target.id!=='root'&&!valid(target.id))throw Error('请选择飞书文件夹')
+  await bindDraftAccount('feishu',article.taskId,account,article.verifyOnly)
+  const title=article.title.trim()
+  if(!title||!article.markdown?.trim())throw Error('请先填写文档标题和正文')
+  progress(33,'转换飞书文档')
+  let content=article.markdown
+  const sources=new Map(),counts=new Map()
+  for(const {marker,source} of article.images){
+    if(!/^linkgoasset[a-f0-9]{32}$/.test(marker)||!content.includes(marker))throw Error('飞书正文图片位置不完整')
+    const url='https://linkgo.invalid/'+marker+'.png'
+    counts.set(url,content.split(marker).length-1)
+    content=content.replaceAll(marker,url)
+    sources.set(url,source)
+  }
+  const converted=await call('docx/v1/documents/blocks/convert',{content_type:'markdown',content})
+  const groups=blockBatches(converted)
+  const pictures=converted.block_id_to_image_urls||[]
+  const pendingImages=new Set(converted.blocks.filter(b=>b.block_type===27).map(b=>b.block_id))
+  for(const picture of pictures){
+    if(!pendingImages.delete(picture.block_id)||!counts.get(picture.image_url))throw Error('飞书图片位置不匹配')
+    counts.set(picture.image_url,counts.get(picture.image_url)-1)
+  }
+  if(pendingImages.size||[...counts.values()].some(n=>n!==0))throw Error('飞书未保留全部正文图片')
+  const pending='飞书未确认保存，请核对云文档'
+  let id=article.receiptId
+  if(article.verifyOnly){
+    const url=documentLink('feishu',id)
+    if(!await readBack(call,id,title,converted))throw Error(pending)
+    return {url}
+  }
+  for(const [url,source] of sources){
+    const data=await imageData(source,{portable:true,maxBytes:12*1024*1024})
+    const file=await (await fetch(data)).blob()
+    if(file.size>20*1024*1024)throw Error('飞书图片超过 20 MB')
+    sources.set(url,file)
+  }
+  try{
+    progress(45,'创建飞书文档')
+    const created=await call('docx/v1/documents',{title,...(target.id==='root'?{}:{folder_token:target.id})})
+    id=created.document?.document_id
+    const url=documentLink('feishu',id)
+    await checkpoint(id)
+    const base='docx/v1/documents/'+id+'/blocks/'
+    const ids=new Map()
+    for(const [i,group] of groups.entries()){
+      progress(50+Math.floor(i*20/groups.length),'写入第 '+(i+1)+'/'+groups.length+' 组文档内容')
+      if(i)await pause(350)
+      const saved=await call(base+id+'/descendant?client_token='+crypto.randomUUID(),group)
+      for(const relation of saved.block_id_relations||[])ids.set(relation.temporary_block_id,relation.block_id)
+    }
+    const uploaded=new Map()
+    for(const [i,picture] of pictures.entries()){
+      progress(70+Math.floor(i*24/pictures.length),'上传第 '+(i+1)+'/'+pictures.length+' 张图片')
+      const block=ids.get(picture.block_id)
+      if(!valid(block))throw Error('飞书未返回图片块编号')
+      const file=sources.get(picture.image_url)
+      const form=new FormData()
+      const name='image.'+file.type.split('/')[1]
+      for(const [key,value] of Object.entries({file_name:name,parent_type:'docx_image',parent_node:block,size:String(file.size),extra:JSON.stringify({drive_route_token:id})}))form.append(key,value)
+      form.append('file',file,name)
+      const upload=await call('drive/v1/medias/upload_all',form)
+      if(!valid(upload.file_token))throw Error('飞书未确认图片上传')
+      await pause(350)
+      await call(base+block,{replace_image:{token:upload.file_token}},'PATCH')
+      uploaded.set(picture.block_id,upload.file_token)
+    }
+    progress(96,'核对飞书文档')
+    if(!await readBack(call,id,title,converted,uploaded))throw Error('文档内容尚未完整读回')
+    return {url}
+  }catch(error){
+    if(!id&&error.message===login)throw error
+    throw Error(pending+'。'+error.message)
+  }
+}
