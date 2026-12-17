@@ -3,6 +3,7 @@
   color: #1b2530;
   background: #f4f8fc;
   --action-blue: #00bbff;
+  --muted: #697889;
   --action-rim: #9de6fe;
   font-size: 14px;
 }
@@ -29,6 +30,8 @@ h1 { font-size: 23px; line-height: 1.5; font-weight: 620 }
 .new { padding: 7px 12px; border-radius: 18px; background: #ffffffd4; font-size: 12px }
 .new svg { width: 13px; height: 13px }
 .article-actions { display:flex; gap:8px; flex-wrap:wrap }
+.save-warning { margin:0 auto; padding:4px 18px; text-align:center; font-size:13px; color:#894d29 }
+.save-warning button { padding:4px 8px; color:#306699; text-decoration:underline; text-underline-offset:3px }
 .markdown-import { overflow-wrap:anywhere }
 .markdown-import .import-pickers { display:flex; gap:12px; margin:16px 0 4px }
 .import-pickers button { flex:1; min-height:40px; border:1px solid #dce5ed; border-radius:11px; font-size:13px }
@@ -76,8 +79,25 @@ h2 { font-size: 18px; font-weight: 620 }
 .platform:has(input:disabled),.target label:has(input:disabled) { color:#788799;cursor:default }
 .platform small { margin-left:auto;font-size:12px }
 .previous-task { display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;line-height:1.7;padding:12px 0;border-top:1px solid #e9eff5 }
+.previous-platform { display:flex;align-items:baseline;gap:12px;flex-wrap:wrap }
+.previous-platform small { font-size:12px;color:#607487 }
 .previous-task a { color:#276fa8;white-space:nowrap;text-decoration:none }
 .duplicate .primary { width:100%;margin-top:10px }
+.doc-locations { width:min(440px,92vw); max-height:85vh; overflow:auto }
+.doc-locations .primary:disabled { opacity:.45; cursor:default }
+.doc-locations .muted,.doc-place p { font-size:13px; line-height:1.7; margin:10px 0 }
+.doc-place { padding:14px 0; border-top:1px solid #e6edf5; font-size:14px }
+.doc-place button,.doc-place a { font-size:13px; color:#2078a9 }
+.doc-place a { margin-left:10px }
+.doc-name,.doc-row,.doc-folders button { display:flex; align-items:center; gap:10px }
+.doc-name { margin-bottom:10px }
+.doc-name :is(strong,span),.doc-folders button span { flex:1; overflow-wrap:anywhere; text-align:left }
+.doc-folders { max-height:190px; overflow:auto; scrollbar-width:thin }
+.doc-path { text-align:left; margin-bottom:8px }
+.doc-folders button { min-height:36px; padding:6px 8px; border-radius:9px; color:#314358 }
+.doc-row button:first-child,.doc-folders>button { flex:1; width:100% }
+.doc-folders button[aria-pressed=true] { background:#eff8ff; color:#00679d; justify-content:space-between }
+.doc-folders svg { flex-shrink:0 }
 .duplicate .text-action { margin-top:10px }
 .review p { font-size:14px; padding:10px 0; border-top:1px solid #e9eff5; color:#45586b }
 .review p strong { display:block; font-weight:600; color:#1b2530 }
@@ -98,7 +118,7 @@ dialog p { line-height: 1.8 }
 .draft-row { display: flex; justify-content: flex-start; width: 100%; padding: 9px 0 }
 dialog form input { width: 100%; padding: 7px }
 .toast { position: fixed; bottom: 25px; left: 50%; transform: translateX(-50%); border-radius: 8px; background: #273646; color: white; padding: 9px 15px }
-.muted { color: #697889; font-size: 13px }
+.muted { color: var(--muted); font-size: 13px }
 @media (max-width: 850px) {
   main { padding: 18px 18px 40px 65px }
   .columns { grid-template-columns: minmax(0,1fr) 220px; gap: 14px }

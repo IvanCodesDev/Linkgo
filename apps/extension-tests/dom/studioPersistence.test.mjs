@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {IDBFactory,IDBObjectStore} from 'fake-indexeddb'
-import {openWorkspace,DraftConflict} from '../../studio/src/workspace.ts'
-import {reserveDelivery,saveTask,saveTaskResult,readTasks,cancelTask,readHistoryPage,deleteCancelledTasks,watchTasks} from '../../studio/src/tasks.ts'
+import {IDBFactory,IDBIndex,IDBObjectStore,IDBKeyRange} from 'fake-indexeddb'
+import {applyRecoveries,openWorkspace,DraftConflict} from '../../studio/src/workspace.ts'
+import {canCancelTask,canVerifyResult,preparingDelivery,reserveDelivery,saveTask,saveTaskResult,readTasks,cancelTask,readHistoryPage,deleteCancelledTasks,watchTasks} from '../../studio/src/tasks.ts'
 
 const draft={id:'a',title:'测试稿',body:'<p>内容</p>',targets:['x'],cover:'/_linkgo/files/image/test'}
 const legacy=()=>({active:'a',drafts:[structuredClone(draft)]})
 const clean=body=>body
+
+test('Juejin legacy HTTP 403 receipts requesting verification are not treated as a fresh send',()=>{
+  assert.equal(canVerifyResult('juejin',{state:'error',message:'掘金保存请求失败（HTTP 403），请核对草稿箱'}),true)
+  assert.equal(canVerifyResult('juejin',{state:'error',message:'掘金拒绝保存草稿：没有创作权限'}),false)
+})
+
 function reset(t){
   const original=globalThis.indexedDB
   globalThis.indexedDB=new IDBFactory()
@@ -55,6 +61,80 @@ test('a burst of edits behind a running write persists only the newest queued sn
   reopened.close()
 })
 
+test('large workspaces clean only accessed bodies, cache sanitized results and release deleted rows',async t=>{
+  reset(t)
+  const drafts=Array.from({length:300},(_,i)=>({...draft,id:'d'+i,body:'unsafe'+i,title:'文章'+i}))
+  let calls=0
+  const workspace=await openWorkspace(()=>({drafts,active:'d0'}),body=>{calls++;return body.replace('unsafe','safe')})
+  t.after(()=>workspace.close())
+  const snapshot=workspace.drafts
+  assert.equal(snapshot.filter(d=>d.title.includes('文章')).length,300)
+  await workspace.autosave(snapshot,'d0')
+  assert.equal(calls,0)
+  assert.equal(snapshot[0].body,'safe0')
+  assert.equal(JSON.parse(JSON.stringify(snapshot[0])).body,'safe0')
+  assert.equal({...snapshot[1]}.body,'safe1')
+  assert.equal(structuredClone(snapshot[2]).body,'safe2')
+  assert.equal(calls,3)
+  await workspace.commit([{...snapshot[0],body:'edited'}],'d0')
+  assert.equal(workspace.drafts[0].body,'edited')
+  await workspace.commit([],'d0','d299')
+  assert.equal(workspace.drafts.length,299)
+  assert.equal(calls,3)
+})
+
+test('full backups include remote changes without acknowledging them in the stale editor',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(()=>({active:'a',drafts:[draft,{...draft,id:'b'}]}),s=>s.replace('unsafe','safe'))
+  const first=await open(),second=await open()
+  t.after(()=>{first.close();second.close()})
+  const rows=first.drafts
+  const signal=new AbortController().signal
+  const edit={...draft,body:'<p>unsafe</p>',title:'其他窗口的新内容'}
+  await second.commit([edit,{...draft,id:'c'}],'c','b')
+  const all=await first.backupSnapshot(rows,true,signal)
+  assert.deepEqual(all.map(item=>item.id),['a','c'])
+  assert.equal(all[0].title,edit.title)
+  assert.equal(all[0].body,'<p>safe</p>')
+  assert.equal(first.drafts[0],rows[0])
+  await assert.rejects(first.backupSnapshot([rows[0]],false,signal),/重新选择/)
+  await assert.rejects(first.backupSnapshot([rows[1]],false,signal),/重新选择/)
+  const [recovery]=await first.autosave([{...rows[0],title:'旧页继续编辑'}],'a')
+  assert.equal(recovery.original.title,edit.title)
+  assert.equal(recovery.copy.title,'旧页继续编辑')
+})
+
+test('selected backups wait for pending saves, retain ordering and read only the requested records',async t=>{
+  reset(t)
+  const tab=await openWorkspace(legacy,clean)
+  t.after(()=>tab.close())
+  const signal=new AbortController().signal
+  const added={...draft,id:'new'}
+  const edited={...tab.drafts[0],title:'刚刚修改'}
+  const save=tab.autosave([edited,added,{...draft,id:'skip'}],'a')
+  const first=tab.backupSnapshot([added,edited],false,signal)
+  await save
+  assert.deepEqual(await first,[added,edited])
+  const reads=[]
+  const get=IDBObjectStore.prototype.get
+  t.mock.method(IDBObjectStore.prototype,'get',function(id){
+    reads.push(id)
+    return get.call(this,id)
+  })
+  assert.deepEqual(await tab.backupSnapshot([added],false,signal),[added])
+  assert.deepEqual(reads,['new'])
+  await assert.rejects(tab.backupSnapshot([{...edited,title:'写入失败'}],true,signal),/尚未保存/)
+  const job=new AbortController()
+  const cursor=IDBObjectStore.prototype.openCursor
+  t.mock.method(IDBObjectStore.prototype,'openCursor',function(...args){
+    const result=cursor.apply(this,args)
+    queueMicrotask(()=>job.abort())
+    return result
+  })
+  await assert.rejects(tab.backupSnapshot(tab.drafts,true,job.signal),{name:'AbortError'})
+  assert.deepEqual(await tab.backupSnapshot([added,edited],false,signal),[added,edited])
+})
+
 test('imports observe prior edits and stale queued saves all report conflict',async t=>{
   reset(t)
   const first=await openWorkspace(legacy,clean)
@@ -86,6 +166,97 @@ test('concurrent windows edit different articles without overwriting the library
   for(const session of [a,b,after])session.close()
 })
 
+test('autosave preserves both versions, saves unrelated edits and resumes the active copy',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(()=>({drafts:[{...draft},{...draft,id:'b'}],active:'b'}),clean)
+  const first=await open(),second=await open()
+  const remote={...first.drafts[0],title:'另一窗口',markdown:'另一版本'}
+  await first.commit([remote],'a')
+  const local={...second.drafts[0],markdown:'## 本地',excerpt:'本地摘要',source:{platform:'markdown'}}
+  const other={...second.drafts[1],title:'同时修改'}
+  const changes=await second.autosave([local,other],'a')
+  assert.equal(changes.length,1)
+  const {copy,original}=changes[0]
+  assert.deepEqual(original,remote)
+  assert.notEqual(copy.id,'a')
+  assert.deepEqual(copy,{...local,id:copy.id,recovered:true})
+  const reopened=await open()
+  assert.equal(reopened.active,copy.id)
+  assert.deepEqual(reopened.drafts.find(d=>d.id==='b'),other)
+  assert.deepEqual(reopened.drafts.find(d=>d.id===copy.id),copy)
+  const updated=applyRecoveries([{...local,cover:'new-cover'},other],changes)
+  assert.deepEqual(updated,[{...copy,cover:'new-cover'},original,other])
+  assert.deepEqual(await second.autosave(updated,copy.id),[])
+  const after=await open()
+  assert.equal(after.drafts.length,3)
+  assert.deepEqual(after.drafts.find(d=>d.id==='a'),remote)
+  assert.equal(after.drafts.find(d=>d.id===copy.id).cover,'new-cover')
+  for(const tab of [first,second,reopened,after])tab.close()
+})
+
+test('queued keystrokes after a remote delete produce one copy and never resurrect the original',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(legacy,clean)
+  const first=await open(),second=await open()
+  await first.commit([],'','a')
+  const start=second.autosave([{...draft,markdown:'手'}],'a')
+  await Promise.resolve()
+  const latest={...draft,markdown:'手稿'}
+  const queued=second.autosave([latest],'a')
+  const [result]=await start
+  const changes=await queued
+  assert.equal(result.original,undefined)
+  assert.equal(changes[0].copy.id,result.copy.id)
+  assert.equal(changes[0].copy.markdown,'手稿')
+  await assert.rejects(second.commit([],'','a'),DraftConflict)
+  const next=applyRecoveries([latest],changes)
+  await second.autosave(next,result.copy.id)
+  assert.deepEqual(second.drafts,next)
+  assert.deepEqual(await second.backupSnapshot(second.drafts,true,new AbortController().signal),next)
+  const after=await open()
+  assert.deepEqual(after.drafts,next)
+  assert.equal(after.active,result.copy.id)
+  for(const tab of [first,second,after])tab.close()
+})
+
+test('a failed copy transaction leaves revisions intact for a storage retry',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(legacy,clean)
+  const first=await open(),second=await open()
+  await first.commit([{...draft,title:'新标题'}],'a')
+  const add=IDBObjectStore.prototype.add
+  const failure=t.mock.method(IDBObjectStore.prototype,'add',function(row,...args){
+    if(this.name==='drafts'&&row.draft.recovered)this.transaction.abort()
+    else return add.call(this,row,...args)
+  })
+  const edits=[{...draft,markdown:'本地编辑'},{...draft,id:'b'}]
+  await assert.rejects(second.autosave(edits,'b'))
+  failure.mock.restore()
+  const before=await open()
+  assert.equal(before.drafts.length,1)
+  assert.equal(before.active,'a')
+  const [result]=await second.autosave(edits,'b')
+  const after=await open()
+  assert.equal(after.active,'b')
+  assert.equal(after.drafts.length,3)
+  assert.equal(after.drafts.find(d=>d.id===result.copy.id).markdown,'本地编辑')
+  assert.equal(after.drafts.find(d=>d.id==='a').title,'新标题')
+  for(const tab of [first,second,before,after])tab.close()
+})
+
+test('an autosave queued behind a local deletion cannot restore the deleted draft',async t=>{
+  reset(t)
+  const first=await openWorkspace(legacy,clean)
+  const removed=first.commit([],'','a')
+  const added={...draft,id:'source-added'}
+  const saved=first.autosave([added,...first.drafts],added.id)
+  await Promise.all([removed,saved])
+  const after=await openWorkspace(legacy,clean)
+  assert.deepEqual(after.drafts,[added])
+  first.close()
+  after.close()
+})
+
 test('an import in a second tab becomes editable in the first without replacing its active draft',async t=>{
   reset(t)
   const first=await openWorkspace(legacy,clean),second=await openWorkspace(legacy,clean)
@@ -100,6 +271,115 @@ test('an import in a second tab becomes editable in the first without replacing 
   const after=await openWorkspace(legacy,clean)
   assert.deepEqual(after.drafts.map(d=>d.title),['测试稿','已编辑'])
   for(const session of [first,second,after])session.close()
+})
+
+test('restored batches reach a second tab once by ID, retaining the active editor and protecting new revisions',async t=>{
+  reset(t)
+  const first=await openWorkspace(legacy,clean),second=await openWorkspace(legacy,clean)
+  t.after(()=>{first.close();second.close()})
+  const received=[]
+  const stop=first.watchAdded(rows=>received.push(rows),()=>assert.fail('batch notification failed'))
+  t.after(stop)
+  const observer=new BroadcastChannel('linkgo-imports')
+  const notices=[]
+  observer.onmessage=event=>notices.push(event.data)
+  t.after(()=>observer.close())
+  const copies=Array.from({length:130},(_,i)=>({...draft,id:crypto.randomUUID(),title:'恢复草稿'+i,recovered:true}))
+  const editing={...first.drafts[0],body:'只保留此窗口的编辑'}
+  await first.autosave([editing],'a')
+  await second.restoreCopies(copies,'a')
+  await t.waitFor(()=>assert.equal(received.length,1))
+  assert.deepEqual(notices,[copies.map(d=>d.id)])
+  assert.equal(received[0].length,copies.length)
+  assert.equal(first.active,'a')
+  assert.equal(first.drafts[0],editing)
+  assert.deepEqual(received[0][129],copies[129])
+  assert.equal(await first.readAdded(copies[12].id),undefined)
+  await first.commit([{...received[0][12],title:'新标题'}],'a')
+  await assert.rejects(second.commit([ {...copies[12],title:'旧稿'} ],'a'),DraftConflict)
+  await assert.rejects(second.restoreCopies([draft],'a'),DraftConflict)
+  const same={...draft,id:crypto.randomUUID()}
+  await assert.rejects(second.restoreCopies([same,same],'a'),DraftConflict)
+  const final=await openWorkspace(legacy,clean)
+  assert.equal(final.drafts.length,131)
+  assert.equal(final.drafts.find(d=>d.id===copies[12].id).title,'新标题')
+  assert.equal(final.drafts.find(d=>d.id==='a').body,editing.body)
+  final.close()
+})
+
+test('a suspended library catches missed additions by key without replacing an active edit',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  globalThis.document=new EventTarget()
+  document.visibilityState='hidden'
+  const original=globalThis.BroadcastChannel
+  globalThis.BroadcastChannel=undefined
+  const first=await openWorkspace(legacy,clean),second=await openWorkspace(legacy,clean)
+  const additions=[]
+  const stop=first.watchAdded(rows=>additions.push(...rows),()=>assert.fail('unexpected read error'))
+  t.after(()=>{
+    stop()
+    first.close()
+    second.close()
+    globalThis.BroadcastChannel=original
+    delete globalThis.window
+    delete globalThis.document
+  })
+  const before=first.drafts[0]
+  const copies=Array.from({length:135},(_,i)=>({...draft,id:crypto.randomUUID(),title:'新稿 '+i}))
+  await second.restoreCopies(copies,'a')
+  await second.commit([{...draft,title:'另一窗口修改'}],'a')
+  const keys=t.mock.method(IDBObjectStore.prototype,'getAllKeys')
+  const reads=t.mock.method(IDBObjectStore.prototype,'get')
+  window.dispatchEvent(new Event('focus'))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(keys.mock.callCount(),0)
+  document.visibilityState='visible'
+  document.dispatchEvent(new Event('visibilitychange'))
+  window.dispatchEvent(new Event('focus'))
+  window.dispatchEvent(Object.assign(new Event('pageshow'),{persisted:true}))
+  await t.waitFor(()=>assert.equal(additions.length,135))
+  assert.equal(keys.mock.callCount(),1)
+  assert.equal(reads.mock.callCount(),135)
+  assert.equal(first.drafts[0],before)
+  assert.equal(first.active,'a')
+  const [conflict]=await first.autosave([{...before,title:'本地修改'}],'a')
+  assert.equal(conflict.original.title,'另一窗口修改')
+  assert.equal(conflict.copy.title,'本地修改')
+  stop()
+  window.dispatchEvent(new Event('focus'))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(keys.mock.callCount(),1)
+})
+
+test('a disabled broadcast channel never reports a false restore failure',async t=>{
+  reset(t)
+  const original=globalThis.BroadcastChannel
+  globalThis.BroadcastChannel=class {constructor(){throw new Error('disabled')}}
+  t.after(()=>{globalThis.BroadcastChannel=original})
+  const tab=await openWorkspace(legacy,clean)
+  assert.equal(tab.watchAdded(()=>assert.fail(),()=>assert.fail()),undefined)
+  await tab.restoreCopies([{...draft,id:crypto.randomUUID()}],'a')
+  tab.close()
+  const final=await openWorkspace(legacy,clean)
+  assert.equal(final.drafts.length,2)
+  final.close()
+})
+
+test('Markdown backups with identical text keep different covers, including a removed cover',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(()=>({drafts:[],active:''}),clean)
+  const tab=await open()
+  t.after(()=>tab.close())
+  const signal=new AbortController().signal
+  const load=(id,cover)=>tab.importDraft({...draft,id,cover,source:{platform:'markdown'},markdown:'正文'},signal)
+  assert.equal((await load('a','cover-a')).id,'a')
+  assert.equal((await load('b','cover-b')).id,'b')
+  assert.equal((await load('c')).id,'c')
+  assert.equal((await load('d','cover-a')).id,'a')
+  const other=await open()
+  t.after(()=>other.close())
+  assert.deepEqual(other.drafts.map(d=>d.cover),['cover-a','cover-b',undefined])
 })
 
 test('imports from simultaneous tabs share an unchanged draft without overwriting a subsequent edit',async t=>{
@@ -127,6 +407,19 @@ test('imports from simultaneous tabs share an unchanged draft without overwritin
   assert.equal(final.drafts.find(d=>d.id===first.id).markdown,'已修改')
   assert.equal(final.active,added.id)
   for(const tab of [...tabs,final])tab.close()
+})
+
+test('an import starting during the duplicate check prevents a stale distribution task',async t=>{
+  reset(t)
+  const controller=new AbortController()
+  const index=IDBObjectStore.prototype.index
+  t.mock.method(IDBObjectStore.prototype,'index',function(name){
+    if(name==='snapshot')controller.abort()
+    return index.call(this,name)
+  })
+  await assert.rejects(reserveDelivery(draft,['x'],undefined,controller.signal),{name:'AbortError'})
+  assert.deepEqual(await readTasks(),[])
+  assert.ok((await reserveDelivery({...draft,body:'导入完成'},['x'])).task)
 })
 
 test('simultaneous distribution reserves one task across windows, including reordered and overlapping targets',async t=>{
@@ -163,9 +456,31 @@ test('a v1 receipt survives upgrade and another draft needs fresh, single-use co
   const answers=await Promise.all([reserveDelivery(draft,['x'],existing),reserveDelivery(draft,['x'],existing)])
   assert.equal(answers.filter(result=>result.task).length,1)
   assert.equal((await readTasks()).length,2)
-  await saveTask({id:'never-started',created:2,article:draft,csdn:{state:'sending'}})
+  await saveTask({id:'never-started',created:2,article:{...draft,targets:['csdn']},csdn:preparingDelivery()})
   await cancelTask('never-started')
   assert.ok((await reserveDelivery(draft,['csdn'])).task)
+})
+
+test('an unverified Baijiahao number survives handoff and reload but never becomes a receipt',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const candidateId='9876543210987654321'
+  const check=preparingDelivery({mode:'verify',candidateId})
+  const initial={id:'test',created:2,article:{...draft,targets:['baijiahao']},baijiahao:check}
+  await saveTask(initial)
+  const pending={state:'sending',attempt:check.attempt}
+  await saveTaskResult({...initial,baijiahao:pending},'baijiahao',check)
+  assert.equal((await readTasks(initial.id))[0].baijiahao.candidateId,candidateId)
+  const failed={...initial,baijiahao:{state:'error',message:'未确认保存'}}
+  await saveTaskResult(failed,'baijiahao',pending)
+  const stored=(await readTasks(initial.id))[0].baijiahao
+  assert.equal(stored.candidateId,candidateId)
+  assert.equal(stored.url,undefined)
+  assert.equal(stored.state,'error')
+  const resetLookup=preparingDelivery({mode:'verify'})
+  await saveTaskResult({...initial,baijiahao:resetLookup},'baijiahao',stored)
+  assert.equal((await readTasks(initial.id))[0].baijiahao.candidateId,undefined)
 })
 
 test('two retry buttons claim one attempt and late errors cannot erase a successful receipt',async t=>{
@@ -209,9 +524,15 @@ test('v2 migration keeps complete snapshots and old Baijiahao receipts out of pa
   assert.deepEqual(history.rows[0].article,{id:'a',title:'测试稿',targets:['baijiahao']})
   assert.equal(history.rows[0].hasCover,true)
   assert.equal(history.rows[0].baijiahao.state,'created')
-  assert.equal(history.rows[0].baijiahao.coverPlacement,'firstImage')
+  assert.equal(history.rows[0].baijiahao.coverPlacement,undefined)
   assert.deepEqual((await readTasks('v2'))[0].article,article)
   assert.deepEqual((await readHistoryPage('cleanup')).rows.map(row=>row.id),['other'])
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const [task]=await readTasks('v2')
+  const verified={...task.baijiahao,verificationWarning:undefined}
+  assert.equal(await saveTaskResult({...task,baijiahao:verified},'baijiahao',task.baijiahao),true)
+  assert.deepEqual((await readTasks('v2'))[0].baijiahao,verified)
 })
 
 test('aborted migration rolls back all v2 records and the next open can retry',async t=>{
@@ -242,13 +563,118 @@ test('aborted migration rolls back all v2 records and the next open can retry',a
   assert.deepEqual(await readTasks(),rows.slice().reverse())
 })
 
+test('a newer history search can interrupt a summary scan and immediately read the same database',async t=>{
+  reset(t)
+  for(let i=0;i<9;i++)await saveTask({id:String(i),created:i+1,article:{...draft,title:'旧稿 '+i}})
+  const controller=new AbortController()
+  const open=IDBIndex.prototype.openCursor
+  let reads=0
+  t.mock.method(IDBIndex.prototype,'openCursor',function(...args){
+    const cursor=open.apply(this,args)
+    cursor.addEventListener('success',()=>{
+      if(++reads===2)queueMicrotask(()=>controller.abort())
+    })
+    return cursor
+  })
+  await assert.rejects(readHistoryPage(1,{query:'旧稿'},controller.signal),{name:'AbortError'})
+  assert.equal(reads,2)
+  await assert.rejects(readHistoryPage(1,{},controller.signal),{name:'AbortError'})
+  assert.equal((await readHistoryPage(1,{query:'旧稿 5'})).rows[0].id,'5')
+})
+
+test('batched history matches cursor results across equal timestamps, cleanup and the last page',async t=>{
+  reset(t)
+  const records=Array.from({length:390},(_,i)=>({
+    id:'job'+String(i).padStart(4,'0'),created:Math.floor(i/3),cancelledAt:i<150?1:i+1,
+    article:{...draft,title:i%3?'归档':'忽略'}
+  }))
+  for(const row of records)await saveTask(row)
+  const scans=()=>Promise.all([readHistoryPage(1,{query:'归档'}),readHistoryPage(15,{query:'归档'}),
+    readHistoryPage(999,{query:'归档'}),readHistoryPage('cleanup',{page:38,query:'归档'})])
+  const expected=await scans()
+  globalThis.IDBKeyRange=IDBKeyRange
+  t.after(()=>{delete globalThis.IDBKeyRange})
+  const original=IDBIndex.prototype.getAllRecords
+  const batches=t.mock.method(IDBIndex.prototype,'getAllRecords')
+  const cursors=t.mock.method(IDBIndex.prototype,'openCursor')
+  assert.deepEqual(await scans(),expected)
+  assert.equal(expected[0].total,260)
+  assert.equal(expected[2].rows.length,2)
+  assert.equal(cursors.mock.callCount(),1)
+  assert.ok(batches.mock.callCount()<=16&&batches.mock.callCount()>=12)
+  const controller=new AbortController()
+  batches.mock.mockImplementationOnce(function(options){
+    const req=original.call(this,options)
+    req.addEventListener('success',()=>queueMicrotask(()=>controller.abort()))
+    return req
+  })
+  await assert.rejects(readHistoryPage(1,{query:'归档'},controller.signal),{name:'AbortError'})
+  assert.equal((await readHistoryPage(1,{query:'归档'})).total,260)
+})
+
+test('history keeps a content warning in attention until confirmed even across stale window updates',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const saved={state:'created',url:'saved'}
+  const editor={...saved,verificationWarning:'正文待核对'}
+  const task={id:'local-cover',article:{...draft,targets:['baijiahao','juejin']},created:3,juejin:saved,baijiahao:editor}
+  await saveTask(task)
+  const count=async(status,target)=>(await readHistoryPage(1,{status,target})).total
+  assert.equal(await count('attention'),1)
+  assert.equal(await count('unfinished'),1)
+  assert.equal(await count('created'),0)
+  assert.equal(await count('created','juejin'),1)
+  const confirmed={...saved}
+  assert.equal(await saveTaskResult({...task,baijiahao:confirmed},'baijiahao',editor),true)
+  assert.equal(await saveTaskResult(task,'baijiahao',editor),false)
+  assert.equal(await count('created'),1)
+  assert.equal(await count('attention'),0)
+  assert.equal(await count('unfinished'),0)
+})
+
+test('history filters by title and same-platform result before slicing pages without opening snapshots',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const saved={state:'created',url:'saved'}
+  const failed={state:'error',message:'未登录'}
+  const article={...draft,title:'ＬｉｎｋＧｏ 归档',targets:['tencent','juejin']}
+  for(let i=0;i<14;i++)await saveTask({id:'job'+i,created:i,article,tencent:i<12?failed:saved,juejin:i<12?saved:failed})
+  await saveTask({id:'different',created:15,article:{...article,title:'新文章'},tencent:failed,juejin:saved})
+  await saveTask({id:'cancelled',created:16,article,cancelledAt:16})
+  const get=IDBObjectStore.prototype.get
+  t.mock.method(IDBObjectStore.prototype,'get',function(...args){
+    assert.notEqual(this.name,'articles')
+    return get.apply(this,args)
+  })
+  const filter={query:' LINKgo ',target:'tencent',status:'attention'}
+  const [first,end]=await Promise.all([readHistoryPage(1,filter),readHistoryPage(99,filter)])
+  assert.equal(first.total,12)
+  assert.equal(first.last,2)
+  assert.equal(end.page,2)
+  assert.deepEqual([...first.rows,...end.rows].map(row=>row.id),Array.from({length:12},(_,i)=>'job'+(11-i)))
+  assert.deepEqual((await readHistoryPage(1,{...filter,target:'juejin'})).rows.map(row=>row.id),['job13','job12'])
+  assert.equal((await readHistoryPage(1,{...filter,status:'created'})).total,2)
+  assert.equal((await readHistoryPage(1,{status:'created'})).total,0)
+  assert.equal((await readHistoryPage(1,{status:'unfinished'})).total,15)
+  assert.equal((await readHistoryPage(1,{status:'cancelled'})).total,1)
+  assert.deepEqual(await readHistoryPage(6,{query:'无匹配'}),{page:1,last:1,rows:[],total:0})
+  assert.equal((await readHistoryPage('cleanup',filter)).total,16)
+  for(const row of first.rows)await saveTaskResult({...row,tencent:saved},'tencent','error')
+  const smaller=await readHistoryPage(2,filter)
+  assert.equal(smaller.page,1)
+  assert.equal(smaller.total,6)
+  assert.deepEqual(smaller.rows,end.rows)
+})
+
 test('history reads six summaries, skips snapshots on receipt updates and cleans only cancelled pairs',async t=>{
   reset(t)
   globalThis.window=new EventTarget()
   t.after(()=>{delete globalThis.window})
   const rows=Array.from({length:13},(_,i)=>({
     id:'row'+String(i).padStart(2,'0'),created:Math.floor(i/2),article:{...draft,title:'稿件'+i},
-    x:{state:'sending'}
+    x:i===0?preparingDelivery():{state:'sending'}
   }))
   for(const task of rows)await saveTask(task)
   const reads=[]
@@ -299,11 +725,282 @@ test('two live views receive only committed task IDs, including creation and rem
   t.after(()=>{delete globalThis.window})
   const task={id:'shared',article:draft,created:2}
   await saveTask(task)
-  await saveTaskResult({...task,x:{state:'error',message:'check'}},'x')
+  await saveTaskResult({...task,x:{state:'error',message:'check',notSubmitted:true}},'x')
   await cancelTask(task.id)
   await deleteCancelledTasks([task.id])
   await Promise.all(done)
   for(const list of messages){
     assert.deepEqual(list,[false,true,false,false].map(receiptOnly=>({ids:['shared'],receiptOnly})))
   }
+})
+
+test('history discards old Baijiahao cover warnings and keeps the draft link',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const saved={state:'created',url:'saved'}
+  const task={id:'legacy-cover',article:{...draft,targets:['baijiahao']},created:3,
+    baijiahao:{...saved,coverPlacement:'editor',coverWarning:'旧封面提示'}}
+  await saveTask(task)
+  assert.equal((await readHistoryPage(1,{status:'attention'})).total,0)
+  assert.deepEqual((await readHistoryPage(1,{status:'created'})).rows[0].baijiahao,saved)
+  assert.deepEqual((await readTasks(task.id))[0].baijiahao,saved)
+})
+
+test('Baijiahao deduplicates across covers and article copies without blocking other targets',async t=>{
+  reset(t)
+  const targets=['baijiahao','csdn']
+  const {task}=await reserveDelivery(draft,targets)
+  const changed={...draft,id:'copy',cover:'new',excerpt:'编辑后的摘要'}
+  const match={id:task.id,platform:'baijiahao',state:'sending'}
+  assert.deepEqual((await reserveDelivery(changed,targets)).existing,[match])
+  const {task:blog}=await reserveDelivery(changed,['csdn'])
+  assert.equal(blog.article.cover,'new')
+  assert.deepEqual((await reserveDelivery(changed,targets)).existing,[match,{id:blog.id,platform:'csdn',state:'sending'}])
+  assert.ok((await reserveDelivery({...changed,body:'正文已修改'},targets)).task)
+  assert.ok((await reserveDelivery({...changed,title:'另一个标题'},targets)).task)
+  assert.equal((await readTasks(task.id))[0].article.cover,draft.cover)
+})
+
+test('simultaneous Baijiahao cover changes and stale confirmations cannot create duplicate drafts',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const send=(cover,another)=>reserveDelivery({...draft,cover},['baijiahao'],another)
+  const batch=await Promise.all([send('one'),send('two'),send(undefined)])
+  assert.equal(batch.filter(r=>r.task).length,1)
+  const {task}=batch.find(r=>r.task)
+  const receipt={state:'created',url:'saved',verificationWarning:'内容待核对'}
+  await saveTaskResult({...task,baijiahao:receipt},'baijiahao',task.baijiahao)
+  const {existing}=await send('three')
+  assert.equal(existing[0].needsCheck,true)
+  assert.deepEqual((await send('four',existing)).existing,existing)
+  await saveTaskResult({...task,baijiahao:{state:'created',url:'saved'}},'baijiahao',receipt)
+  const checked=await send('five',existing)
+  assert.equal(checked.existing[0].needsCheck,undefined)
+  const next=await Promise.all([send('six',checked.existing),send('seven',checked.existing)])
+  assert.equal(next.filter(r=>r.task).length,1)
+  assert.equal(next.find(r=>r.existing).existing[0].id,next.find(r=>r.task).task.id)
+})
+
+test('v3 indexed records match legacy Baijiahao articles after a cover change without reading unrelated bodies',async t=>{
+  reset(t)
+  await new Promise((resolve,reject)=>{
+    const req=indexedDB.open('linkgo.studio.tasks',3)
+    req.onupgradeneeded=()=>{
+      const store=req.result.createObjectStore('tasks',{keyPath:'id'})
+      for(const key of ['snapshot','created','cancelledAt'])store.createIndex(key,key)
+      store.createIndex('article','article.id')
+      const articles=req.result.createObjectStore('articles')
+      for(const id of ['a','other']){
+        const article={...draft,id,targets:['baijiahao','csdn']}
+        articles.add(article,id)
+        store.add({id,created:1,snapshot:'old',article:{id,title:draft.title,targets:article.targets},
+          baijiahao:{state:'created',url:'saved'},csdn:{state:'created',url:'blog'}})
+      }
+    }
+    req.onsuccess=()=>{req.result.close();resolve()}
+    req.onerror=()=>reject(req.error)
+  })
+  const reads=[]
+  const get=IDBObjectStore.prototype.get
+  t.mock.method(IDBObjectStore.prototype,'get',function(id){
+    if(this.name==='articles')reads.push(id)
+    return get.call(this,id)
+  })
+  const {existing}=await reserveDelivery({...draft,cover:'changed'},['csdn','baijiahao'])
+  assert.deepEqual(existing,[{id:'a',platform:'baijiahao',state:'created'}])
+  assert.deepEqual(reads,['a'])
+  assert.equal((await readTasks('a'))[0].article.cover,draft.cover)
+})
+
+test('cancellation is limited to work that has never left the workbench',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const {task}=await reserveDelivery(draft,['csdn','juejin'])
+  assert.equal(canCancelTask(task),true)
+  for(const csdn of [{state:'created'},{state:'sending'},{state:'waitingEditor'},
+    {state:'error',message:'未确认保存'},preparingDelivery({mode:'repair'}),preparingDelivery({mode:'verify'}),
+    preparingDelivery({confirmedNoDraft:true}),preparingDelivery({},{state:'error',message:'已交付'}),
+    {state:'sending',preparing:{}}]){
+    assert.equal(canCancelTask({...task,csdn}),false)
+  }
+  const handoff={state:'sending',attempt:task.csdn.attempt}
+  assert.ok(await saveTaskResult({...task,csdn:handoff},'csdn',task.csdn))
+  await assert.rejects(cancelTask(task.id),/已有平台开始处理/)
+  assert.ok(await saveTaskResult({...task,csdn:{state:'created',url:'saved'}},'csdn',handoff))
+  assert.equal((await readTasks(task.id))[0].csdn.url,'saved')
+  assert.equal((await readHistoryPage('cleanup')).rows.length,0)
+})
+
+test('cleanup after cancellation cannot revive a delayed handoff or affect a fresh task',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const {task}=await reserveDelivery(draft,['x'])
+  await cancelTask(task.id)
+  await deleteCancelledTasks([task.id])
+  const {task:next}=await reserveDelivery(draft,['x'])
+  const delayed={...task,x:{state:'sending',attempt:task.x.attempt}}
+  assert.equal(await saveTaskResult(delayed,'x',task.x),false)
+  assert.deepEqual(await readTasks(),[next])
+})
+
+test('partial cancellation preserves receipts, unfinished work and the full manuscript until late results arrive',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const {task}=await reserveDelivery(draft,['csdn','juejin','baijiahao'])
+  const created={state:'created',url:'saved'}
+  const sent={state:'sending',attempt:task.juejin.attempt}
+  assert.ok(await saveTaskResult({...task,csdn:created},'csdn',task.csdn))
+  assert.ok(await saveTaskResult({...task,juejin:sent},'juejin',task.juejin))
+  const stopped=await cancelTask(task.id,{platform:'baijiahao',expected:task.baijiahao})
+  assert.deepEqual(stopped.csdn,created)
+  assert.deepEqual(stopped.juejin,sent)
+  assert.deepEqual(stopped.baijiahao,{state:'cancelled'})
+  assert.equal(stopped.cancelledAt,undefined)
+  assert.equal(await saveTaskResult({...task,baijiahao:created},'baijiahao',task.baijiahao),false)
+  assert.equal(await saveTaskResult({...task,baijiahao:created},'baijiahao'),false)
+  assert.equal((await readHistoryPage('cleanup')).rows.length,0)
+  await deleteCancelledTasks([task.id])
+  const count=async(status,target)=>(await readHistoryPage(1,{status,target})).total
+  assert.equal(await count('cancelled'),1)
+  assert.equal(await count('cancelled','baijiahao'),1)
+  assert.equal(await count('unfinished','baijiahao'),0)
+  assert.equal(await count('created','csdn'),1)
+  assert.equal(await count('cancelled','csdn'),0)
+  assert.equal(await count('unfinished'),1)
+  assert.ok(await saveTaskResult({...task,juejin:created},'juejin',sent))
+  assert.equal(await count('unfinished'),0)
+  assert.equal(await count('attention'),0)
+  assert.equal(await count('created'),0)
+  const [after]=await readTasks(task.id)
+  assert.deepEqual(after.article,task.article)
+  assert.deepEqual(after.juejin,created)
+  assert.deepEqual(after.baijiahao,{state:'cancelled'})
+  const {existing}=await reserveDelivery(draft,task.article.targets)
+  assert.deepEqual(existing.map(e=>e.platform),['csdn','juejin'])
+  assert.ok((await reserveDelivery(draft,['baijiahao'])).task)
+})
+
+test('stale per-platform cancellation cannot interrupt a retry, a handoff or a saved draft',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const {task}=await reserveDelivery(draft,['csdn','x'])
+  const retry=preparingDelivery()
+  const stop=expected=>cancelTask(task.id,{platform:'csdn',expected})
+  assert.ok(await saveTaskResult({...task,csdn:retry},'csdn',task.csdn))
+  await assert.rejects(stop(task.csdn),/进度已更新/)
+  const sent={state:'sending',attempt:retry.attempt}
+  assert.ok(await saveTaskResult({...task,csdn:sent},'csdn',retry))
+  await assert.rejects(stop(retry),/进度已更新/)
+  const saved={state:'created',url:'saved'}
+  assert.ok(await saveTaskResult({...task,csdn:saved},'csdn',sent))
+  await assert.rejects(stop(retry),/进度已更新/)
+  assert.deepEqual((await readTasks(task.id))[0].csdn,saved)
+})
+
+test('cancelling all first attempts from different tabs makes only that task eligible for cleanup',async t=>{
+  reset(t)
+  const {task}=await reserveDelivery(draft,['csdn','x'])
+  await Promise.all(task.article.targets.map(platform=>cancelTask(task.id,{platform,expected:task[platform]})))
+  const {rows}=await readHistoryPage('cleanup')
+  assert.deepEqual(rows.map(row=>row.id),[task.id])
+  assert.ok(rows[0].cancelledAt)
+  assert.ok((await reserveDelivery(draft,task.article.targets)).task)
+  await deleteCancelledTasks([task.id])
+  assert.equal((await readTasks()).length,1)
+})
+
+test('cleanup paginates by cancellation time, isolates search and clamps deleted pages',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  for(let i=1;i<=15;i++){
+    const article={...draft,title:(i<=13?'ＬＧ 行走':'其他')+i}
+    await saveTask({id:'c'+i,created:16-i,cancelledAt:100+i,article})
+  }
+  await saveTask({id:'open',created:21,article:{...draft,title:'LG 行走'}})
+  const first=await readHistoryPage('cleanup')
+  assert.equal(first.total,16)
+  assert.deepEqual(first.cleanup,{eligible:15,matched:15})
+  assert.deepEqual(first.rows.map(t=>t.id),['c15','c14','c13','c12','c11','c10'])
+  const end=await readHistoryPage('cleanup',{page:90,query:' lg '})
+  assert.deepEqual(end.cleanup,{eligible:15,matched:13})
+  assert.equal(end.page,3)
+  assert.deepEqual(end.rows.map(task=>task.id),['c1'])
+  await deleteCancelledTasks(['c1','c12'],new Map([['c1',101],['c12',112]]))
+  const after=await readHistoryPage('cleanup',{page:3,query:'行走'})
+  assert.equal(after.page,2)
+  assert.equal(after.rows.length,5)
+  assert.equal(after.cleanup.matched,11)
+  assert.equal((await readTasks('open')).length,1)
+})
+
+test('a stale cleanup confirmation aborts the whole transaction including snapshot deletion',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  await saveTask({id:'still',created:1,cancelledAt:10,article:draft})
+  await saveTask({id:'gone',created:2,cancelledAt:11,article:draft})
+  const expected=new Map([['still',10],['gone',11]])
+  await deleteCancelledTasks(['gone'])
+  await assert.rejects(deleteCancelledTasks([...expected.keys()],expected),/列表已变化/)
+  assert.equal((await readTasks('still'))[0].article.body,draft.body)
+  await assert.rejects(deleteCancelledTasks(['still'],new Map([['still',99]])),/列表已变化/)
+  assert.equal((await readHistoryPage('cleanup')).cleanup.eligible,1)
+})
+
+test('history action filters apply to the same target and keep verification out of login and retry batches',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const article={...draft,targets:['tencent','juejin']}
+  const login={state:'error',message:'请先登录腾讯云'}
+  const receipt={state:'error',reason:'receipt',message:'缺少回执'}
+  const retry={...receipt,resume:{mode:'verify'}}
+  await saveTask({id:'mixed',article,created:1,tencent:login,juejin:receipt})
+  await saveTask({id:'resume',article,created:2,tencent:retry,juejin:preparingDelivery()})
+  await saveTask({id:'cancelled',article,created:3,cancelledAt:4,tencent:login,juejin:receipt})
+  await saveTask({id:'content',created:4,article:{...article,targets:['baijiahao']},baijiahao:{state:'created',verificationWarning:'未核对'}})
+  await saveTask({id:'editor',article,created:5,juejin:{state:'created',editorError:'登录已失效'}})
+  await saveTask({id:'denied',article,created:6,tencent:{state:'error',message:'拒绝保存，请检查权限'}})
+  await saveTask({id:'old',article,created:7,tencent:{state:'error',message:'未确认保存，请核对草稿箱'}})
+  const ids=async(status,target)=>(await readHistoryPage(1,{status,target})).rows.map(task=>task.id)
+  assert.deepEqual(await ids('login'),['editor','mixed'])
+  assert.deepEqual(await ids('login','tencent'),['mixed'])
+  assert.deepEqual(await ids('login','juejin'),['editor'])
+  assert.deepEqual(await ids('verify'),['old','content','mixed'])
+  assert.deepEqual(await ids('verify','juejin'),['mixed'])
+  assert.deepEqual(await ids('verify','tencent'),['old'])
+  assert.deepEqual(await ids('resume'),['resume'])
+  assert.deepEqual(await ids('resume','juejin'),['resume'])
+  assert.deepEqual(await ids('resume','tencent'),['resume'])
+})
+
+test('task observers reread local state on restore and detach all fallback listeners on unmount',async t=>{
+  const original=globalThis.BroadcastChannel
+  globalThis.BroadcastChannel=undefined
+  globalThis.window=new EventTarget()
+  globalThis.document=new EventTarget()
+  t.after(()=>{globalThis.BroadcastChannel=original;delete globalThis.window;delete globalThis.document})
+  const calls=[]
+  const stop=watchTasks(change=>calls.push(change))
+  document.visibilityState='hidden'
+  document.dispatchEvent(new Event('visibilitychange'))
+  window.dispatchEvent(new Event('pageshow'))
+  window.dispatchEvent(new Event('focus'))
+  window.dispatchEvent(new CustomEvent('linkgo-task-receipts',{detail:{ids:['other'],receiptOnly:true}}))
+  assert.equal(calls.length,0)
+  document.visibilityState='visible'
+  document.dispatchEvent(new Event('visibilitychange'))
+  window.dispatchEvent(new Event('focus'))
+  window.dispatchEvent(Object.assign(new Event('pageshow'),{persisted:true}))
+  stop()
+  window.dispatchEvent(new Event('focus'))
+  document.dispatchEvent(new Event('visibilitychange'))
+  assert.deepEqual(calls,Array(3).fill({ids:[],receiptOnly:false}))
 })

@@ -1,0 +1,133 @@
+import {useEffect,useRef,useState} from 'react'
+import {Check,ChevronRight,Folder as FolderIcon,X} from 'lucide-react'
+import type {Destination,DocumentPlatform,Draft} from './data'
+import {documentAccess,listFolders,type Folder} from './documentAccess'
+import {isTarget,targets} from './deliveryTargets'
+
+const key=(platform:DocumentPlatform,account:string)=>'linkgo.location.'+platform+'.'+account
+
+function LocationPicker({platform,choose}:{platform:DocumentPlatform,choose:(value?:Destination)=>void}){
+  const yuque=platform==='yuque'
+  const [account,setAccount]=useState('')
+  const [items,setItems]=useState<Folder[]>([])
+  const [path,setPath]=useState<Folder[]>([])
+  const [saved,setSaved]=useState<Destination>()
+  const [loading,setLoading]=useState(true)
+  const [error,setError]=useState('')
+  const [selected,setSelected]=useState<Destination>()
+  const request=useRef<AbortController|null>(null)
+  function select(value?:Destination){setSelected(value);choose(value)}
+  async function load(next:Folder[]=[],useSaved=false){
+    request.current?.abort()
+    request.current=new AbortController()
+    const {signal}=request.current
+    setLoading(true)
+    setError('')
+    setSaved(undefined)
+    select()
+    try{
+      const {account:identity,folders}=await listFolders(platform,next.at(-1)?.id,signal)
+      if(signal.aborted)return
+      if(next.length&&identity!==account)throw Error('账号已切换，请刷新保存位置')
+      setAccount(identity)
+      setItems(folders)
+      setPath(next)
+      if(!next.length&&useSaved){
+        let last:Destination|undefined
+        try{last=JSON.parse(localStorage.getItem(key(platform,identity))||'null')}catch{/* Storage is optional. */}
+        const matched=folders.find(f=>f.id===last?.id)
+        if(last?.account===identity&&matched){
+          if(yuque&&last.parent){
+            const sub=await listFolders(platform,matched.id,signal)
+            if(signal.aborted)return
+            const group=sub.folders.find(f=>f.id===last?.parent)
+            if(!group||sub.account!==identity)return
+            const value={account:identity,id:matched.id,parent:group.id,label:matched.name+' / '+group.name}
+            setSaved(value)
+            select(value)
+          }else{
+            const value={account:identity,id:matched.id,label:matched.name}
+            setSaved(value)
+            select(value)
+          }
+        }
+      }
+      if(next.length){
+        const folder=next.at(-1)!
+        select({account:identity,id:folder.id,label:next.map(f=>f.name).join(' / ')})
+      }
+    }catch(e){
+      if(!signal.aborted)setError(e instanceof Error&&e.name!=='TimeoutError'?e.message:'保存位置读取失败，请刷新重试')
+    }finally{if(!signal.aborted)setLoading(false)}
+  }
+  useEffect(()=>{void load([],true);return ()=>request.current?.abort()},[])
+  async function disconnect(){
+    select()
+    setLoading(true)
+    try{
+      await documentAccess('disconnect')
+      if(request.current?.signal.aborted)return
+      setAccount('')
+      void load()
+    }catch{
+      if(request.current?.signal.aborted)return
+      setLoading(false)
+      setError('飞书断开失败')
+    }
+  }
+  return <section className="doc-place">
+    <div className="doc-name"><strong>{targets[platform].name}</strong>
+      {!loading&&!yuque&&account&&!items.some(f=>f.id==='personal-drive')&&!error&&<button onClick={disconnect}>断开连接</button>}
+      <button disabled={loading} onClick={()=>load([],true)}>刷新</button></div>
+    {loading?<p>读取保存位置…</p>:error?<p role="alert">{error}
+      {/登录/.test(error)&&<a href={error.includes('飞书个人')?'https://my.feishu.cn/drive/home/':targets[platform].login} target="_blank" rel="noreferrer">{yuque?'登录语雀':'连接飞书'}</a>}
+      {/扩展|0\.6\.10/.test(error)&&<a href="/downloads/linkgo-extension.zip" download>下载扩展</a>}</p>:
+      saved?<div className="doc-name"><span>{saved.label}</span><button onClick={()=>{setSaved(undefined);select()}}>更改</button></div>:
+      <>
+        {path.length>0&&<button className="doc-path" onClick={()=>load(path.slice(0,-1))}>‹ 返回 · {path.map(f=>f.name).join(' / ')}</button>}
+        <div className="doc-folders">
+          {yuque&&!!path.length&&<button aria-pressed={selected?.id===path[0].id&&!selected.parent} onClick={()=>select({account,id:path[0].id,label:path[0].name})}>知识库根目录{selected?.id===path[0].id&&!selected.parent&&<Check size={15}/>}</button>}
+          {yuque&&!path.length&&!items.length&&<p>请先在语雀打开一个个人私密知识库，再刷新列表。</p>}
+          {items.map(folder=>{
+            const group=yuque&&path.length>0
+            const active=(group?selected?.parent:selected?.id)===folder.id
+            return <div key={folder.id} className="doc-row">
+              <button aria-pressed={active} onClick={()=>select({account,...(group?{id:path[0].id,parent:folder.id}:{id:folder.id}),label:[...path,folder].map(f=>f.name).join(' / ')})}>
+                <FolderIcon size={16}/><span>{folder.name}</span>{active?<Check size={15}/>:null}
+              </button>
+              {!group&&folder.id!=='root'&&folder.id!=='personal-drive'&&<button aria-label={'进入'+folder.name} onClick={()=>load([...path,folder])}><ChevronRight size={16}/></button>}
+            </div>
+          })}
+          {!yuque&&path.length>0&&<button aria-pressed={selected?.id===path.at(-1)?.id} onClick={()=>select({account,id:path.at(-1)!.id,label:path.map(f=>f.name).join(' / ')})}>保存到当前文件夹{selected?.id===path.at(-1)?.id&&<Check size={15}/>}</button>}
+        </div>
+      </>}
+  </section>
+}
+
+export function DocumentDestinations({article,close,confirm}:{article:Draft,close:()=>void,confirm:(article:Draft)=>void}){
+  const modal=useRef<HTMLDialogElement>(null)
+  const platforms=article.targets.filter((id):id is DocumentPlatform=>id==='yuque'||id==='feishu')
+  const [selected,setSelected]=useState<NonNullable<Draft['destinations']>>({})
+  useEffect(()=>{modal.current?.showModal()},[])
+  const ready=platforms.every(id=>selected[id])
+  const remaining=article.targets.filter(isTarget).filter(id=>(id!=='yuque'&&id!=='feishu')||!!selected[id])
+  function submit(){
+    const destinations:NonNullable<Draft['destinations']>={}
+    for(const platform of platforms){
+      const value=selected[platform]
+      if(!value)continue
+      destinations[platform]=value
+      try{localStorage.setItem(key(platform,value.account),JSON.stringify(value))}catch{/* Preferences are optional. */}
+    }
+    confirm({...article,targets:remaining,destinations})
+  }
+  return <dialog ref={modal} className="duplicate doc-locations" onCancel={close} aria-labelledby="doc-heading">
+    <div className="modal-head"><h2 id="doc-heading">保存位置</h2><button aria-label="关闭" onClick={close}><X size={18}/></button></div>
+    <p className="muted">{platforms.includes('yuque')&&'选择语雀个人私密知识库，或展开选择分组。'}{platforms.includes('feishu')&&'飞书文档沿用所选文件夹的访问权限。'}</p>
+    {platforms.map(platform=><LocationPicker key={platform} platform={platform} choose={value=>setSelected(current=>({...current,[platform]:value}))}/>)}
+    <button className="primary" disabled={!ready} onClick={submit}>确认并继续</button>
+    {!ready&&remaining.length>0&&<button className="text-action" onClick={submit}>
+      仅分发到{remaining.length===1?targets[remaining[0]].name:'已就绪的 '+remaining.length+' 个平台'}
+    </button>}
+  </dialog>
+}

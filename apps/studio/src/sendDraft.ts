@@ -1,30 +1,33 @@
+import {documentAccess} from './documentAccess'
+import {isTarget} from './deliveryTargets'
+import {extensionId,runtimeApi,sendExtensionMessage,type Reply} from './extensionClient'
 import {cleanBody, type Draft} from './data'
-import {fetchSourceImage,type CapturedArticle} from './sourceArticle'
+import {fetchSourceImage} from './sourceArticle'
 import {isArticleCdn} from '../../extension/articleCdn.mjs'
-import {checkHeadingStructure,distributionMarkdown,renderDraftBody} from './markdown'
+import {assetMarker,checkHeadingStructure,coverMarkdown,distributionMarkdown,renderDraftBody,renderedMathMarkdown,startsWithCover} from './markdown'
+import {GlyphsRequired} from './formulaGlyphs'
 import {hasFormula} from './formulaSyntax'
-import {reportProgress,type DeliveryProgress} from './deliveryProgress'
+import {progressDeadline,reportProgress,type DeliveryProgress} from './deliveryProgress'
 import {withDeliverySession} from './deliverySession'
-import {baijiahaoReceipt,preparingDelivery,reserveDelivery,saveTaskResult,type DeliveryOptions,type ExistingTarget,type DeliveryResult,type Target,type LocalTask,type TaskSummary} from './tasks'
+import {PendingReceipt,readJobStatus,savedDraft,fallbackCover,saveDetachedResult,syncWaitingCto} from './deliveryReceipts'
+import {awaitingReceipt,canVerifyResult,receiptMessages,baijiahaoReceipt,confirmedDraft,isUnsubmitted,preparingDelivery,requiresDraftId,reserveDelivery,saveTaskResult,type DeliveryOptions,type ExistingTarget,type DeliveryResult,type Target,type LocalTask} from './tasks'
 
-type Reply = {version?:string,socialRepair?:boolean,coverWarning?:string,baijiahaoCoverTab?:boolean,baijiahaoCover?:boolean,verificationWarning?:string,baijiahaoReadback?:boolean,lookupOnly?:boolean,waitForEditor?:boolean,deliveryJobs?:boolean,zhihuCover?:boolean,coverPlacement?:"native"|"firstImage"|"pending"|"editor",data?:string,mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:Reply,unknown?:boolean}
-type StreamMessage={progress?:DeliveryProgress,result?:Reply}
-type ExtensionPort={
-  postMessage:(message:unknown)=>void
-  disconnect:()=>void
-  onMessage:{addListener:(listener:(message:StreamMessage)=>void)=>void}
-  onDisconnect:{addListener:(listener:()=>void)=>void}
-}
-type ExtensionRuntime = {
-  connect?:(id:string,options:{name:string})=>ExtensionPort
-  sendMessage:(id:string,message:unknown,callback:(result?:Reply)=>void)=>void
-  lastError?:{message?:string}
+export {detachedReceiptReader,syncDetachedDelivery,syncWaitingCto} from './deliveryReceipts'
+export {awaitingReceipt,failureKind,needsLogin,extensionIssue} from './tasks'
+const {missingStart,missingResult,lostConnection,stalled,invalidStatus,missingStored,missingWechat}=receiptMessages
+
+const pngTargets=new Set<Target>(['yuque','feishu','weibo','bilibili','oschina','douyin','x','wechat','volcengine','primebot','tencent','csdn','toutiao','baijiahao','infoq','xiaohongshu'])
+type ImageScale=0|1|2
+const imageConcurrency=4
+function imageScale(src:string,platform:Target,formula:boolean):ImageScale{
+  if(!/^data:image\/svg\+xml[;,]/i.test(src)||!pngTargets.has(platform))return 0
+  return formula&&platform!=='douyin'&&platform!=='x'?1:2
 }
 
-async function imageSource(src:string,platform:Target,isFormula:boolean){
-  if(['oschina','douyin','x','wechat','volcengine','primebot','tencent','csdn','toutiao','baijiahao','infoq','xiaohongshu'].includes(platform) && src.startsWith('data:image/svg+xml')){
+async function imageSource(src:string,scale:ImageScale){
+  if(scale){
     const {imageFile}=await import('./sendWechat')
-    const blob=await imageFile(src,isFormula&&platform!=='douyin'&&platform!=='x'?1:2)
+    const blob=await imageFile(src,scale)
     if(typeof blob!=='string')return readImage(blob)
   }
   const url=new URL(src,location.href)
@@ -32,262 +35,222 @@ async function imageSource(src:string,platform:Target,isFormula:boolean){
     return readImage(await fetchSourceImage(url.href,AbortSignal.timeout(22000)))
   }
   if(url.origin!==location.origin)return url.href
-  const response=await fetch(url)
+  const response=await fetch(url,{signal:AbortSignal.timeout(22000)})
   if(!response.ok)throw new Error('无法读取稿件图片')
   const blob=await response.blob()
-  if(!blob.type.startsWith('image/'))throw new Error('稿件包含无法读取的图片')
+  if(!blob.type.startsWith('image/')||!blob.size)throw new Error('稿件包含无法读取的图片')
   return readImage(blob)
 }
-// Share local file reads within this one immutable snapshot. Rasterization of
-// formulas depends on the target, so SVG variants must stay separate.
+// Share only byte-identical outputs within one immutable task. Keep original
+// SVGs, natural-size formulas and double-size PNGs in separate caches.
 export function taskImages(read=imageSource){
-  const files=new Map<string,Promise<string>>()
+  const variants=Array.from({length:3},()=>new Map<string,Promise<string>>())
   // One limit for the whole task, including platform-specific SVG canvases.
   const waiting:Array<()=>void>=[]
   let active=0
-  async function prepare(src:string,platform:Target,formula:boolean){
-    if(active===4)await new Promise<void>(resume=>waiting.push(resume))
+  async function prepare(src:string,scale:ImageScale){
+    if(active===imageConcurrency)await new Promise<void>(resume=>waiting.push(resume))
     else active++
-    try{return await read(src,platform,formula)}
+    try{return await read(src,scale)}
     finally{
       const next=waiting.shift()
       if(next)next()
       else active--
     }
   }
-  return (src:string,platform:Target,formula:boolean)=>{
-    if(src.startsWith('data:image/svg+xml'))return prepare(src,platform,formula)
+  function cached(src:string,scale:ImageScale){
+    const files=variants[scale]
     let pending=files.get(src)
     if(!pending){
-      pending=prepare(src,platform,formula)
+      pending=prepare(src,scale).catch(error=>{
+        files.delete(src)
+        throw error
+      })
       files.set(src,pending)
     }
     return pending
   }
+  return async (src:string,platform:Target,formula:boolean)=>{
+    const scale=imageScale(src,platform,formula)
+    const source=await cached(src,scale)
+    // Local image URLs are content hashes without an extension. The real
+    // MIME type is known only after reading the file. Release the original
+    // read slot before queueing a conversion, even with four SVGs in flight.
+    if(!scale&&source!==src){
+      const actual=imageScale(source,platform,formula)
+      if(actual)return cached(source,actual)
+    }
+    return source
+  }
+}
+
+// Claim work incrementally. If a target fails, stop scheduling its remaining
+// images without cancelling shared reads still needed by other destinations.
+async function preparePictures<T>(markers:Map<string,string>,prepare:(entry:[string,string])=>Promise<T>){
+  const entries=markers.entries()
+  const results:T[]=[]
+  let index=0,stopped=false
+  async function consume(){
+    while(!stopped){
+      const entry=entries.next()
+      if(entry.done)return
+      const position=index++
+      try{results[position]=await prepare(entry.value)}
+      catch(error){stopped=true;throw error}
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(markers.size,imageConcurrency)},consume))
+  return results
 }
 function readImage(blob:Blob){
   return new Promise<string>((resolve,reject)=>{
     const reader=new FileReader()
     reader.onload=()=>resolve(String(reader.result))
     reader.onerror=()=>reject(reader.error)
+    reader.onabort=()=>reject(new DOMException('图片读取已取消','AbortError'))
     reader.readAsDataURL(blob)
   })
 }
 
-export const targets={
-  oschina:{name:'开源中国',login:'https://www.oschina.net/home/login?goto_page=https%3A%2F%2Fmy.oschina.net%2F',editor:'https://my.oschina.net'},
-  douyin:{name:'抖音',login:'https://creator.douyin.com/',editor:'https://creator.douyin.com'},
-  x:{name:'X',login:'https://x.com/i/flow/login',editor:'https://x.com'},
-  baijiahao:{name:'百家号',login:'https://baijiahao.baidu.com/builder/theme/bjh/login',editor:'https://baijiahao.baidu.com'},
-  toutiao:{name:'头条号',login:'https://mp.toutiao.com/auth/page/login',editor:'https://mp.toutiao.com'},
-  volcengine:{name:'火山引擎开发者社区',login:'https://developer.volcengine.com/signin/login?redirectURI=%2Farticles%2Fdraft',editor:'https://developer.volcengine.com'},
-  primebot:{name:'启元机器人开发者社区',login:'https://dev.primebot.com/api/auth/atomgit/authorize?callback=https%3A%2F%2Fdev.primebot.com%2Fsubmit%2Farticle%3Fsource%3Dlearn',editor:'https://dev.primebot.com'},
-  huawei:{name:'华为云开发者社区',login:'https://huaweicloud.atomgit.com/login',editor:'https://huaweicloud.atomgit.com'},
-  aliyun:{name:'阿里云开发者社区',login:'https://account.aliyun.com/login/login.htm?oauth_callback=https%3A%2F%2Fdeveloper.aliyun.com%2F',editor:'https://developer.aliyun.com'},
-  wechat:{name:'微信公众号',login:'https://mp.weixin.qq.com/',editor:'https://mp.weixin.qq.com'},
-  csdn:{name:'CSDN',login:'https://passport.csdn.net/login',editor:'https://editor.csdn.net'},
-  juejin:{name:'掘金',login:'https://juejin.cn/login',editor:'https://juejin.cn'},
-  tencent:{name:'腾讯云开发者社区',login:'https://cloud.tencent.com/login',editor:'https://cloud.tencent.com'},
-  '51cto':{name:'51CTO',login:'https://home.51cto.com/index?reback=https%3A%2F%2Fblog.51cto.com%2F',editor:'https://blog.51cto.com'},
-  infoq:{name:'InfoQ',login:'https://account.geekbang.org/infoq/login?redirect=https%3A%2F%2Fxie.infoq.cn%2F',editor:'https://xie.infoq.cn'},
-  zhihu:{name:'知乎',login:'https://www.zhihu.com/signin',editor:'https://zhuanlan.zhihu.com'},
-  xiaohongshu:{name:'小红书',login:'https://creator.xiaohongshu.com/login',editor:'https://creator.xiaohongshu.com'},
-}
-export function isTarget(id:string):id is Target{return Object.hasOwn(targets,id)}
-type ExtensionStatus={state:'connected',version?:string,socialRepair:boolean,baijiahaoCoverTab:boolean,baijiahaoCover:boolean,baijiahaoReadback:boolean,platforms:string[],deliveryJobs:boolean,zhihuCover:boolean,quietDelivery:boolean,backgroundDelivery:boolean,progressStream:boolean,wechatJobs:boolean,wechatEditor:boolean,wechatPageSave:boolean}|{state:'unreachable'}|{state:'wrongPage'}
-const extensionId='egkcbefkcbmbenjgccnggaadcpfejplj'
-const runtimeApi=()=>(window as Window & {chrome?:{runtime?:ExtensionRuntime}}).chrome?.runtime
-function sendExtensionMessage(message:unknown,connectionError:string){
-  const runtime=runtimeApi()
-  return new Promise<Reply>((resolve,reject)=>{
-    if(!runtime?.sendMessage){reject(new Error(connectionError));return}
-    runtime.sendMessage(extensionId,message,reply=>{
-      if(runtime.lastError||!reply)reject(new Error(/message length|message size/i.test(runtime.lastError?.message||'')?'稿件超过扩展单次传输大小限制':connectionError))
-      else if(reply.error)reject(new Error(reply.error))
-      else resolve(reply)
-    })
-  })
-}
-export function rememberStudio(){
-  if(window.top===window&&['http://127.0.0.1:5176','http://localhost:5176'].includes(location.origin)){
-    void sendExtensionMessage({type:'studioReady'},'工作台未连接扩展').catch(()=>{})
-  }
-}
-export async function readSourceArticle(ticket:string){
-  const response=await sendExtensionMessage({type:'readArticle',ticket},'无法连接 LinkGo 扩展，请重新打开原文导入')
-  const {article}=response as Reply & {article?:CapturedArticle}
-  if(!article)throw new Error('扩展没有返回文章内容，请回到原文重新读取')
-  return article
-}
-export function finishImport(ticket:string){
-  return sendExtensionMessage({type:'articleImported',ticket},'无法清理暂存记录')
-}
-export async function readNotionImage(url:string,blockId:string,spaceId:string){
-  const reply=await sendExtensionMessage({type:'importNotionImage',url,blockId,spaceId},'读取受限图片需要 LinkGo 扩展')
-  if(!reply.data?.startsWith('data:image/'))throw new Error('未收到 Notion 原图')
-  return reply.data
-}
+type ExtensionStatus={state:'connected',version?:string,infoqReadback:boolean,redReadback:boolean,infoqImageRepair?:boolean,socialRepair:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,baijiahaoHint:boolean,baijiahaoReadback:boolean,platforms:string[],deliveryJobs:boolean,zhihuCover:boolean,quietDelivery:boolean,backgroundDelivery:boolean,progressStream:boolean,wechatJobs:boolean,wechatEditor:boolean,wechatPageSave:boolean}|{state:'unreachable'}|{state:'wrongPage'}
 const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
-// Only status reads can time out here. A slow draft write must never be
-// repeated just because the workbench stopped receiving progress.
-async function readJobStatus(taskId:string,platform:Target,signal?:AbortSignal){
-  signal?.throwIfAborted()
-  const message={type:platform==='wechat'?'wechatStatus':'deliveryStatus',taskId,platform}
-  let timeout:ReturnType<typeof setTimeout>|undefined
-  let cancel:()=>void=()=>{}
-  const deadline=new Promise<never>((_,reject)=>{
-    cancel=()=>reject(signal?.reason)
-    signal?.addEventListener('abort',cancel,{once:true})
-    timeout=setTimeout(()=>reject(new Error('读取任务回执超时')),8000)
-  })
-  try{
-    const status=await Promise.race([sendExtensionMessage(message,'暂时无法读取任务回执'),deadline])
-    signal?.throwIfAborted()
-    return status
-  }finally{
-    clearTimeout(timeout)
-    signal?.removeEventListener('abort',cancel)
-  }
-}
-
-async function readReceipt(taskId:string,platform:Target,onProgress:(value:DeliveryProgress)=>void):Promise<Reply|null>{
+async function readReceipt(taskId:string,platform:Target,onProgress:(value:DeliveryProgress)=>void,attempt?:string):Promise<Reply|null>{
   let interruptions=0
-  let last='',since=Date.now()
+  const stale=progressDeadline()
   for(;;){
     let status:Reply
     try{
-      status=await readJobStatus(taskId,platform)
-      interruptions=0
-    }catch{
-      if(++interruptions>=3)throw new Error('分发回执暂时不可用，请恢复扩展连接后核对结果')
+      status=await readJobStatus(taskId,platform,undefined,attempt)
+    }catch(error){
+      if(++interruptions>=3)throw error instanceof PendingReceipt?error:new PendingReceipt(lostConnection)
       await pause(1000)
       continue
     }
     if(status.result)return status.result
-    if(status.unknown)return null
-    if(!status.progress)throw new Error('分发任务回执格式无效')
-    const step=JSON.stringify(status.progress)
-    if(step!==last){last=step;since=Date.now()}
+    // On handoff the worker may briefly have no visible record. Only poll
+    // status, and share the retry limit with transport errors so alternating
+    // failures cannot keep the controls locked. Manual checks stay immediate.
+    if(status.unknown){
+      if(!attempt||++interruptions>=3)return null
+      await pause(1000)
+      continue
+    }
+    interruptions=0
+    if(!status.progress)throw new PendingReceipt(invalidStatus)
     // Never re-submit on timeout. A later Check can still read the result.
-    if(status.progress.percent>=80 && Date.now()-since>180000)
-      throw new Error('平台长时间未返回保存结果，请核对草稿箱')
+    if(stale(status.progress))throw new PendingReceipt(stalled,status.progress)
     onProgress(status.progress)
     await pause(750)
   }
 }
-async function sendJob(message:{taskId:string,platform:Target,confirmedNoDraft:boolean},onProgress:(value:DeliveryProgress)=>void){
+async function sendJob(message:{taskId:string,platform:Target,attempt?:string,confirmedNoDraft:boolean},onProgress:(value:DeliveryProgress)=>void){
   let startError:unknown
   const {taskId,platform}=message
-  try{await sendExtensionMessage({...message,type:platform==='wechat'?'wechatStart':'deliveryStart'},'扩展没有确认接收分发任务')}
-  catch(error){startError=error}
-  const result=await readReceipt(taskId,platform,onProgress)
-  if(!result)throw startError??new Error('未收到任务回执，请先核对平台草稿箱')
-  if(result.error&&!result.waitForEditor)throw new Error(result.error)
+  // The worker may accept a job even when its acknowledgement is lost.
+  // After the deadline only query its receipt, never post the body again.
+  try{
+    await sendExtensionMessage({...message,type:platform==='wechat'?'wechatStart':'deliveryStart'},missingStart,
+      {timeoutMs:10000,timeoutMessage:missingStart})
+  }catch(error){startError=error}
+  const result=await readReceipt(taskId,platform,onProgress,message.attempt)
+  if(!result){
+    if(startError instanceof Error&&startError.message!==missingStart)throw startError
+    throw new PendingReceipt(startError?missingStart:missingResult)
+  }
+  if(result.error&&!result.waitForEditor&&!result.hasDraftId&&!result.candidateId)throw new Error(result.error)
   return result
 }
-// A reload loses the page's progress listener but the extension can still
-// finish the job. Read only its existing receipt, never initiate a delivery.
-export async function syncDetachedDelivery(task:LocalTask|TaskSummary,platform:Target,signal?:AbortSignal){
-  const pending=task[platform]
-  if(pending?.state==='sending'&&pending.preparing)return
-  const reply=await readJobStatus(task.id,platform,signal)
-  if(!reply.result)return reply.progress
-  const receipt=reply.result
-  let result:DeliveryResult
-  if(platform==='51cto'&&receipt.waitForEditor){
-    result={state:'waitingEditor',lookupOnly:receipt.lookupOnly,message:receipt.error||'等待写作页恢复'}
-  }else if(receipt.error){
-    result={state:'error',message:receipt.error}
-  }else{
-    result=savedDraft(receipt,platform)
-    if('hasCover' in task?task.hasCover:task.article.cover)result.coverPlacement=receipt.coverPlacement??(['wechat','juejin','primebot','huawei','toutiao'].includes(platform)?'native':'firstImage')
-  }
-  await saveTaskResult({...task,[platform]:result},platform,pending?.state==='sending'?pending:'sending')
-}
-
-export async function syncWaitingCto(task:LocalTask|TaskSummary,signal?:AbortSignal){
-  if(task['51cto']?.state!=='waitingEditor')return
-  const id=task.id
-  const status=await readJobStatus(id,'51cto',signal)
-  if(status.progress)return status.progress
-  if(status.result?.waitForEditor)return
-  let result:DeliveryResult
-  if(status.result?.url){
-    result=savedDraft(status.result,'51cto')
-    if('hasCover' in task?task.hasCover:task.article.cover)result.coverPlacement='firstImage'
-  }else result={state:'error',message:status.result?.error||'未收到草稿回执，请核对平台草稿箱'}
-  await saveTaskResult({...task,'51cto':result},'51cto','waitingEditor')
-}
 export async function stopWaitingCto(task:LocalTask){
-  await sendExtensionMessage({type:'ctoCancelWait',platform:'51cto',taskId:task.id},'无法停止等待，请检查扩展连接')
+  const waiting=task['51cto']
+  if(task.cancelledAt||waiting?.state!=='waitingEditor')return
+  await sendExtensionMessage({type:'ctoCancelWait',platform:'51cto',taskId:task.id,attempt:waiting.attempt,lookupOnly:!!waiting.lookupOnly},'无法停止等待，请检查扩展连接',
+    {timeoutMs:15000,timeoutMessage:'未收到停止等待的确认，请先核对任务状态'})
   await syncWaitingCto(task)
 }
+function expectedReceipt(previous?:DeliveryResult){
+  return previous?.state==='cancelled'?previous.state:previous??null
+}
+// A detached job already has a passive monitor. A manual check should not
+// hold its action buttons for another full upload timeout.
+async function checkReceipt(task:LocalTask,platform:Target){
+  const previous=task[platform]
+  if(previous?.state==='sending'||awaitingReceipt(previous)){
+    const attempt=previous?.state==='sending'?previous.attempt:previous?.state==='error'?previous.receiptAttempt:undefined
+    const status=await readJobStatus(task.id,platform,undefined,attempt)
+    if(status.progress)throw new Error('平台仍在处理，工作台会继续核对结果')
+    return status.result??null
+  }
+  return readReceipt(task.id,platform,value=>reportProgress(task.id,platform,value))
+}
+
 export async function recoverWechatTask(task:LocalTask){
   const previous=task.wechat
-  if(previous?.state==='sending'&&previous.preparing)return
-  const expected=previous?.state==='sending'?previous:previous?.state??null
+  if(task.cancelledAt||previous?.state==='cancelled'||previous?.state==='sending'&&previous.preparing)return
+  const expected=expectedReceipt(previous)
   const extension=await checkExtension()
   if(extension.state==='wrongPage')throw new Error('请在独立标签页打开本机 5176 端口的工作台')
   if(extension.state==='unreachable')throw new Error('工作台尚未连上扩展，请刷新当前标签页后重试')
   if(!extension.wechatJobs||!extension.wechatEditor)throw new Error('当前加载的扩展不支持公众号回执和编辑页，请加载 LinkGo 0.3.5 或更高版本')
   try{
-    const reply=await readReceipt(task.id,'wechat',value=>reportProgress(task.id,'wechat',value))
+    const reply=await checkReceipt(task,'wechat')
     if(reply?.error){
       await saveTaskResult({...task,wechat:{state:'error',message:reply.error}},'wechat',expected)
       return
     }
     if(!reply?.mediaId){
-      const message='扩展没有这条任务的回执，请先核对公众号草稿箱'
+      const message=missingWechat
       if(task.wechat?.state!=='sending')throw new Error(message)
-      await saveTaskResult({...task,wechat:{state:'error',message}},'wechat',task.wechat)
+      await saveTaskResult({...task,wechat:{state:'error',message,reason:'receipt',receiptAttempt:task.wechat.attempt}},'wechat',task.wechat)
       return
     }
     const recovered:LocalTask={...task,wechat:{state:'created',mediaId:reply.mediaId,coverPlacement:task.article.cover?'native':undefined}}
     await saveTaskResult(recovered,'wechat',expected)
   }finally{reportProgress(task.id,'wechat')}
 }
-function savedDraft(reply:Reply,platform:Target):Extract<DeliveryResult,{state:'created'}>{
-  if((platform==='douyin'||platform==='x')&&reply.mediaId?.startsWith(platform+'-'))return {state:'created',mediaId:reply.mediaId}
-  if((platform==='wechat'||platform==='xiaohongshu')&&reply.mediaId)return {state:'created',mediaId:reply.mediaId}
-  if(reply.url){
-    if(platform==='baijiahao'){
-      const url=new URL(reply.url)
-      const id=url.searchParams.get('article_id')
-      if(url.origin!==targets.baijiahao.editor||url.pathname!=='/builder/rc/edit'||url.searchParams.get('type')!=='news'||!id||!/^[1-9]\d{0,24}$/.test(id))throw new Error('百家号草稿编辑地址无效')
-      return {state:'created',url:targets.baijiahao.editor+'/builder/rc/edit?type=news&article_id='+id,verificationWarning:reply.verificationWarning,coverWarning:reply.coverWarning}
-    }
-    const origin=new URL(reply.url).origin
-    if(origin===targets[platform].editor||platform==='tencent'&&origin==='https://developer.cloud.tencent.com')return {state:'created',url:reply.url}
-  }
-  throw new Error('未收到草稿编号，请核对平台草稿箱')
+export function checkableTargets(task:LocalTask){
+  if(task.cancelledAt)return []
+  return [...new Set(task.article.targets.filter(isTarget))].filter(platform=>{
+    return canVerifyResult(platform,task[platform])
+  })
 }
-export async function repairBaijiahaoCover(task:LocalTask,openOnly=false){
-  const saved=task.baijiahao
-  if(saved?.state!=='created'||!saved.url||!task.article.cover||saved.coverPlacement==='native')return
-  const extension=await checkExtension()
-  if(extension.state!=='connected'||!extension.baijiahaoCoverTab)throw new Error('请重新加载 LinkGo 扩展后再补封面')
-  const source=await imageSource(task.article.cover,'baijiahao',false)
-  const reply=await sendExtensionMessage({type:'baijiahaoCover',openOnly,taskId:task.id,url:saved.url,title:task.article.title,source},'未收到封面保存结果，请先查看原草稿')
-  if(reply.url!==saved.url||reply.coverPlacement!=='native'&&reply.coverPlacement!=='editor')throw new Error('未确认独立封面已保存')
-  await saveTaskResult({...task,baijiahao:{...saved,coverPlacement:reply.coverPlacement,coverWarning:reply.coverWarning}},'baijiahao','created')
+
+// Only consult stored receipts and read-only adapters. Never replay an
+// interrupted write or invoke a repair as part of a group check.
+export async function verifyPending(task:LocalTask,run:(target:Target,verify:()=>Promise<unknown>)=>Promise<unknown>,scope?:readonly Target[]){
+  const checks=checkableTargets(task).filter(id=>!scope||scope.includes(id)).map(platform=>run(platform,()=>recoverDelivery(task,platform)))
+  const results=await Promise.allSettled(checks)
+  for(const result of results)if(result.status==='rejected')throw result.reason
 }
-export async function recoverDelivery(task:LocalTask,platform:Target,openOnly=false){
+
+export async function recoverDelivery(task:LocalTask,platform:Target,openOnly=false,candidateId?:string,waitForCandidate=false){
   const previous=task[platform]
-  if(previous?.state==='sending'&&previous.preparing)return
+  if(task.cancelledAt||previous?.state==='cancelled'||previous?.state==='sending'&&previous.preparing)return
+  if(platform==='baijiahao'&&!openOnly&&(previous?.state==='error'||previous?.state==='sending')){
+    candidateId??=previous.candidateId
+  }
   if(platform==='wechat')return recoverWechatTask(task)
   const extension=await checkExtension()
   if(openOnly&&(extension.state!=='connected'||!extension.baijiahaoReadback))return
   if(extension.state!=='connected'||!extension.deliveryJobs)throw new Error('读取平台回执需要连接新版 LinkGo 扩展')
+  if(candidateId&&!extension.baijiahaoHint)throw Error('请重新加载 LinkGo 0.6.25 或更新版本后核对')
   try{
-    const receipt=await readReceipt(task.id,platform,value=>reportProgress(task.id,platform,value))
+    const receipt=await checkReceipt(task,platform)
     if(!receipt&&platform==='zhihu'&&task.zhihu?.state==='error')throw new Error('当前没有可核对的知乎分发回执，已保留上次结果')
-    if(['oschina','douyin','x','juejin','xiaohongshu','infoq','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform)&&(!receipt||receipt.error||platform==='baijiahao'&&receipt.verificationWarning)&&task.article.targets.includes(platform)){
-      return await deliver({...task},platform,{mode:'verify',openOnly})
+    if(['yuque','feishu','weibo','bilibili','oschina','douyin','x','juejin','xiaohongshu','infoq','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform)&&(!receipt||receipt.error||platform==='baijiahao'&&receipt.verificationWarning)&&task.article.targets.includes(platform)){
+      const hint=candidateId??receipt?.candidateId
+      return await deliver({...task},platform,{mode:'verify',openOnly,...(receipt?.hasDraftId?{requireDraftId:true}:
+        hint!==undefined?{candidateId:hint,waitForCandidate}:{})})
     }
-    const result:DeliveryResult=!receipt||receipt.error?
-      {state:'error',message:receipt?.error||'扩展没有这条任务的回执，请先核对平台草稿箱'}:savedDraft(receipt,platform)
-    if(result.state==='created'&&task.article.cover)result.coverPlacement=receipt?.coverPlacement??(platform==='juejin'?'native':'firstImage')
-    await saveTaskResult({...task,[platform]:result},platform,previous?.state==='sending'?previous:previous?.state??null)
+    // Preserve the original handoff ID when repeated checks return no link.
+    if(!receipt&&awaitingReceipt(previous))throw new Error(missingStored)
+    const result:DeliveryResult=!receipt?
+      {state:'error',message:missingStored,reason:'receipt',receiptAttempt:previous?.state==='sending'?previous.attempt:undefined}:
+      receipt.error?{state:'error',message:receipt.error}:savedDraft(receipt,platform,task.id)
+    if(result.state==='created'&&previous?.state==='created'&&previous.url!==result.url)
+      throw new Error('草稿地址已变化，已保留原编辑地址')
+    if(platform!=='baijiahao'&&result.state==='created'&&task.article.cover)result.coverPlacement=receipt?.coverPlacement??
+      (previous?.state==='created'?previous.coverPlacement:undefined)??fallbackCover(platform)
+    await saveTaskResult({...task,[platform]:result},platform,expectedReceipt(previous))
   }finally{reportProgress(task.id,platform)}
 }
 function sendWithProgress(message:unknown,stream:boolean,onProgress:(progress:DeliveryProgress)=>void){
@@ -320,52 +283,57 @@ async function probeExtension():Promise<ExtensionStatus>{
       sendExtensionMessage({type:'capabilities'},'扩展未响应'),
       new Promise<never>((_,reject)=>{timeout=window.setTimeout(()=>reject(new Error('扩展未响应')),5000)})
     ])
-    return Array.isArray(reply.platforms)?{state:'connected',version:reply.version,socialRepair:reply.socialRepair===true,baijiahaoCoverTab:reply.baijiahaoCoverTab===true,baijiahaoCover:reply.baijiahaoCover===true,baijiahaoReadback:reply.baijiahaoReadback===true,platforms:reply.platforms,deliveryJobs:reply.deliveryJobs===true,zhihuCover:reply.zhihuCover===true,quietDelivery:reply.quietDelivery===true,backgroundDelivery:reply.backgroundDelivery===true,progressStream:reply.progressStream===true,wechatJobs:reply.wechatJobs===true,wechatEditor:reply.wechatEditor===true,wechatPageSave:reply.wechatPageSave===true}:{state:'unreachable'}
+    return Array.isArray(reply.platforms)?{state:'connected',version:reply.version,infoqReadback:reply.infoqReadback===true,redReadback:reply.redReadback===true,infoqImageRepair:reply.infoqImageRepair===true,socialRepair:reply.socialRepair===true,xBlankDraft:reply.xBlankDraft===true,yuqueResume:reply.yuqueResume===true,baijiahaoHint:reply.baijiahaoHint===true,baijiahaoReadback:reply.baijiahaoReadback===true,platforms:reply.platforms,deliveryJobs:reply.deliveryJobs===true,zhihuCover:reply.zhihuCover===true,quietDelivery:reply.quietDelivery===true,backgroundDelivery:reply.backgroundDelivery===true,progressStream:reply.progressStream===true,wechatJobs:reply.wechatJobs===true,wechatEditor:reply.wechatEditor===true,wechatPageSave:reply.wechatPageSave===true}:{state:'unreachable'}
   }catch{return {state:'unreachable'}}
   finally{window.clearTimeout(timeout)}
 }
 export function allDraftsReady(task:LocalTask){
-  return !task.cancelledAt && task.article.targets.length>0 && task.article.targets.every(id=>isTarget(id)&&task[id]?.state==='created')
+  return !task.cancelledAt && task.article.targets.length>0 && task.article.targets.every(id=>isTarget(id)&&confirmedDraft(task[id])&&editorReceipt(task,id))
 }
 
-// Older tasks only have a platform message. Match explicit session failures,
-// never suggestions to check permissions, editor readiness or a draft box.
-export function needsLogin(message:string){
-  return /^(?:请(?:先|重新)?(?:在当前浏览器)?登录|尚未登录|未登[录陆]|会话(?:已)?过期)|(?:请重新登录|请先登[录陆]|登录(?:已)?失效|未登[录陆])|(?:not logged in|login required|HTTP 401\b)/i.test(message)
-}
-
-export function failureKind(message:string){
-  if(/知乎要求绑定手机号/.test(message))return 'phone'
-  if(needsLogin(message))return 'login'
-  if(/HTTP (?:403|451|567)\b|拒绝访问|拒绝操作|拒绝(?:保存|创建|上传|草稿请求)|没有.*权限|未开通.*权限|尚未开通.*权限/.test(message))return 'denied'
-  if(/回执暂时不可用|未确认保存|未确认.*结果|核对.*草稿箱|未收到.*草稿编号|回执中断/.test(message))return 'unconfirmed'
-  if(/编辑器未就绪|写作页未就绪|未能打开文章编辑器/.test(message))return 'editor'
-  return 'other'
+// Old tasks can contain a reading page or blank composer. Only consult the
+// existing task receipt on an explicit Open. Never run the writer or infer
+// an editor ID from an article title.
+export function editorReceipt(task:LocalTask,platform:Target){
+  const saved=task[platform]
+  if(saved?.state!=='created')return
+  try{return savedDraft(saved,platform,task.id)}catch{return}
 }
 
 export async function openSavedDraft(task:LocalTask,platform:Target){
-  const saved=task[platform]
-  if(saved?.state!=='created')return
+  const original=task[platform]
+  if(original?.state!=='created'||task.cancelledAt)return
+  let saved=original
   let editorError:string|undefined
   try{
     const extension=await checkExtension()
     if(extension.state!=='connected')throw new Error('请在已连接 LinkGo 扩展的工作台打开编辑页')
     if(platform==='wechat'&&!extension.wechatEditor)throw new Error('请更新 LinkGo 扩展后打开公众号草稿')
     if(!extension.quietDelivery)throw new Error('请重新加载 LinkGo 扩展 0.5.2 或更高版本')
-    const message=platform==='wechat' && saved.mediaId?{type:'wechatOpenEditor',mediaId:saved.mediaId,title:task.article.title}
-      :(platform==='douyin'||platform==='x') && saved.mediaId?{type:'openCreatorDraft',platform,mediaId:saved.mediaId}
-      :platform==='xiaohongshu' && saved.mediaId?{type:'openRedDraft',mediaId:saved.mediaId,title:task.article.title}
-      :{type:'openLinkedDraft',platform,url:saved.url}
-    const reply=await sendExtensionMessage(message,'未收到编辑页打开确认')
-    if(!reply.opened)throw new Error('未收到编辑页打开确认')
+    let editor=editorReceipt(task,platform)
+    if(!editor){
+      const {result}=await readJobStatus(task.id,platform)
+      if(result?.error)throw new Error(result.error)
+      if(!result||result.waitForEditor)throw new Error('尚未找到这篇草稿的编辑地址，请核对平台草稿箱')
+      editor=savedDraft(result,platform,task.id)
+      saved={...editor}
+      if(platform!=='baijiahao'&&original.coverPlacement)saved.coverPlacement=original.coverPlacement
+      if(original.cataloged)saved.cataloged=true
+      if(!await saveTaskResult({...task,[platform]:saved},platform,original))return
+    }
+    const message=platform==='wechat'?{type:'wechatOpenEditor',mediaId:editor.mediaId,title:task.article.title}
+      :platform==='douyin'||platform==='x'?{type:'openCreatorDraft',platform,mediaId:editor.mediaId}
+      :platform==='xiaohongshu'?{type:'openRedDraft',mediaId:editor.mediaId,title:task.article.title}
+      :{type:'openLinkedDraft',platform,url:editor.url}
+    // A missing callback must not lock the Open button indefinitely. Never
+    // close the user's tab or repeat a navigation on timeout.
+    const reply=await sendExtensionMessage(message,'未收到编辑页打开确认',
+      {timeoutMs:120000,timeoutMessage:'未收到打开确认，请先查看已打开的标签页'})
+    if(reply.opened!==true)throw new Error('未收到编辑页打开确认')
   }catch(error){editorError=error instanceof Error?error.message:'编辑页打开失败'}
-  if(editorError!==saved.editorError)await saveTaskResult({...task,[platform]:{...saved,editorError}},platform)
+  if(editorError!==saved.editorError)await saveTaskResult({...task,[platform]:{...saved,editorError}},platform,saved)
 }
 
-export function extensionIssue(result:DeliveryResult|undefined){
-  // Older saved tasks only recorded a description of the previous attempt.
-  return result?.state==='error' && (result.reason==='extension'||/请安装或更新 LinkGo 浏览器扩展|请在工作台所在浏览器加载 LinkGo|WECHAT_APP_(ID|SECRET)/i.test(result.message))
-}
 type FormulaTarget=NonNullable<Parameters<typeof import('./formulaBody').formulaBody>[1]>
 // Share only immutable markup within a single delivery. Each destination rewrites its own DOM.
 export function taskBodies(article:Draft,render=renderDraftBody,load=()=>import('./formulaBody')){
@@ -378,7 +346,23 @@ export function taskBodies(article:Draft,render=renderDraftBody,load=()=>import(
     const key=target==='wechat'?'wechat':'inline'
     let pending=variants.get(key)
     if(!pending){
-      pending=load().then(module=>module.formulaBody(body,target))
+      pending=load().then(async module=>{
+        // One document can mix symbols, styled letters and several fonts.
+        // Do not emit an incomplete SVG or loop on a broken loader.
+        const loaded=new Set<GlyphsRequired['load']>()
+        for(;;){
+          try{return module.formulaBody(body,target)}
+          catch(error){
+            if(!(error instanceof GlyphsRequired)||loaded.has(error.load))throw error
+            loaded.add(error.load)
+            await error.load()
+          }
+        }
+      }).catch(error=>{
+        // A transient module failure must not poison later local preparations.
+        variants.delete(key)
+        throw error
+      })
       variants.set(key,pending)
     }
     return pending
@@ -386,9 +370,16 @@ export function taskBodies(article:Draft,render=renderDraftBody,load=()=>import(
 }
 
 export async function deliver(task:LocalTask,platform:Target,requested:DeliveryOptions={},read=taskImages(),prepare=taskBodies(task.article)){
-  if(task.cancelledAt)return
+  if(task.cancelledAt||task[platform]?.state==='cancelled')return
   const state=task[platform]
-  const claim=state?.state==='sending'&&state.preparing?state:preparingDelivery(requested)
+  if(state?.state==='created'&&!(platform==='baijiahao'&&requested.mode==='verify'))return state
+  const resumeUpload=platform==='yuque'&&state?.state==='error'&&state.canResumeYuque&&
+    requiresDraftId(state)&&requested.mode==='repair'&&requested.resumeYuque
+  const options:DeliveryOptions=resumeUpload?requested:requiresDraftId(state)?{mode:'verify',requireDraftId:true}:
+    state?.state==='error'&&state.resume&&!requested.mode?state.resume:requested
+  if(awaitingReceipt(state)&&(!options.mode||options.mode==='send')&&!options.confirmedNoDraft)
+    throw new Error('尚未确认保存结果，请先核对草稿箱')
+  const claim=state?.state==='sending'&&state.preparing?state:preparingDelivery(options,state)
   return withDeliverySession(task.id,platform,claim.attempt??crypto.randomUUID(),
     publish=>runDelivery(task,platform,claim,read,prepare,publish))
 }
@@ -403,9 +394,20 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
   if(!options)throw new Error('缺少分发准备记录，请刷新后核对结果')
   if(pending&&!pending.preparing&&options.mode!=='verify')throw new Error('请先核对本次分发结果')
   const verifyOnly=options.mode==='verify'
+  const requireDraftId=requiresDraftId(claim)
   const openOnly=verifyOnly&&!!options.openOnly
   const confirmedNoDraft='confirmedNoDraft' in options&&!!options.confirmedNoDraft
   const repair=options.mode==='repair'
+  const xBlankId='xBlankId' in options?options.xBlankId:undefined
+  // The original write may have finished between the user's draft-box
+  // check and this click. Do not replace its receipt with another attempt.
+  if(confirmedNoDraft&&previous?.state==='error'&&awaitingReceipt(previous)){
+    const status=await readJobStatus(task.id,platform)
+    if(status.result&&(!status.result.error||status.result.waitForEditor||status.result.hasDraftId||status.result.candidateId)){
+      return saveDetachedResult(task,platform,previous,status.result)
+    }
+    if(status.progress)throw new Error('平台仍在处理这篇稿件，请稍后核对结果')
+  }
   const article=task.article
   let result:DeliveryResult
   let finished=false
@@ -419,7 +421,7 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
   if(!prior&&!pending?.preparing){
     try{
       task[platform]=claim
-      if(!await saveTaskResult(task,platform,pending??previous?.state??null)){
+      if(!await saveTaskResult(task,platform,expectedReceipt(previous))){
         finished=true
         reportProgress(task.id,platform)
         return
@@ -429,7 +431,14 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
   const extension=await checkExtension()
   if(extension.state!=='connected'||!extension.platforms.includes(platform)){
     result={state:'error',reason:'extension',message:extension.state==='connected'?'当前扩展未支持该平台':'工作台尚未连接扩展'}
-  }else if(repair&&!extension.socialRepair){
+  }else if(xBlankId!==undefined&&(platform!=='x'||!extension.xBlankDraft||!extension.deliveryJobs||!/^[1-9]\d{0,24}$/.test(xBlankId))){
+    result={state:'error',reason:'extension',message:'填写指定的 X 空白稿需要重新加载新版 LinkGo 扩展'}
+  }else if(repair&&(options.resumeYuque||platform==='yuque')&&
+    (!options.resumeYuque||platform!=='yuque'||!requireDraftId||!extension.yuqueResume||!extension.deliveryJobs)){
+    result={state:'error',reason:'extension',message:'语雀续传需要原文档回执和 LinkGo 0.6.32 或更新版本'}
+  }else if(repair&&options.imagesOnly&&(platform!=='infoq'||!extension.infoqImageRepair)){
+    result={state:'error',reason:'extension',message:'补齐 InfoQ 配图需要重新加载 LinkGo 0.6.30 或更新版本'}
+  }else if(repair&&platform!=='yuque'&&!extension.socialRepair){
     result={state:'error',reason:'extension',message:'修复原稿需要重新加载 LinkGo 0.5.36 或更新版本'}
   }else if(verifyOnly&&!extension.deliveryJobs){
     result={state:'error',reason:'extension',message:'核对平台草稿需要支持任务回执的 LinkGo 扩展'}
@@ -440,7 +449,8 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
   }else try{
     const fragment=document.createElement('template')
     progress({percent:8,label:'准备正文'})
-    const renderMath=platform==='douyin'||platform==='x'||platform==='wechat'||platform==='primebot'||platform==='toutiao'||platform==='baijiahao'||platform==='infoq'||platform==='xiaohongshu'
+    const personal=platform==='feishu'&&article.destinations?.feishu?.id==='personal-drive'
+    const renderMath=personal||platform==='oschina'||platform==='bilibili'||platform==='weibo'||platform==='douyin'||platform==='x'||platform==='wechat'||platform==='primebot'||platform==='toutiao'||platform==='baijiahao'||platform==='infoq'||platform==='xiaohongshu'
     fragment.innerHTML=await prepare(renderMath?platform:undefined)
     if(platform==='wechat'){
       for(const el of fragment.content.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')){
@@ -452,7 +462,7 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
     const markers=new Map<string,string>()
     function marker(src:string){
       if(!src)throw new Error('正文含空图片地址')
-      if(!markers.has(src))markers.set(src,'linkgoasset'+crypto.randomUUID().replaceAll('-',''))
+      if(!markers.has(src))markers.set(src,assetMarker())
       return markers.get(src)!
     }
     const formulas=new Set<string>()
@@ -467,31 +477,28 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
       }
       image.setAttribute('src',marker(src))
     }
-    const cover=article.cover?marker(article.cover):undefined
-    let markdown=renderMath?'':distributionMarkdown(article.markdown,fragment.innerHTML)
-    const nativeCover=platform==='x'||platform==='douyin'||platform==='baijiahao'&&extension.baijiahaoCover&&(!prior||prior.coverPlacement!=='firstImage')||platform==='wechat'||platform==='juejin'||platform==='huawei'||platform==='primebot'||platform==='toutiao'||platform==='zhihu'&&extension.zhihuCover
+    const cover=platform!=='baijiahao'&&article.cover?marker(article.cover):undefined
+    let markdown=platform==='oschina'?renderedMathMarkdown(article.markdown,fragment.innerHTML):
+      renderMath?'':distributionMarkdown(article.markdown,fragment.innerHTML)
+    const nativeCover=platform==='weibo'||platform==='x'||platform==='douyin'||platform==='wechat'||platform==='juejin'||platform==='huawei'||platform==='primebot'||platform==='toutiao'||platform==='zhihu'&&extension.zhihuCover
     let coverFirst=false
     if(cover){
-      const walker=document.createTreeWalker(fragment.content,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT)
-      while(walker.nextNode()){
-        const node=walker.currentNode
-        if(node.nodeType===Node.TEXT_NODE && !node.textContent?.trim())continue
-        if(node instanceof Element && !node.matches('img,hr,video,audio,table,pre'))continue
-        coverFirst=node instanceof Element && node.tagName==='IMG' && node.getAttribute('src')===cover
-        break
-      }
+      coverFirst=startsWithCover(fragment.content,cover)
       if(!nativeCover && !coverFirst){
         const paragraph=document.createElement('p'), image=document.createElement('img')
         image.alt='文章封面'
         image.setAttribute('src',cover)
         paragraph.append(image)
         fragment.content.prepend(paragraph)
-        markdown='![文章封面]('+cover+')\n\n'+markdown
+        markdown=coverMarkdown(cover)+markdown
       }
     }
     let prepared=0
-    const images=await Promise.all(Array.from(markers,async ([src,marker])=>{
+    const readSavedImages=verifyOnly&&(platform==='infoq'?extension.infoqReadback:platform==='xiaohongshu'?extension.redReadback:
+      ['yuque','feishu','weibo','bilibili','oschina','douyin','x','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform))
+    const images=await preparePictures(markers,async ([src,marker])=>{
       if(verifyOnly&&platform==='juejin'){
+        if(requireDraftId)return {marker,source:''}
         // Older interrupted uploads need to match the original image keys.
         // A missing local file must not block a saved draft ID from being read.
         const original=await read(src,platform,false).catch(()=>null)
@@ -499,15 +506,21 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
         return {marker,source:'',digest:hash?Array.from(new Uint8Array(hash)).join(','):undefined}
       }
       // Read-back uses stored upload mappings even after the original image has expired.
-      const source=verifyOnly&&['oschina','douyin','x','juejin','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform)?'':await read(src,platform,formulas.has(src)).catch(()=>{
+      const source=readSavedImages?'':await read(src,platform,formulas.has(src)).catch(()=>{
         const label=positions.has(src)?'正文第 '+positions.get(src)!.join('、')+' 张图片':formulas.has(src)?'公式图片':'封面'
         throw new Error(label+'读取失败，请检查原图后重试')
       })
-      progress({percent:10+Math.floor(15*++prepared/markers.size),label:'准备图片 '+prepared+'/'+markers.size})
+      progress({percent:10+Math.floor(15*++prepared/markers.size),label:(readSavedImages?'核对图片位置 ':'准备图片 ')+prepared+'/'+markers.size})
       return {marker,source,formula:formulas.has(src)}
-    }))
-    const message={type:'distribute',taskId:task.id,platform,verifyOnly,openOnly,repair,html:fragment.innerHTML,title:article.title,markdown,images,cover,coverFirst,excerpt:article.excerpt}
-    if(!renderMath&&message.markdown!==article.markdown)checkHeadingStructure(fragment.content,message.markdown)
+    })
+    const destination=platform==='feishu'||platform==='yuque'?article.destinations?.[platform]:undefined
+    const access=platform==='feishu'&&!personal?await documentAccess():undefined
+    const word=personal&&!verifyOnly?await (await import('./feishuWord')).feishuWord(fragment.content,images):undefined
+    const hint=xBlankId?{xBlankId}:verifyOnly&&platform==='baijiahao'&&options.candidateId!==undefined
+      ?options.candidateId?{candidateId:options.candidateId,waitForCandidate:options.waitForCandidate}:{resetCandidate:true}
+      :{}
+    const message={...hint,...(word?{word}:{}),...(destination?{destination}:{}),...(access?{access}:{}),type:'distribute',taskId:task.id,platform,verifyOnly,openOnly,repair,...(repair&&options.imagesOnly?{imagesOnly:true}:{}),html:fragment.innerHTML,title:article.title,markdown,images:personal?[]:images,...(platform==='baijiahao'?{}:{cover,coverFirst}),excerpt:article.excerpt}
+    if((!renderMath||platform==='oschina')&&message.markdown!==article.markdown)checkHeadingStructure(fragment.content,message.markdown)
     if(platform==='primebot'){
       // The draft service strips h4–h6 elements. Its editor converts each p
       // back to Markdown on load, so these headings retain their real level.
@@ -526,7 +539,7 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
     if(!prior){
       // Commit BEFORE posting. After this point a reload may only check
       // the receipt, even if the original window never saw an acknowledgement.
-      const handedOff={state:'sending' as const,attempt:claim.attempt}
+      const handedOff={state:'sending' as const,attempt:claim.attempt,...(requireDraftId?{requireDraftId:true}:{})}
       task[platform]=handedOff
       if(!await saveTaskResult(task,platform,claim)){
         finished=true
@@ -537,24 +550,47 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
     }
     progress({percent:30,label:'等待平台处理'})
     const reply=(platform==='wechat'?extension.wechatJobs:extension.deliveryJobs)
-      ?await sendJob({...message,confirmedNoDraft},progress)
+      ?await sendJob({...message,confirmedNoDraft,attempt:claim.attempt,...(requireDraftId?{requireDraftId:true}:{})},progress)
       :await sendWithProgress(message,extension.progressStream,progress)
-    if(platform==='51cto'&&reply.waitForEditor)result={state:'waitingEditor',lookupOnly:reply.lookupOnly,message:reply.error||'写作页暂时无法访问'}
+    if(platform==='51cto'&&reply.waitForEditor)result={state:'waitingEditor',attempt:claim.attempt,lookupOnly:reply.lookupOnly,message:reply.error||'写作页暂时无法访问'}
+    else if(reply.error&&reply.hasDraftId)result={state:'error',reason:'draftId',message:reply.error,
+      ...(platform==='yuque'&&reply.canResumeYuque?{canResumeYuque:true}:{})}
+    else if(platform==='baijiahao'&&reply.error&&reply.candidateId)result={state:'error',message:reply.error,candidateId:reply.candidateId}
     else{
-      result=savedDraft(reply,platform)
+      try{result=savedDraft(reply,platform,task.id)}catch{throw new PendingReceipt(invalidStatus)}
+      if(prior&&prior.url!==result.url)throw new Error('草稿地址已变化，已保留原编辑地址')
       if(cover)result.coverPlacement=reply.coverPlacement??(nativeCover?'native':'firstImage')
     }
-  }catch(error){result={state:'error',message:error instanceof Error?error.message:'分发失败'}}
+  }catch(error){
+    result={state:'error',message:error instanceof Error?error.message:'分发失败'}
+    if(error instanceof PendingReceipt){
+      result.reason='receipt'
+      result.receiptAttempt=claim.attempt
+      if(error.lastProgress)result.stalled=error.lastProgress
+    }
+  }
   if(result.state==='error'&&extension.state==='connected'&&!extension.version&&
      (platform==='juejin'&&/signal timed out/i.test(result.message)||platform==='tencent'&&result.message.includes('编辑器未返回可用的图片地址'))){
     result={...result,message:'当前仍在运行旧版扩展，请重新加载 LinkGo 0.5.21 或更高版本后重试'}
   }
   if(platform==='baijiahao'&&result.state==='error'){
-    result=baijiahaoReceipt(result.message,!!article.cover)??(prior?{...prior,verificationWarning:result.message}:result)
+    result=baijiahaoReceipt(result.message)??(prior?{...prior,verificationWarning:result.message}:result)
+  }
+  // If preparation failed, a later retry must still check/repair the existing
+  // draft. Once handed off, the platform receipt determines the next action.
+  if(result.state==='error'&&requireDraftId)result.requireDraftId=true
+  if(result.state==='error'&&claim.preparing&&(verifyOnly||repair)){
+    if(platform==='yuque'&&repair)result.canResumeYuque=true
+    else result.resume=options
+  }
+  // Only carry forward proof that this platform has never received this
+  // snapshot. A failed explicit retry cannot erase an earlier handoff.
+  if(result.state==='error'&&claim.preparing&&claim.notSubmitted){
+    result.notSubmitted=true
   }
   finished=true
   task[platform]=result
-  try{await saveTaskResult(task,platform,prior?'created':claim)}
+  try{await saveTaskResult(task,platform,prior??claim)}
   finally{reportProgress(task.id,platform)}
   return result
 }
@@ -563,24 +599,22 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
 // the batch. Checks, repairs and explicitly confirmed retries stay individual.
 export function unsentTargets(task:LocalTask){
   if(task.cancelledAt)return []
-  return task.article.targets.filter(isTarget).filter(platform=>{
-    const result=task[platform]
-    const options=result?.state==='sending'?result.preparing:undefined
-    return options&&(!options.mode||options.mode==='send')&&!options.confirmedNoDraft
-  })
+  return [...new Set(task.article.targets.filter(isTarget))].filter(platform=>
+    isUnsubmitted(task[platform])&&!awaitingReceipt(task[platform]))
 }
 
-export async function sendUnsent(task:LocalTask){
-  const selected=unsentTargets(task)
+type RunTarget=(platform:Target,send:()=>ReturnType<typeof deliver>)=>Promise<unknown>
+export async function sendUnsent(task:LocalTask,run:RunTarget=(_,send)=>send(),scope?:readonly Target[]){
+  const selected=unsentTargets(task).filter(id=>!scope||scope.includes(id))
   const read=taskImages()
   const prepare=taskBodies(task.article)
-  const results=await Promise.allSettled(selected.map(platform=>deliver({...task},platform,{},read,prepare)))
+  const results=await Promise.allSettled(selected.map(platform=>run(platform,()=>deliver({...task},platform,{},read,prepare))))
   for(const result of results)if(result.status==='rejected')throw result.reason
 }
 
-export async function sendDraft(article:Draft,onCreated:(id:string)=>void,another?:ExistingTarget[]){
+export async function sendDraft(article:Draft,onCreated:(id:string)=>void,another?:ExistingTarget[],signal?:AbortSignal){
   const selected=[...new Set(article.targets.filter(isTarget))]
-  const reservation=await reserveDelivery({...article,body:cleanBody(article.body)},selected,another)
+  const reservation=await reserveDelivery({...article,body:cleanBody(article.body)},selected,another,signal)
   if('existing' in reservation)return reservation.existing
   const {task}=reservation
   onCreated(task.id)

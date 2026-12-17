@@ -28,7 +28,10 @@ export async function withDeliverySession<T>(id:string,platform:Target,attempt:s
     const channel=channelFor(id)
     let last:DeliveryProgress|undefined
     function publish(){
-      if(last)channel?.postMessage({platform,attempt,progress:last})
+      // Broadcasting is optional. An unavailable observer must never
+      // interrupt a write after it has reached the extension.
+      try{if(last)channel?.postMessage({platform,attempt,progress:last})}
+      catch{ /* The task receipt remains authoritative. */ }
     }
     if(channel)channel.onmessage=event=>{if(event.data==='snapshot')publish()}
     try{
@@ -71,8 +74,10 @@ export function watchDeliverySession(id:string,receive:(tick:Tick,ended:boolean)
       watching.delete(tick.attempt)
       if(!signal.aborted)receive(tick,true)
     }
-    void locks.request(lockName(id,tick.platform),{mode:'shared',signal},clear).catch(clear)
+    try{void locks.request(lockName(id,tick.platform),{mode:'shared',signal},clear).catch(clear)}
+    catch{clear()}
   }
-  channel.postMessage('snapshot')
+  try{channel.postMessage('snapshot')}
+  catch{controller.abort();channel.close();return}
   return ()=>{controller.abort();channel.close()}
 }

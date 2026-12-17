@@ -65,35 +65,99 @@ export function useDeliveryProgress(taskId:string,task?:LocalTask|TaskSummary){
   return combined
 }
 
-// Each platform has its own timer. A slow or unavailable extension response
-// must not block the other platforms or cause overlapping status requests.
+// A worker can stay reachable but return the very same progress indefinitely.
+// Retain the receipt lookup, while letting the user check a stalled draft.
+export function progressDeadline(){
+  let previous:DeliveryProgress|undefined
+  let since=0
+  return (tick:DeliveryProgress)=>{
+    if(previous?.percent!==tick.percent||previous.label!==tick.label){
+      previous=tick
+      since=Date.now()
+    }
+    return Date.now()-since>(tick.percent>=80?180000:600000)
+  }
+}
+
+// Up to six historical tasks can wake together, each with many destinations.
+// Limit only passive reads. Live delivery and explicit user checks bypass this
+// queue, and the extension's response deadline starts when a read actually runs.
+const observers=new Set<()=>void>()
+const waiting=new Set<()=>Promise<void>>()
+const passiveLimit=12
+let readingCount=0
+function drain(){
+  while(readingCount<passiveLimit&&waiting.size&&document.visibilityState!=='hidden'){
+    const next=waiting.values().next().value!
+    waiting.delete(next)
+    readingCount++
+    void next().finally(()=>{readingCount--;drain()})
+  }
+}
+function wakeObservers(){
+  if(document.visibilityState==='hidden')waiting.clear()
+  for(const wake of observers)wake()
+}
+function onRestore(event:PageTransitionEvent){
+  if(event.persisted)wakeObservers()
+}
+
 export function pollReceipt(read:(signal:AbortSignal)=>Promise<DeliveryProgress|undefined>,
   report:(progress?:DeliveryProgress)=>void,delay:number){
   const controller=new AbortController()
   const {signal}=controller
+  const stale=progressDeadline()
   let failures=0
+  let idle=0
   let reading=false
-  let timer=setTimeout(refresh,delay)
-  async function refresh(){
-    if(reading||signal.aborted)return
+  let timer:ReturnType<typeof setTimeout>|undefined
+  function schedule(ms:number){
+    if(!signal.aborted&&document.visibilityState!=='hidden')timer=setTimeout(refresh,ms)
+  }
+  function refresh(){
     clearTimeout(timer)
+    if(reading||signal.aborted||document.visibilityState==='hidden')return
+    waiting.add(run)
+    drain()
+  }
+  async function run(){
     reading=true
+    let interval=3500
     try{
-      const value=await read(signal)
+      const progress=await read(signal)
+      const value=progress&&!stale(progress)?progress:undefined
       if(!signal.aborted)report(value)
+      if(value)idle=0
+      // Lost acknowledgements often arrive just after the task reopens.
+      // Check promptly at first, then back off for long-lived unknown jobs.
+      else if(++idle>3)interval=Math.min(60000,15000*(idle-3))
       failures=0
     }catch{
       // Keep the last reported percentage through a brief interruption.
       if(!signal.aborted&&++failures===3)report()
     }finally{
       reading=false
-      if(!signal.aborted)timer=setTimeout(refresh,failures>=3?15000:3500)
+      schedule(failures>=3?15000:interval)
     }
   }
-  window.addEventListener('focus',refresh)
+  if(!observers.size){
+    window.addEventListener('focus',wakeObservers)
+    window.addEventListener('online',wakeObservers)
+    window.addEventListener('pageshow',onRestore)
+    document.addEventListener('visibilitychange',wakeObservers)
+  }
+  observers.add(refresh)
+  schedule(delay)
   return ()=>{
     controller.abort()
     clearTimeout(timer)
-    window.removeEventListener('focus',refresh)
+    waiting.delete(run)
+    observers.delete(refresh)
+    if(!observers.size){
+      window.removeEventListener('focus',wakeObservers)
+      window.removeEventListener('online',wakeObservers)
+      window.removeEventListener('pageshow',onRestore)
+      document.removeEventListener('visibilitychange',wakeObservers)
+    }
   }
 }

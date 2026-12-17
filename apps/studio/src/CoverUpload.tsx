@@ -1,29 +1,51 @@
-import {useEffect,useRef,useState} from 'react'
+import {useLayoutEffect,useRef,useState} from 'react'
 import {storeFile} from './articleFiles'
 
-export function CoverUpload({cover,onChange,onBusy}:{cover?:string,onChange:(url?:string)=>void,onBusy:(busy:boolean)=>void}){
+export function CoverUpload({cover,onChange,onBusy,previewVersion}:{cover?:string,onChange:(url?:string)=>void,onBusy:(busy:boolean)=>void,previewVersion?:number}){
   const picker=useRef<HTMLInputElement>(null)
-  const live=useRef(true)
+  const pending=useRef<AbortController|null>(null)
+  const change=useRef(onChange)
+  useLayoutEffect(()=>{change.current=onChange})
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  useEffect(()=>{live.current=true;return ()=>{live.current=false;onBusy(false)}},[onBusy])
+  function cancel(){
+    pending.current?.abort()
+    pending.current=null
+    setBusy(false)
+    onBusy(false)
+  }
+  useLayoutEffect(()=>()=>{
+    pending.current?.abort()
+    pending.current=null
+    onBusy(false)
+  },[onBusy])
+  // Picking a different body image takes precedence over an older upload.
+  useLayoutEffect(()=>{if(pending.current)cancel()},[cover])
   async function upload(file:File){
+    if(pending.current)return
+    const request=new AbortController()
+    pending.current=request
     setBusy(true);onBusy(true);setError('')
-    const url=URL.createObjectURL(file)
+    let url=''
     try{
       if(!['image/jpeg','image/png','image/webp','image/gif'].includes(file.type))throw new Error('请选择 JPG、PNG、WebP 或 GIF 图片')
+      url=URL.createObjectURL(file)
       const img=new Image()
       img.src=url
       await img.decode().catch(()=>{throw new Error('无法读取这张图片，请重新选择')})
-      const src=await storeFile(file)
-      if(live.current)onChange(src)
-    }catch(err){if(live.current)setError(err instanceof Error?err.message:'封面保存失败')}
-    finally{URL.revokeObjectURL(url);if(live.current){setBusy(false);onBusy(false)}}
+      request.signal.throwIfAborted()
+      const src=await storeFile(file,request.signal)
+      if(!request.signal.aborted)change.current(src)
+    }catch(err){if(!request.signal.aborted)setError(err instanceof Error?err.message:'封面保存失败')}
+    finally{
+      if(url)URL.revokeObjectURL(url)
+      if(pending.current===request){pending.current=null;setBusy(false);onBusy(false)}
+    }
   }
   return <div className="cover-upload">
-    {cover&&<img src={cover} alt="文章封面"/>}
+    {cover&&<img key={previewVersion} src={cover} alt="文章封面"/>}
     <button type="button" disabled={busy} onClick={()=>picker.current?.click()}>{busy?'正在保存封面…':cover?'更换封面':'上传封面'}</button>
-    {cover&&<button type="button" disabled={busy} onClick={()=>{onChange();setError('')}}>移除封面</button>}
+    {busy?<button type="button" onClick={cancel}>取消上传</button>:cover&&<button type="button" onClick={()=>{onChange();setError('')}}>移除封面</button>}
     <input ref={picker} hidden type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)void upload(file)}}/>
     {error&&<span role="alert">{error}</span>}
   </div>
