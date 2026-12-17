@@ -1,4 +1,4 @@
-import {withDraftTab} from './draftTabs.js'
+import {editTab,withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 
 const site='https://huaweicloud.atomgit.com'
@@ -137,8 +137,8 @@ export async function huaweiDraft(message,report) {
     const url=writer+'&id='+id
     report(96,'重开并核对华为云草稿')
     try {
-      await chrome.tabs.update(tab.id,{url:'about:blank'})
-      await chrome.tabs.update(tab.id,{url})
+      await editTab(()=>chrome.tabs.update(tab.id,{url:'about:blank'}))
+      await editTab(()=>chrome.tabs.update(tab.id,{url}))
       await loaded(url)
       await run('verify',{...content,id})
     } catch {throw new Error(uncertain+'（草稿编号 '+id+'）')}
