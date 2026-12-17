@@ -1,4 +1,4 @@
-import {withDraftTab} from './draftTabs.js'
+import {editTab,withDraftTab} from './draftTabs.js'
 import {uploadCache} from './uploadCache.js'
 const home = 'https://mp.weixin.qq.com/'
 const loginMessage = '请在当前浏览器登录微信公众号，再继续分发'
@@ -101,7 +101,11 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
   report(32, '检查公众号登录状态')
   return withAccountPage(async ({target, tabId, token}) => {
     let coverId = '', coverUrl = ''
-    const account=images.length&&taskId&&(await chrome.scripting.executeScript({target,func:uploadImage,args:[null]}))[0]?.result
+    const readAccount=async target=>{
+      const value=(await chrome.scripting.executeScript({target,func:uploadImage,args:[null]}))[0]?.result
+      return typeof value==='string'?value:''
+    }
+    const account=taskId&&await readAccount(target)
     const cache=await uploadCache('wechat',taskId,account)
     for (const [index, {marker, source}] of images.entries()) {
       const label = '第 ' + (index + 1) + '/' + images.length + ' 张图片'
@@ -127,6 +131,11 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
     }
     report(84, '打开公众号图文编辑器')
     const editor = await loadEditor(tabId, token)
+    if(account){
+      const current=await readAccount(editor)
+      if(!current)throw new Error('未能确认公众号账号，请检查登录状态后重试')
+      if(current!==account)throw new Error('公众号账号已切换，请切回原账号后重试')
+    }
     report(88, '保存公众号草稿')
     await beforeSubmit()
     const [saved] = await chrome.scripting.executeScript({target: editor, func: saveArticle, args: [{title, html, excerpt: excerpt || '', coverId, coverUrl}]})
@@ -165,7 +174,7 @@ async function loadEditor(tabId, token, mediaId = '', title = '') {
   const url = new URL('cgi-bin/appmsg', home)
   url.search = new URLSearchParams({t: 'media/appmsg_edit_v2', action: 'edit', type: '77', isNew: mediaId ? '0' : '1', token, lang: 'zh_CN'})
   if (mediaId) url.searchParams.set('appmsgid', mediaId)
-  await chrome.tabs.update(tabId, {url: url.href, active: false})
+  await editTab(()=>chrome.tabs.update(tabId,{url:url.href,active:false}))
   for (let i = 0; i < 160; i++) {
     await pause(250)
     const current = await chrome.tabs.get(tabId)

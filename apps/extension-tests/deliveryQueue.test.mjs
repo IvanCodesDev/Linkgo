@@ -25,6 +25,30 @@ test('parallel batches share capacity, serialize one account and release on erro
   assert.equal(results[2].value,2)
 })
 
+test('dragging a Chrome tab retries only the rejected mutation and never replays a draft',async t=>{
+  const busy=new Error('Tabs cannot be edited right now (user may be dragging a tab).')
+  let creates=0,writes=0,removes=0
+  globalThis.chrome={tabs:{
+    create:async()=>{if(++creates<3)throw busy;return {id:1}},
+    remove:async()=>{if(++removes<2)throw busy}
+  }}
+  t.after(()=>{delete globalThis.chrome})
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  const write=async()=>{writes++;return 'saved'}
+  assert.equal(await withDraftTab('https://example.com',write),'saved')
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual([creates,writes,removes],[3,1,2])
+  await assert.rejects(withDraftTab('https://example.com',async()=>{writes++;throw busy}),busy)
+  assert.equal(writes,2)
+  chrome.tabs.create=async()=>{creates++;throw Error('Window closed')}
+  await assert.rejects(withDraftTab('https://example.com',write),/Window closed/)
+  assert.equal(creates,5)
+  chrome.tabs.create=async()=>{creates++;throw busy}
+  await assert.rejects(withDraftTab('https://example.com',write),/结束拖动/)
+  assert.equal(creates,12)
+  assert.equal(writes,2)
+})
+
 test('an unresponsive cleanup cannot hold a successful save open',async t=>{
   globalThis.chrome={tabs:{create:async()=>({id:1}),remove:async()=>new Promise(()=>{})}}
   t.after(()=>{delete globalThis.chrome})

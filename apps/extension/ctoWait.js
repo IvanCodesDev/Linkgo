@@ -1,4 +1,5 @@
 import {saveCtoDraft} from './save51cto.js'
+import {attemptOf} from './deliveryQueue.js'
 
 // Only a newly loaded first-party editor can resume a job whose first attempt
 // stopped before submitting. Browsing other sites and selecting an old tab
@@ -10,7 +11,7 @@ export async function queueCto(key,origin,windowId,message){
   const {platform,taskId,title,markdown,excerpt,images}=message
   try{
     await chrome.storage.session.set({[prefix+key]:{
-      origin,windowId,since:Date.now(),message:{platform,taskId,title,markdown,excerpt:excerpt??'',images,verifyOnly:message.verifyOnly===true},
+      origin,windowId,since:Date.now(),message:{...attemptOf(message),platform,taskId,title,markdown,excerpt:excerpt??'',images,verifyOnly:message.verifyOnly===true},
     }})
     return true
   }catch{return false}
