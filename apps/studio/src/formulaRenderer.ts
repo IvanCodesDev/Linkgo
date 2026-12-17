@@ -10,7 +10,8 @@ import 'mathjax-full/js/input/tex/ams/AmsConfiguration.js'
 export const adaptor=liteAdaptor()
 RegisterHTMLHandler(adaptor)
 export const output=new SVG({fontCache:'none'})
-export const doc=mathjax.document('',{InputJax:new TeX({packages:['base','ams']}),OutputJax:output})
+export const input=new TeX({packages:['base','ams']})
+export const doc=mathjax.document('',{InputJax:input,OutputJax:output})
 
 // Primebot puts every image on a separate line. Read the compiled MathML so
 // equivalent TeX spellings and nested groups give the same inline characters.

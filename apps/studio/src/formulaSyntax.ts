@@ -4,15 +4,16 @@ export const formulaPattern=/^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n
 export const formulas=()=>new RegExp(formulaPattern.source.slice(1),'g')
 export function isDisplay(raw:string){return raw.startsWith('$$')||raw.startsWith('\\[')}
 
+export const mayContainFormula=(html:string)=>/[$\\]|&#|&(?:dollar|bsol);/.test(html)
 export function hasFormula(html:string){
-  if(!/[$\\]|&#|&(?:dollar|bsol);/.test(html))return false
+  if(!mayContainFormula(html))return false
   const template=document.createElement('template')
   template.innerHTML=html
   const walker=document.createTreeWalker(template.content,NodeFilter.SHOW_TEXT)
   const pattern=formulas()
   while(walker.nextNode()){
     const node=walker.currentNode as Text
-    if(pattern.test(node.data)&&!node.parentElement?.closest('pre,code'))return true
+    if(!node.parentElement?.closest('pre,code,a[download]')&&pattern.test(node.data))return true
     pattern.lastIndex=0
   }
   return false
