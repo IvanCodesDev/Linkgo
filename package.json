@@ -1,9 +1,18 @@
 {
   "name": "inkygo",
   "private": true,
+  "type": "module",
   "scripts": {
     "setup": "npm ci --prefix apps/studio",
     "setup:tests": "npm ci --prefix apps/extension-tests/dom",
+    "pack:extension": "python scripts/package_extension.py",
+    "check:extension": "python scripts/package_extension.py --check",
+    "build:website": "npm run check:extension && python scripts/build_website.py",
+    "verify": "npm test && npm run test:delivery -- 0 && npm run build --prefix apps/studio && npm run build:website && python scripts/package_extension.py --check --dist",
+    "test:receipts": "node apps/extension-tests/dom/receiptSoak.mjs",
+    "test:delivery": "node apps/extension-tests/dom/deliverySoak.mjs",
+    "test:editor": "node apps/extension-tests/dom/editorSoak.mjs",
+    "test:media": "node apps/extension-tests/dom/mediaBackup.mjs",
     "test": "node --test apps/extension-tests/*.test.mjs apps/extension-tests/dom/*.test.mjs",
     "dev": "node apps/studio/scripts/dev.mjs"
   }
