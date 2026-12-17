@@ -1,58 +1,78 @@
 import {ctoLookupBlocked} from './ctoAccess.mjs'
 import {queueCto,isCtoQueued,dequeueCto} from './ctoWait.js'
-import {setBaijiahaoCover} from './baijiahaoDraft.js'
+import {attemptOf,readJobRecord,saveCheckpoint,saveConfirmed} from './deliveryQueue.js'
+import {columnLink} from './columnLinks.mjs'
+import {documentLink,checkedDocumentLink} from './documentLinks.mjs'
+import {baijiahaoEditor,draftLink,numberedReceipt,tracksDraftId} from './draftLinks.mjs'
 
 const active = new Map()
 const interrupted = '分发已中断，尚未确认保存结果，请先核对平台草稿箱'
 
+function storedIdFor(platform,saved){
+  if(!tracksDraftId(platform))return
+  return saved?.receiptId||numberedReceipt(platform,saved?.result?.error)?.id
+}
+
+function sameDraft(platform,id,url){
+  try{
+    if(platform==='weibo'||platform==='bilibili')return columnLink(platform,id)===url
+    // A personal Feishu import uses a task-bound lookup tag until the
+    // document becomes visible. The adapter verifies that tag and account.
+    if(platform==='feishu'&&id.startsWith('web_'))return checkedDocumentLink(platform,url)===url
+    if(platform==='yuque'||platform==='feishu')return documentLink(platform,id)===url
+    return draftLink(platform,url).id===id
+  }catch{return false}
+}
+
 function jobKey(origin, platform, taskId) {
-  if (!['oschina','douyin','x','juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','volcengine','primebot','toutiao','baijiahao'].includes(platform) ||
+  if (!['yuque','feishu','weibo','bilibili','oschina','douyin','x','juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','volcengine','primebot','toutiao','baijiahao'].includes(platform) ||
       typeof taskId !== 'string' || !/^[\w-]{1,80}$/.test(taskId)) throw new Error('分发任务编号无效')
   return ['delivery', origin, platform, taskId].join(':')
 }
 
-export async function repairBaijiahaoCover(message,origin,windowId){
-  const key=jobKey(origin,'baijiahao',message.taskId)
-  if(active.has(key))throw new Error('请等待当前任务完成')
-  active.set(key,{progress:{percent:100,label:'正在核对独立封面'}})
-  try{
-    const saved=(await chrome.storage.local.get(key))[key]
-    const legacy=saved?.result?.error?.match(/^百家号未确认保存，请先核对平台草稿箱。草稿编号 ([1-9]\d{0,24})。(.*)$/s)
-    const receipt=legacy?{
-      url:'https://baijiahao.baidu.com/builder/rc/edit?type=news&article_id='+legacy[1],
-      verificationWarning:legacy[2]||'尚未完成内容核对'
-    }:saved?.result
-    const id=receipt?.url?.match(/^https:\/\/baijiahao\.baidu\.com\/builder\/rc\/edit\?type=news&article_id=([1-9]\d{0,24})$/)?.[1]
-    if(!id||receipt.url!==message.url||(saved.receiptId&&saved.receiptId!==id))throw new Error('请先核对这篇百家号草稿')
-    if(receipt.coverPlacement==='native')return receipt
-    const updated=await setBaijiahaoCover(id,message.title,message.source,!!message.openOnly,windowId)
-    const result={...receipt,...updated}
-    if(!updated.coverWarning)delete result.coverWarning
-    await chrome.storage.local.set({[key]:{receiptId:id,needsCheck:false,result}})
-    return result
-  }finally{active.delete(key)}
+// Older Baijiahao receipts may include a pending cover. The editor owns it now.
+function readStored(platform,saved){
+  if(platform!=='baijiahao'||!saved?.result?.url)return saved
+  const {coverWarning,coverPlacement,...result}=saved.result
+  return {...saved,result}
 }
 
 export async function startDelivery(message, origin, deliver, context={}) {
   const key = jobKey(origin, message.platform, message.taskId)
-  if (active.has(key)) {
+  // A failed write of an error receipt leaves a terminal diagnostic in
+  // memory. An explicit check or confirmed retry can revisit the durable
+  // marker once storage recovers. A running writer must never be replaced.
+  const existing=active.get(key)
+  if (existing && !(existing.result?.error&&(message.verifyOnly||message.confirmedNoDraft))) {
     if(context.cancelWait)throw new Error('本次任务已开始处理，请查看分发结果')
     return
   }
-  const job = {progress:{percent:30,label:'准备分发'}}
+  const attempt=attemptOf(message)
+  const documentTarget=message.platform==='yuque'||message.platform==='feishu'
+  const column=documentTarget||message.platform==='weibo'||message.platform==='bilibili'
+  const job = {...attempt,progress:{percent:30,label:message.verifyOnly?'准备核对原稿':'准备分发'}}
+  let savedDraft,uploadHash
   active.set(key, job)
   try {
-    const saved = (await chrome.storage.local.get(key))[key]
+    const saved = readStored(message.platform,await readJobRecord(key))
+    const sameWait=attempt.attempt===attemptOf(saved).attempt
     if(context.cancelWait){
       if(message.platform!=='51cto')throw new Error('该任务没有待恢复的 51CTO 草稿')
       if(saved?.result?.waitForEditor){
+        if(!sameWait||
+          message.lookupOnly!==undefined&&message.lookupOnly!==!!saved.result.lookupOnly)
+          throw new Error('等待任务已更新，请刷新后再操作')
         await dequeueCto(key)
-        await chrome.storage.local.set({[key]:{result:{error:saved.result.error},needsCheck:!!saved.needsCheck}})
+        await chrome.storage.local.set({[key]:{...attempt,result:{error:saved.result.error},needsCheck:!!saved.needsCheck}})
       }
       active.delete(key)
       return
     }
-    if(context.resume && !(saved?.result?.waitForEditor && await isCtoQueued(key))){
+    // A previous page-load callback can finish after a cancellation and
+    // requeue. Never let that old tab consume a newer job or change its mode.
+    if(context.resume && !(saved?.result?.waitForEditor &&
+      sameWait &&
+      !!saved.result.lookupOnly===!!message.verifyOnly && await isCtoQueued(key))){
       active.delete(key)
       return
     }
@@ -60,22 +80,82 @@ export async function startDelivery(message, origin, deliver, context={}) {
       active.delete(key)
       return
     }
-    const recheck=message.platform==='baijiahao' && message.verifyOnly && saved?.result?.verificationWarning
+    const prior=message.platform==='baijiahao'&&saved?.result?.url?saved.result:null
+    const recheck=message.verifyOnly&&prior?.verificationWarning
+    if(message.xBlankId!==undefined&&(message.platform!=='x'||message.repair||message.verifyOnly||message.openOnly||
+      message.confirmedNoDraft||saved?.needsCheck||!/^X (?:未进入长文编辑器|未找到长文创建入口|长文编辑器未就绪)$/.test(saved?.result?.error||''))){
+      throw Error('仅能在 X 尚未进入编辑器时指定空白稿，请核对草稿箱')
+    }
     // A repair is an explicit write to an existing draft. Read-only checks
     // and retries must never turn into repairs, or vice versa.
-    if(message.repair && (!['infoq','xiaohongshu','douyin','x'].includes(message.platform)||message.verifyOnly||
+    if(message.imagesOnly){
+      const missing=saved?.result?.error?.match(/图片数量不符（0\/([1-9]\d*)）/)
+      if(!message.repair||message.platform!=='infoq'||!missing||
+        Number(missing[1])!==message.html?.match(/<img\b/gi)?.length)
+        throw new Error('InfoQ 配图回执已变化，请重新核对草稿箱')
+    }
+    if(message.repair && (!['infoq','xiaohongshu','douyin','x','yuque'].includes(message.platform)||message.verifyOnly||
         message.confirmedNoDraft||message.openOnly||!saved?.result?.error||!saved.needsCheck)){
       throw new Error('尚无可修复的分发回执，请先核对草稿箱')
     }
-    if(message.platform==='baijiahao' && saved?.receiptId)message={...message,verifyOnly:true}
-    const verifyReceipt=message.verifyOnly && ['primebot','toutiao','baijiahao'].includes(message.platform)
-    const readOnly = verifyReceipt || message.verifyOnly && ['oschina','douyin','x','juejin','volcengine','xiaohongshu','infoq','tencent','51cto'].includes(message.platform)
-    if (verifyReceipt) {
-      const id=saved?.receiptId || saved?.result?.error?.match(/草稿编号 ([a-zA-Z0-9_-]{1,80})(?:\s|。|$)/)?.[1]
+    // A retry may come from a stale window that never saw the issued ID.
+    // Only the extension's own record can direct a lookup.
+    const storedReceiptId=storedIdFor(message.platform,saved)
+    const resumeYuque=message.platform==='yuque'&&message.repair
+    if(message.platform==='yuque'){
+      uploadHash=saved?.uploadHash
+      if(resumeYuque&&(!message.requireDraftId||!storedReceiptId||!uploadHash||message.receiptId))
+        throw Error('没有可续传的语雀文档，请先核对知识库')
+      // Never trust caller-supplied upload checkpoints or destination IDs.
+      message={...message,uploadHash:resumeYuque?uploadHash:undefined,receiptId:undefined}
+    }
+    if(message.candidateId!==undefined){
+      if(message.platform!=='baijiahao'||message.verifyOnly!==true||message.openOnly||message.confirmedNoDraft||
+        message.repair||message.requireDraftId||!baijiahaoEditor(message.candidateId)){
+        throw Error('仅支持只读核对百家号草稿编号')
+      }
+      // A delayed receipt always outranks an unverified hint. Do not
+      // accept arbitrary IDs for tasks that never reached the platform.
+      if(prior||storedReceiptId)message={...message,candidateId:undefined}
+      else if(!saved?.needsCheck&&!saved?.pending)throw Error('没有待确认的百家号分发记录')
+    }
+    // A timed-out Baijiahao save may already be in the draft box even
+    // though it never returned an article_id. A login retry stays read-only.
+    const searchBjh=message.platform==='baijiahao'&&!prior&&!storedReceiptId&&
+      !message.openOnly&&!message.requireDraftId&&(message.verifyOnly||saved?.pending||saved?.needsCheck)
+    if(searchBjh){
+      // A stale tab may still offer a retry. A lookup hint can only cause
+      // another read, never authorize a second write or stand in for a receipt.
+      const reset=message.resetCandidate===true&&message.verifyOnly===true&&!message.confirmedNoDraft
+      const remembered=saved?.pending?saved.candidateId:saved?.result?.candidateId
+      const candidate=message.candidateId??(!reset&&baijiahaoEditor(remembered)?remembered:undefined)
+      const retry=!!message.confirmedNoDraft&&!candidate&&!message.verifyOnly
+      message={...message,candidateId:candidate,verifyOnly:!retry,confirmedNoDraft:retry,checkBeforeRetry:retry}
+    }
+    if(message.requireDraftId&&!message.verifyOnly&&!resumeYuque)throw Error('已记录草稿，请核对原稿')
+    if(storedReceiptId&&!resumeYuque)message={...message,verifyOnly:true,confirmedNoDraft:false}
+    // Tencent and Juejin can also search for an interrupted submission
+    // before a number was ever returned. Never take an ID from the caller.
+    const searchable=message.platform==='tencent'||message.platform==='juejin'||searchBjh
+    if(searchable&&!storedReceiptId&&message.receiptId)message={...message,receiptId:undefined}
+    const verifyReceipt=message.verifyOnly&&tracksDraftId(message.platform)&&(!searchable||!!storedReceiptId)
+    const readOnly = verifyReceipt || message.verifyOnly && (searchable||['oschina','douyin','x','volcengine','xiaohongshu','infoq','51cto'].includes(message.platform))
+    if (verifyReceipt||resumeYuque) {
+      // Older completed receipts kept only the exact editor URL.
+      const storedId=prior?.url.match(/^https:\/\/baijiahao\.baidu\.com\/builder\/rc\/edit\?type=news&article_id=([1-9]\d{0,24})$/)?.[1]
+      const id=storedReceiptId||storedId
       if (saved?.result?.url && !recheck) { active.delete(key);return }
+      if(prior&&(!storedId||id!==storedId))throw new Error('百家号草稿编号不一致，已停止核对')
+      savedDraft=prior
       if (!id) throw new Error('没有可核对的草稿编号，请先核对平台草稿箱')
       message={...message,receiptId:id,coverUri:saved?.coverUri}
-      if(message.platform==='baijiahao')message={...message,numbered:saved.result?.numbered,savedCoverPlacement:saved.result?.coverPlacement,savedCoverWarning:saved.result?.coverWarning}
+      // A restart during a check must not leave the previous attempt's
+      // failure as the only visible receipt for the new attempt.
+      if(!prior&&attempt.attempt&&attempt.attempt!==saved.attempt){
+        await saveCheckpoint(key,{...attempt,receiptId:id,...(uploadHash?{uploadHash}:{}),...(saved.coverUri?{coverUri:saved.coverUri}:{}),
+          needsCheck:true,result:{error:'原稿核对已中断，请继续核对'}})
+      }
+      if(message.platform==='baijiahao')message={...message,numbered:saved.result?.numbered}
     }
     if (message.verifyOnly && !readOnly) throw new Error('当前平台不支持从草稿箱核对稿件')
     const blockedLookup = message.platform === '51cto' && ctoLookupBlocked(saved?.result?.error)
@@ -84,7 +164,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
       (saved?.result?.waitForEditor && !!saved.result.lookupOnly===!!message.verifyOnly)
     )){
       if(await queueCto(key,origin,context.windowId,message)){
-        await chrome.storage.local.set({[key]:{result:{error:saved.result.error,waitForEditor:true,lookupOnly:!!readOnly},needsCheck:!!readOnly}})
+        await chrome.storage.local.set({[key]:{...attempt,result:{error:saved.result.error,waitForEditor:true,lookupOnly:!!readOnly},needsCheck:!!readOnly}})
         active.delete(key)
         return
       }
@@ -93,28 +173,42 @@ export async function startDelivery(message, origin, deliver, context={}) {
       active.delete(key)
       return
     }
-    if (!verifyReceipt) await chrome.storage.local.set({[key]:{pending:true}})
+    if (!verifyReceipt&&!resumeYuque) await chrome.storage.local.set({[key]:{...attempt,pending:true,
+      ...(message.candidateId?{candidateId:message.candidateId}:{})}})
     if(context.resume)await dequeueCto(key)
   } catch (error) {
     active.delete(key)
     throw error
   }
   async function run() {
-    let result
-    let receiptId
-    let coverUri
+    let result,unconfirmed=false
+    let receiptId=(message.verifyOnly||message.platform==='yuque'&&message.repair)&&tracksDraftId(message.platform)?message.receiptId:undefined
+    let coverUri=receiptId&&message.coverUri
     try {
-      const checkpoint=message.platform==='baijiahao'?async(id,receipt)=>{
+      const checkpoint=tracksDraftId(message.platform)&&message.platform!=='baijiahao'?async(id,uri,hash)=>{
+        if(receiptId&&id!==receiptId)throw new Error('草稿编号不一致，已停止核对')
+        if(receiptId===id&&!(message.platform==='yuque'&&hash===null))return
+        if(message.platform==='yuque')uploadHash=hash
         receiptId=id
-        await chrome.storage.local.set({[key]:{receiptId:id,result:receipt}})
+        coverUri=uri
+        await saveCheckpoint(key,{...attempt,receiptId:id,...(uploadHash?{uploadHash}:{}),...(uri?{coverUri:uri}:{}),needsCheck:true,result:{error:interrupted}})
+      }:message.platform==='baijiahao'?async(id,receipt)=>{
+        receiptId=id
+        await saveConfirmed(key,{...attempt,receiptId:id,result:receipt})
       }:undefined
       result = await deliver(message, (percent,label) => { job.progress = {percent,label} },checkpoint)
-      if(message.platform==='baijiahao' && result?.verificationWarning)receiptId=receiptId||message.receiptId
+      if(savedDraft&&result?.url!==savedDraft.url)throw new Error('未能核对原草稿，已保留原编辑地址')
+      if(receiptId&&!sameDraft(message.platform,receiptId,result?.url))throw new Error('草稿编号与原记录不符，请核对平台草稿箱')
     } catch (error) {
-      result = {error:error.message || '分发失败'}
-      if (['primebot','toutiao','baijiahao'].includes(message.platform)) {
-        receiptId=error.receiptId || (message.verifyOnly && message.receiptId)
-        coverUri=error.coverUri || (message.verifyOnly && message.coverUri)
+      unconfirmed=error.needsCheck===true
+      result = savedDraft?{...savedDraft,verificationWarning:error.message||'未能完成草稿核对'}:{error:error.message || '分发失败'}
+      if(message.platform==='baijiahao'&&!savedDraft&&!receiptId){
+        const candidate=message.candidateId??error.candidateId
+        if(baijiahaoEditor(candidate))result.candidateId=candidate
+      }
+      if (tracksDraftId(message.platform)) {
+        receiptId=receiptId||error.receiptId
+        coverUri=coverUri||error.coverUri
       }
       if(message.platform==='51cto' && !context.resume &&
         (error.code==='CTO_ENTRY_BLOCKED'&&!message.verifyOnly || error.code==='CTO_LIST_BLOCKED'&&message.verifyOnly)){
@@ -126,9 +220,12 @@ export async function startDelivery(message, origin, deliver, context={}) {
     }
     // These adapters track remote IDs independently and always verify a
     // saved ID first. A login failure during readback must allow login retry.
-    const loginRequired=['oschina','x','douyin'].includes(message.platform)&&/^请登录/.test(result?.error||'')
-    const needsCheck=Boolean(!loginRequired&&result?.error && (message.verifyOnly || message.repair || /核对.*草稿箱|尚未确认|未确认保存|未收到.*草稿编号/.test(result.error)))
-    await chrome.storage.local.set({[key]:{result,needsCheck,...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}})
+    const loginRequired=(column||['oschina','x','douyin'].includes(message.platform))&&/^请登录/.test(result?.error||'')
+    const needsCheck=Boolean(!loginRequired&&result?.error && (unconfirmed || message.verifyOnly || message.repair || /核对.*草稿箱|尚未确认|未确认保存|未收到.*草稿编号/.test(result.error)))
+    const record={...attempt,result,needsCheck,...(uploadHash&&result?.error?{uploadHash}:{}),...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}
+    if(result?.url||result?.mediaId)await saveConfirmed(key,record)
+    else if(receiptId)await saveCheckpoint(key,record)
+    else await chrome.storage.local.set({[key]:record})
     active.delete(key)
   }
   const done=run().catch(() => {job.result={error:'无法保存分发回执，请先核对平台草稿箱'}})
@@ -138,9 +235,13 @@ export async function startDelivery(message, origin, deliver, context={}) {
 export async function deliveryStatus(message, origin) {
   const key = jobKey(origin, message.platform, message.taskId)
   const job = active.get(key)
-  if (job) return job.result ? {result:job.result} : {progress:job.progress}
-  const saved = (await chrome.storage.local.get(key))[key]
-  if (saved?.pending) return {result:{error:interrupted}}
-  if(saved?.result?.waitForEditor && !await isCtoQueued(key))return {result:{error:saved.result.error}}
-  return saved?.result ? {result:saved.result} : {unknown:true}
+  if (job) return {...attemptOf(job),...(job.result ? {result:job.result} : {progress:job.progress})}
+  const saved = readStored(message.platform,await readJobRecord(key))
+  const attempt=attemptOf(saved)
+  if (saved?.pending) return {...attempt,result:{error:interrupted,
+    ...(message.platform==='baijiahao'&&baijiahaoEditor(saved.candidateId)?{candidateId:saved.candidateId}:{})}}
+  if(saved?.result?.error&&storedIdFor(message.platform,saved))
+    return {...attempt,result:{...saved.result,hasDraftId:true,...(message.platform==='yuque'&&saved.uploadHash?{canResumeYuque:true}:{})}}
+  if(saved?.result?.waitForEditor && !await isCtoQueued(key))return {...attempt,result:{error:saved.result.error}}
+  return saved?.result ? {...attempt,result:saved.result} : {unknown:true}
 }

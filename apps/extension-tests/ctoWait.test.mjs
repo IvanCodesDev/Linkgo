@@ -17,10 +17,10 @@ function area(){
   }
 }
 
-function fixture(){
+function fixture(attempt){
   const origin='http://localhost:5176', windowId=7
   const entry='https://blog.51cto.com/blogger/publish'
-  const message={platform:'51cto',taskId:'waiting',title:'测试',markdown:'## 小节\n正文',images:[]}
+  const message={platform:'51cto',taskId:'waiting',title:'测试',markdown:'## 小节\n正文',images:[],attempt}
   const tab={id:24,windowId,url:entry,active:true}
   const state={status:567,fromCache:false,opened:0,writes:0,loadedAt:Date.now()}
   globalThis.chrome={storage:{local:area(),session:area()},tabs:{
@@ -45,7 +45,7 @@ function fixture(){
     return [{documentId:'new-document',result:await fn(...args)}]
   }}}
   const resume=(job,writer)=>startDelivery(job.message,job.origin,(msg,report)=>communityDraft(msg,report,writer),{resume:true})
-  return {tab,state,
+  return {tab,state,message,origin,
     async start(){
       await startDelivery(message,origin,communityDraft,{windowId})
       await new Promise(resolve=>setImmediate(resolve))
@@ -55,6 +55,15 @@ function fixture(){
     cancel:()=>startDelivery(message,origin,communityDraft,{cancelWait:true}),
   }
 }
+
+test('a visible 51CTO block while navigation is pending waits without writing',async t=>{
+  const f=fixture()
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  chrome.tabs.get=async()=>({url:f.tab.url,pendingUrl:f.tab.url,status:'loading'})
+  await f.start()
+  assert.equal((await f.status()).result.waitForEditor,true)
+  assert.equal(f.state.writes,0)
+})
 
 test('before-write 567 waits, a fresh allowed editor resumes the original task exactly once',async()=>{
   const f=fixture()
@@ -77,6 +86,27 @@ test('before-write 567 waits, a fresh allowed editor resumes the original task e
   assert.equal(f.state.opened,1)
   assert.equal(f.state.writes,1)
   assert.equal((await f.status()).result.url,'https://blog.51cto.com/blogger/draft/54321')
+})
+
+test('an old 51CTO tab cannot cancel or consume another waiting attempt',async()=>{
+  const f=fixture('new')
+  await f.start()
+  const waiting=await f.status()
+  assert.equal(waiting.attempt,'new')
+  assert.equal(waiting.result.waitForEditor,true)
+  const stale={...f.message,attempt:'old'}
+  const unexpected=()=>assert.fail('must not submit from a stale callback')
+  await assert.rejects(startDelivery(stale,f.origin,unexpected,{cancelWait:true}),/等待任务已更新/)
+  await assert.rejects(startDelivery({...f.message,lookupOnly:true},f.origin,unexpected,{cancelWait:true}),/等待任务已更新/)
+  await startDelivery(stale,f.origin,unexpected,{resume:true})
+  await startDelivery({...f.message,verifyOnly:true},f.origin,unexpected,{resume:true})
+  assert.deepEqual(await f.status(),waiting)
+  assert.equal(f.state.writes,0)
+  await f.cancel()
+  const stopped=await f.status()
+  assert.equal(stopped.attempt,'new')
+  assert.equal(stopped.result.waitForEditor,undefined)
+  assert.deepEqual(await chrome.storage.session.get(null),{})
 })
 
 for(const end of ['cancel','close window']){
