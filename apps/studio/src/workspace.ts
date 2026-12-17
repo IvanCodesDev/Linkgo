@@ -2,9 +2,34 @@ import type {Draft} from './data'
 
 type WorkspaceData={drafts:Draft[],active:string}
 type StoredDraft={id:string,revision:string,draft:Draft}
+type Recovery={local:Draft,copy:Draft,original?:Draft}
 export class DraftConflict extends Error {}
+export type BackupSnapshot=(items:Draft[],all:boolean,signal:AbortSignal)=>Promise<Draft[]>
 
-function database(){
+const importsChannel='linkgo-imports'
+// Broadcast identifiers only, after the transaction succeeds. A browser
+// disabling cross-tab messages must not turn a completed save into an error.
+function announce(value:string|string[]){
+  if(typeof BroadcastChannel==='undefined')return
+  try{
+    const channel=new BroadcastChannel(importsChannel)
+    try{channel.postMessage(value)}finally{channel.close()}
+  }catch{/* Other tabs will pick up the new drafts on reload. */}
+}
+
+// Keep edits made while IndexedDB was writing, including a late image upload.
+export function applyRecoveries(drafts:Draft[],recoveries:Recovery[]){
+  const byId=new Map(recoveries.map(item=>[item.local.id,item]))
+  return drafts.flatMap(draft=>{
+    const recovery=byId.get(draft.id)
+    if(!recovery)return [draft]
+    const {local,copy,original}=recovery
+    const current=draft===local?copy:{...draft,id:copy.id,recovered:true}
+    return original?[current,original]:[current]
+  })
+}
+
+export function openWorkspaceDatabase(){
   return new Promise<IDBDatabase>((resolve,reject)=>{
     const request=indexedDB.open('linkgo.studio.workspace',1)
     request.onupgradeneeded=()=>{
@@ -48,22 +73,40 @@ function initialize(db:IDBDatabase,legacy:()=>WorkspaceData){
   })
 }
 
+// Sorting, filtering and autosaving untouched rows only require metadata.
+// Keep raw persisted HTML private until the first read (including spreads,
+// JSON and structuredClone), then keep only the cleaned string.
+function lazyBody(draft:Draft,clean:(body:string)=>string):Draft{
+  let html=draft.body
+  let ready=false
+  return {...draft,
+    get body(){
+      if(!ready){html=clean(html);ready=true}
+      return html
+    },
+    set body(value:string){html=value;ready=false}
+  }
+}
+
 export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)=>string){
-  const db=await database()
+  const db=await openWorkspaceDatabase()
   const {rows,active}=await initialize(db,legacy).catch(error=>{db.close();throw error})
-  for(const row of rows)row.draft.body=clean(row.draft.body)
+  for(const row of rows)row.draft=lazyBody(row.draft,clean)
   const stored=new Map(rows.map(row=>[row.id,row]))
   let lastActive=active
-  let tail=Promise.resolve()
-  let pending:{snapshot:WorkspaceData,write:Promise<void>}|undefined
+  let tail:Promise<void>=Promise.resolve()
+  let pending:{snapshot:WorkspaceData,autosave:boolean,write:Promise<Recovery[]>}|undefined
+  // Edits already queued before React learns the new ID must use the same copy.
+  const redirects=new Map<string,Recovery>()
+  const deleted=new Set<string>()
 
   // Serialize edits and deletions from this window. Compare revisions inside
   // the same transaction as the write, so a stale tab can't restore a deleted
   // article or silently overwrite a newer version.
-  function commit(drafts:Draft[],next:string,remove?:string){
+  function save(drafts:Draft[],next:string,autosave:boolean,remove?:string){
     // Only coalesce full snapshots that haven't started writing. An import,
     // deletion, or change of active article always starts a separate transaction.
-    if(!remove&&pending&&pending.snapshot.active===next&&pending.snapshot.drafts.length===drafts.length&&
+    if(!remove&&pending&&pending.autosave===autosave&&pending.snapshot.active===next&&pending.snapshot.drafts.length===drafts.length&&
       pending.snapshot.drafts.every((draft,i)=>draft.id===drafts[i].id)){
       pending.snapshot.drafts=drafts
       return pending.write
@@ -72,39 +115,128 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
     const snapshot={drafts,active:next}
     const write=tail.then(()=>{
       if(pending?.snapshot===snapshot)pending=undefined
-      const edits=snapshot.drafts.filter(d=>stored.get(d.id)?.draft!==d)
-      if(!edits.length&&next===lastActive&&!remove)return
-      return new Promise<void>((resolve,reject)=>{
+      for(const [id,{copy}] of redirects){
+        if(snapshot.drafts.some(d=>d.id===copy.id))redirects.delete(id)
+      }
+      if(remove&&redirects.has(remove))throw new DraftConflict()
+      const recovered=new Map<string,Recovery>()
+      const edits=snapshot.drafts.filter(d=>redirects.has(d.id)||!deleted.has(d.id)&&stored.get(d.id)?.draft!==d)
+      if(!autosave&&edits.some(d=>redirects.has(d.id)))throw new DraftConflict()
+      let activeId=redirects.get(next)?.copy.id??(deleted.has(next)?lastActive:next)
+      if(!edits.length&&activeId===lastActive&&!remove)return []
+      return new Promise<Recovery[]>((resolve,reject)=>{
         const tx=db.transaction(['drafts','meta'],'readwrite')
         const store=tx.objectStore('drafts')
-        const changes=edits.map(draft=>({draft,id:draft.id,revision:crypto.randomUUID()}))
+        const changes:StoredDraft[]=[]
+        const removed:string[]=[]
+        const meta=tx.objectStore('meta')
         tx.oncomplete=()=>{
+          for(const id of removed){stored.delete(id);deleted.add(id)}
           for(const row of changes)stored.set(row.id,row)
-          if(remove)stored.delete(remove)
-          lastActive=next
-          resolve()
+          for(const [id,item] of recovered)redirects.set(id,item)
+          if(remove){stored.delete(remove);deleted.add(remove)}
+          lastActive=activeId
+          resolve([...recovered.values()])
         }
         tx.onabort=()=>reject(tx.error)
-        function update(id:string,row?:StoredDraft){
+        function update(sourceId:string,draft?:Draft){
+          const prior=redirects.get(sourceId)
+          const id=prior?.copy.id??sourceId
           const current=store.get(id)
           current.onsuccess=()=>{
-            if(current.result?.revision!==stored.get(id)?.revision){
-              tx.abort()
-              reject(new DraftConflict())
-              return
+            const remote:StoredDraft|undefined=current.result
+            if(remote?.revision!==stored.get(id)?.revision){
+              // Explicit deletion stays strict. Autosave can only insert a
+              // separate draft, never overwrite or revive the original ID.
+              if(!autosave||!draft){
+                tx.abort()
+                reject(new DraftConflict())
+                return
+              }
+              if(remote){
+                remote.draft.body=clean(remote.draft.body)
+                changes.push(remote)
+              }else removed.push(id)
+              const copy={...draft,id:crypto.randomUUID(),recovered:true}
+              const row={draft:copy,id:copy.id,revision:crypto.randomUUID()}
+              changes.push(row)
+              store.add(row)
+              recovered.set(sourceId,{local:draft,copy,original:prior?prior.original:remote?.draft})
+              if(activeId===id){
+                activeId=copy.id
+                meta.put(activeId,'active')
+              }
+            }else if(draft){
+              const value=prior?{...draft,id,recovered:true}:draft
+              if(prior)recovered.set(sourceId,{...prior,local:draft,copy:value})
+              const row={draft:value,id,revision:crypto.randomUUID()}
+              changes.push(row)
+              store.put(row)
+            }else{
+              store.delete(id)
             }
-            if(row)store.put(row)
-            else store.delete(id)
           }
         }
-        for(const row of changes)update(row.id,row)
+        for(const draft of edits)update(draft.id,draft)
         if(remove)update(remove)
-        if(next!==lastActive)tx.objectStore('meta').put(next,'active')
+        if(activeId!==lastActive)meta.put(activeId,'active')
       })
     })
-    if(!remove)pending={snapshot,write}
-    tail=write.catch(()=>{})
+    if(!remove)pending={snapshot,autosave,write}
+    tail=write.then(()=>{},()=>{})
     return write
+  }
+  const commit=(drafts:Draft[],next:string,remove?:string)=>save(drafts,next,false,remove)
+  const autosave=(drafts:Draft[],next:string)=>save(drafts,next,true)
+
+  // Export a single committed revision of the library. The visible list can
+  // predate edits, additions and removals in another window. Do not install
+  // the snapshot into this editor's revision map: a later edit still needs
+  // the normal conflict check.
+  const backupSnapshot:BackupSnapshot=async(items,all,signal)=>{
+    signal.throwIfAborted()
+    await tail
+    signal.throwIfAborted()
+    if(items.some(item=>stored.get(item.id)?.draft!==item)){
+      throw new Error('有文章尚未保存，请确认保存成功后再备份。')
+    }
+    return new Promise<Draft[]>((resolve,reject)=>{
+      const tx=db.transaction('drafts','readonly')
+      const store=tx.objectStore('drafts')
+      const snapshot:Draft[]=[]
+      const cancel=()=>{try{tx.abort()}catch{/* The transaction has just finished. */}}
+      signal.addEventListener('abort',cancel,{once:true})
+      tx.onabort=()=>{
+        signal.removeEventListener('abort',cancel)
+        reject(signal.reason??tx.error??new Error('所选文章已在其他窗口修改或删除，请刷新后重新选择。'))
+      }
+      tx.oncomplete=()=>{
+        signal.removeEventListener('abort',cancel)
+        if(signal.aborted)reject(signal.reason)
+        else resolve(snapshot)
+      }
+      if(all){
+        const request=store.openCursor()
+        request.onsuccess=()=>{
+          const cursor=request.result
+          if(!cursor)return
+          const row:StoredDraft=cursor.value
+          const local=stored.get(row.id)
+          snapshot.push(local?.revision===row.revision?local.draft:lazyBody(row.draft,clean))
+          cursor.continue()
+        }
+      }else{
+        // A page or filtered selection is limited to the articles the
+        // author saw. Do not silently substitute other rows after a change.
+        for(const item of items){
+          const request=store.get(item.id)
+          request.onsuccess=()=>{
+            if(!request.result||request.result.revision!==stored.get(item.id)?.revision){tx.abort();return}
+            snapshot.push(item)
+          }
+        }
+      }
+    })
   }
   // Two imports can finish together in different tabs. Check the current
   // persisted versions and insert in one transaction, after this tab's edits.
@@ -128,7 +260,7 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
             const row:StoredDraft=entry.value
             const prior=row.draft
             if(prior.source?.platform!==source.platform||
-              (source.platform!=='markdown'&&(!('url' in prior.source)||prior.source.url!==source.url))||
+              (source.platform==='markdown'?prior.cover!==draft.cover:!('url' in prior.source)||prior.source.url!==source.url)||
               prior.title!==draft.title||prior.markdown!==draft.markdown){
               entry.continue()
               return
@@ -154,13 +286,10 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
         tx.oncomplete=()=>{
           signal.removeEventListener('abort',cancel)
           stored.set(selected.id,selected)
+          deleted.delete(selected.id)
           lastActive=selected.id
           resolve(selected.draft)
-          if(inserted&&typeof BroadcastChannel!=='undefined'){
-            const channel=new BroadcastChannel('linkgo-imports')
-            channel.postMessage(selected.id)
-            channel.close()
-          }
+          if(inserted)announce(selected.id)
         }
       })
     })
@@ -169,20 +298,113 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
   }
   // Other tabs can add articles without replacing this window's active editor
   // or bypassing the revision check on its unsaved work.
-  async function readAdded(id:string){
+  async function readAddedBatch(ids:string[],signal?:AbortSignal){
     await tail
-    if(stored.has(id))return
-    return new Promise<Draft|undefined>((resolve,reject)=>{
-      const request=db.transaction('drafts').objectStore('drafts').get(id)
-      request.onsuccess=()=>{
-        const row:StoredDraft|undefined=request.result
-        if(!row||stored.has(id)){resolve(undefined);return}
-        row.draft.body=clean(row.draft.body)
+    signal?.throwIfAborted()
+    const missing=Array.from(new Set(ids)).filter(id=>!stored.has(id)&&!deleted.has(id))
+    const incoming:StoredDraft[]=[]
+    for(let start=0;start<missing.length;start+=64){
+      await new Promise<void>((resolve,reject)=>{
+        const tx=db.transaction('drafts','readonly')
+        const store=tx.objectStore('drafts')
+        tx.oncomplete=()=>resolve()
+        tx.onabort=()=>reject(tx.error)
+        for(const id of missing.slice(start,start+64)){
+          const request=store.get(id)
+          request.onsuccess=()=>{if(request.result)incoming.push(request.result)}
+        }
+      })
+      signal?.throwIfAborted()
+    }
+    const added:Draft[]=[]
+    for(const row of incoming){
+      const id=row.id
+      if(!stored.has(id)&&!deleted.has(id)){
+        row.draft=lazyBody(row.draft,clean)
         stored.set(id,row)
-        resolve(row.draft)
+        added.push(row.draft)
       }
-      request.onerror=()=>reject(request.error)
-    })
+    }
+    return added
   }
-  return {active,drafts:rows.map(row=>row.draft),commit,importDraft,readAdded,close:()=>db.close()}
+  async function readAdded(id:string){
+    return (await readAddedBatch([id]))[0] as Draft|undefined
+  }
+  function watchAdded(onAdded:(drafts:Draft[])=>void,onError:()=>void){
+    let channel:BroadcastChannel|undefined
+    try{channel=new BroadcastChannel(importsChannel)}catch{/* Check keys on focus instead. */}
+    if(!channel&&typeof window==='undefined')return
+    const controller=new AbortController()
+    const {signal}=controller
+    const hidden=()=>typeof document!=='undefined'&&document.visibilityState==='hidden'
+    let checking=false,again=false
+    const queued=new Set<string>()
+    // Frozen pages may miss imports. Fetch only keys on wake, then load new
+    // records in small groups. Never refresh revisions beneath local edits.
+    async function refresh(scan=false){
+      if(signal.aborted||hidden())return
+      if(checking){if(scan)again=true;return}
+      checking=true
+      try{
+        do{
+          again=false
+          if(scan){
+            const keys=await new Promise<IDBValidKey[]>((resolve,reject)=>{
+              const tx=db.transaction('drafts','readonly')
+              const request=tx.objectStore('drafts').getAllKeys()
+              tx.oncomplete=()=>resolve(request.result)
+              tx.onabort=()=>reject(tx.error)
+            })
+            if(signal.aborted||hidden())return
+            for(const key of keys)if(typeof key==='string'&&!stored.has(key))queued.add(key)
+          }
+          const ids=Array.from(queued)
+          queued.clear()
+          if(ids.length){
+            const added=await readAddedBatch(ids,signal)
+            if(!signal.aborted&&added.length)onAdded(added)
+          }
+          scan=again
+        }while(!signal.aborted&&!hidden()&&(again||queued.size))
+      }catch{if(!signal.aborted)onError()}
+      finally{checking=false}
+    }
+    if(channel)channel.onmessage=({data})=>{
+      if(hidden())return
+      const ids=typeof data==='string'&&data.startsWith('source-')?[data]:
+        Array.isArray(data)?data.filter(id=>typeof id==='string'&&/^[0-9a-f-]{36}$/.test(id)):[]
+      if(!ids.length)return
+      for(const id of ids)queued.add(id)
+      void refresh()
+    }
+    let scheduled=false
+    const wake=()=>{
+      if(hidden()||scheduled)return
+      scheduled=true
+      queueMicrotask(()=>{scheduled=false;void refresh(true)})
+    }
+    const restore=(event:PageTransitionEvent)=>{if(event.persisted)wake()}
+    if(typeof window!=='undefined'){
+      if(!channel)window.addEventListener('focus',wake)
+      window.addEventListener('pageshow',restore)
+    }
+    if(typeof document!=='undefined')document.addEventListener('visibilitychange',wake)
+    return ()=>{
+      controller.abort()
+      channel?.close()
+      if(typeof window!=='undefined'){
+        window.removeEventListener('focus',wake)
+        window.removeEventListener('pageshow',restore)
+      }
+      if(typeof document!=='undefined')document.removeEventListener('visibilitychange',wake)
+    }
+  }
+  async function restoreCopies(copies:Draft[],next:string){
+    const ids=copies.map(d=>d.id)
+    if(new Set(ids).size!==ids.length||ids.some(id=>stored.has(id)||deleted.has(id)))throw new DraftConflict()
+    await commit(copies,next)
+    announce(ids)
+  }
+  // Do not retain a second copy of the opening snapshot after a deletion or edit.
+  return {active,get drafts(){return Array.from(stored.values(),row=>row.draft)},commit,autosave,backupSnapshot,importDraft,restoreCopies,readAdded,watchAdded,close:()=>db.close()}
 }

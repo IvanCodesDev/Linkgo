@@ -38,7 +38,7 @@ export function baijiahaoReceipt(message:string,hasCover:boolean):DeliveryResult
     verificationWarning:match[2]||'尚未完成内容核对',coverPlacement:hasCover?'firstImage':undefined}
 }
 
-function openTasks(): Promise<IDBDatabase> {
+export function openTasks(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('linkgo.studio.tasks', 3)
     request.onupgradeneeded = event => {
