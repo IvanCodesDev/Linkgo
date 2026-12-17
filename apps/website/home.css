@@ -1,4 +1,5 @@
 * { box-sizing:border-box }
+:where(img[width][height]) { height:auto }
 html { font-size:calc(100vw / 1672) }
 @media (prefers-reduced-motion:no-preference) {
   html { scroll-behavior:smooth }
@@ -110,9 +111,6 @@ h1 img { display:block; width:100% }
 
 
 nav button:hover,.actions button:not(.primary):hover { color:#bf391f }
-dialog { font:16px/1.75 "Microsoft YaHei",sans-serif; width:min(430px,90vw); border:1px solid #e0d8cf; border-radius:19px; padding:28px; background:#fffcf7; color:#232220 }
-dialog h2 { font-size:22px; margin:0 30px 12px 0 } dialog p { margin:0 }
-dialog form { float:right } dialog form button { width:30px; font-size:24px } dialog::backdrop { background:#25232755 }
 .menu-toggle,.mobile-break,.next-section { display:none }
 @media(max-width:750px) {
   html { font-size:1px }
@@ -186,6 +184,8 @@ dialog form { float:right } dialog form button { width:30px; font-size:24px } di
 .scene-card h3 img { display:block; height:36rem; width:auto }
 .hanger { fill:none; stroke:#efba77; stroke-width:4; stroke-linecap:round }
 .creator-art { transform-box:fill-box; transform-origin:50% 95%; pointer-events:none; animation:creator-idle 5s ease-in-out infinite }
+.creator-art img { display:block; width:100%; height:100%; object-fit:contain; object-position:center bottom }
+.offscreen :is(.head,.blink,.cat-body,.cat-awake,.cat-sleepy,.cat-paw,.creator-art) { animation-play-state:paused !important }
 .individual .creator-art { animation-delay:-1.6s }
 .team .creator-art { animation-delay:-3s }
 .creator-feedback { transform-box:fill-box; pointer-events:none; font:700 19px system-ui,sans-serif }
@@ -297,9 +297,33 @@ dialog form { float:right } dialog form button { width:30px; font-size:24px } di
   header nav { left:390rem; width:880rem; white-space:nowrap }
 }
 .how-to,.contact-footer { scroll-margin-top:var(--masthead-height,100rem) }
-.how-to { display:grid; align-content:center; justify-items:center; min-height:56svh; gap:12rem }
-.how-to h2 { font-size:44rem; line-height:1.2; margin:0 }
-.how-to p { margin:0; font-size:20rem; color:#626668 }
+.learn { justify-self:center; margin:24px auto 0; font-size:clamp(16px,1.32vw,22px); text-decoration:underline; text-underline-offset:6px; text-decoration-color:#94a5b4 }
+.how-to { display:grid; align-content:center; justify-items:center; min-height:calc(100svh - var(--masthead-height,100rem)); padding:60rem 5vw 110rem; text-align:center }
+.how-to h2 { position:relative; font-size:clamp(32px,4vw,72px); margin:0; letter-spacing:.05em }
+.how-to h2::before { position:absolute; content:""; z-index:-1; left:-.55em; width:1.34em; height:1.26em; border-radius:65% 42% 53% 40%; background:#ffdc74; transform:rotate(-10deg) }
+.tour { width:min(100%,1460px); list-style:none; display:grid; grid-template-columns:repeat(3,1fr); gap:4vw; padding:0; margin:4vw 0 12px }
+.tour li { --wash:#cce5ff; --tilt:-5deg }
+.tour li:nth-child(2) { --wash:#ffd9e4; --tilt:3deg }
+.tour li:last-child { --wash:#c9f1e1; --tilt:-3deg }
+.tour a { display:grid; justify-items:center; gap:12px }
+.tour strong { font-size:clamp(22px,2.5vw,42px); padding:0 .25em; background:linear-gradient(transparent 74%,var(--wash) 74%); border-radius:12% }
+.tour a>span { font-size:clamp(15px,1.3vw,22px); color:#515359; text-wrap:balance }
+.sample { display:grid; place-items:center; width:100%; aspect-ratio:1.5; position:relative; font-size:min(1.3vw,21px); margin-bottom:.7em }
+.sample::before { content:""; position:absolute; inset:0; background:var(--wash); border-radius:58% 42% 50% 50% / 59% 60% 40% 41%; transform:rotate(var(--tilt)); z-index:-1 }
+.paper { width:13em; padding:1.2em; display:grid; gap:.65em; text-align:left; background:#fffdf8; border:2px solid #4a433c; border-radius:.9em; box-shadow:0 .28em #4a433c20; transform:rotate(var(--tilt)) }
+.paper i { height:.36em; background:#dedad2; border-radius:1em }
+.story i:last-child { width:63% }
+.targets span { display:flex; align-items:center; gap:.6em; font-size:.91em }
+.targets img { width:1.35em; height:1.35em; object-fit:contain }
+.targets span::before { content:"✓"; text-align:center; color:white; background:#23aae0; border-radius:.22em; width:1.3em; line-height:1.3em }
+.result span { color:#277357; font-size:.86em }
+.result em { justify-self:start; border-radius:2em; font-size:.8em; padding:.35em 1em; background:#bcecff; font-style:normal }
+.more-links { display:flex; justify-content:center; flex-wrap:wrap; gap:1.6em; margin:16px auto 0; font-size:14px; color:#435969 }
+@media(max-width:750px) {
+  .how-to { padding:48px 20px 80px }
+  .tour { grid-template-columns:1fr; max-width:340px; margin:32px 0 8px; gap:35px }
+  .sample { font-size:14px; max-width:275px }
+}
 /* A shallow paper band closes the page. */
 .contact-footer {
   position:relative; isolation:isolate; padding:clamp(18px,1.8vw,32px) 6vw clamp(16px,1.4vw,26px);
@@ -333,9 +357,6 @@ dialog form { float:right } dialog form button { width:30px; font-size:24px } di
   .contact-method small { display:inline; margin-left:8px }
 }
 @media(max-width:750px) {
-  .how-to { gap:8px }
-  .how-to h2 { font-size:28px }
-  .how-to p { font-size:15px }
   .contact-footer { padding:22px 20px 18px }
   .contact-layout { max-width:480px; grid-template-columns:auto 1fr; gap:12px 18px }
   .contact-mascot { width:clamp(74px,21vw,102px) }

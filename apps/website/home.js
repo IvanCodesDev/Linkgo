@@ -1,35 +1,36 @@
-const topics = {
-  repo: ["GitHub 开源", "InkyGo 的公开仓库地址待配置。"],
-  docs: ["快速开始", "规划中的使用流程为：安装插件，打开来源文章，选择目标平台，然后检查生成的草稿。"]
-};
-const dialog = document.querySelector("dialog");
-document.querySelectorAll("[data-topic]").forEach(button => {
-  button.addEventListener("click", () => {
-    const [title, body] = topics[button.dataset.topic];
-    document.querySelector("#topic-title").textContent = title;
-    document.querySelector("#topic-body").textContent = body;
-    dialog.showModal();
-  });
-});
-dialog.addEventListener("click", event => {
-  if (event.target === dialog && !event.target.closest("h2,p,form")) {
-    const bounds = dialog.getBoundingClientRect();
-    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();
-  }
-});
 const scene = document.querySelector(".illustration");
 const status = document.querySelector("#demo-status");
 const pupils = scene.querySelector(".pupils");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
+if ("IntersectionObserver" in window) {
+  const visibility = new IntersectionObserver(entries => {
+    for (const entry of entries) entry.target.classList.toggle("offscreen", !entry.isIntersecting);
+  });
+  visibility.observe(scene);
+  document.querySelectorAll(".scene-demo").forEach(button => visibility.observe(button));
+}
+
+let gazeFrame, pointer;
+function movePupils() {
+  gazeFrame = undefined;
+  const box = scene.getBoundingClientRect();
+  const x = (pointer.clientX - box.left) / box.width;
+  const y = (pointer.clientY - box.top) / box.height;
+  pupils.style.transform = "translate(" + (x - 0.4) * 4 + "px," + (y - 0.2) * 3 + "px)";
+}
+function resetPupils() {
+  if (gazeFrame !== undefined) cancelAnimationFrame(gazeFrame);
+  gazeFrame = pointer = undefined;
+  pupils.style.removeProperty("transform");
+}
 scene.addEventListener("pointermove", event => {
   if (reducedMotion.matches || event.pointerType === "touch") return;
-  const box = scene.getBoundingClientRect();
-  const x = (event.clientX - box.left) / box.width;
-  const y = (event.clientY - box.top) / box.height;
-  pupils.style.transform = "translate(" + (x - 0.4) * 4 + "px," + (y - 0.2) * 3 + "px)";
+  pointer = event;
+  gazeFrame ??= requestAnimationFrame(movePupils);
 });
-scene.addEventListener("pointerleave", () => pupils.style.removeProperty("transform"));
+scene.addEventListener("pointerleave", resetPupils);
+reducedMotion.addEventListener("change", resetPupils);
 
 function bindGesture(selector, state, duration) {
   const target = scene.querySelector(selector);
@@ -107,6 +108,7 @@ const sectionLinks = Array.from(masthead.querySelectorAll('nav a[href^="#"]'));
 const sections = sectionLinks.map(link => document.querySelector(link.hash));
 const underline = masthead.querySelector(".nav-ink");
 let stops = [];
+let currentSection = -1;
 
 function updateSectionNav() {
   if (!stops.length) return;
@@ -121,6 +123,8 @@ function updateSectionNav() {
   const active = travel >= .5 ? index + 1 : index;
   const progress = reducedMotion.matches ? Math.round(travel) : travel;
   underline.style.setProperty("--ink-offset", (start.offset + (end.offset - start.offset) * progress) + "px");
+  if (active === currentSection) return;
+  currentSection = active;
   masthead.classList.toggle("wide-underline", sectionLinks[active].textContent.trim().length > 2);
   sectionLinks.forEach((link, i) => {
     link.classList.toggle("active", i === active);

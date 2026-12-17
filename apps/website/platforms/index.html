@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="../assets/linkgo-mark.svg">
+  <title>平台与分发方式 · LinkGo</title>
+  <link rel="stylesheet" href="../guide.css">
+</head>
+<body>
+  <main>
+    <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
+    <h1>平台与分发方式</h1>
+    <p>适用于 LinkGo <span data-extension-version>0.6.33</span>。清单按当前扩展的接入情况整理，实际保存还需要对应账号的写作权限。LinkGo 不会自动发布文章。</p>
+    <section id="filters" hidden aria-label="筛选平台">
+      <input type="search" aria-label="搜索平台" placeholder="搜索平台名称" autocomplete="off">
+      <div class="choices" role="group" aria-label="平台用途">
+        <button type="button" data-filter="all" aria-pressed="true">全部</button>
+        <button type="button" data-filter="source" aria-pressed="false">原文提取</button>
+        <button type="button" data-filter="draft" aria-pressed="false">图文草稿</button>
+        <button type="button" data-filter="document" aria-pressed="false">云文档</button>
+        <button type="button" data-filter="other" aria-pressed="false">其他</button>
+      </div>
+      <p role="status"></p>
+    </section>
+    <ul class="catalog">
+      <li id="wechat" data-kind="draft" data-keywords="微信 weixin 公众号" data-source="true">
+        <img src="../assets/platforms/wechat.svg" width="32" height="32" alt="">
+        <div><strong>微信公众号</strong><span>文章页可导入。分发后在公众号后台核对正文和封面。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="csdn" data-kind="draft" data-keywords="" data-source="true">
+        <img src="../assets/platforms/csdn.svg" width="32" height="32" alt="">
+        <div><strong>CSDN</strong><span>文章页可导入。保存为 Markdown 草稿，封面作为正文首图。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="juejin" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/juejin.svg" width="32" height="32" alt="">
+        <div><strong>稀土掘金</strong><span>保存为 Markdown 草稿，支持单独设置封面。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="tencent" data-kind="draft" data-keywords="腾讯云 cloud">
+        <img src="../assets/platforms/tencent.svg" width="32" height="32" alt="">
+        <div><strong>腾讯云开发者社区</strong><span>正文图片逐张上传，单图超过 3 MB 时会先尝试压缩。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="51cto" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/51cto.png" width="32" height="32" alt="">
+        <div><strong>51CTO</strong><span>如写作页要求真人验证，请完成验证后回工作台继续。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="infoq" data-kind="draft" data-keywords="写作社区">
+        <img src="../assets/platforms/infoq.png" width="32" height="32" alt="">
+        <div><strong>InfoQ</strong><span>使用 InfoQ 写作平台的账号。保存待确认时先核对原草稿。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="xiaohongshu" data-kind="draft" data-keywords="小红书 xhs">
+        <img src="../assets/platforms/xiaohongshu.png" width="32" height="32" alt="">
+        <div><strong>小红书</strong><span>使用创作服务平台的长文编辑器，重开后检查配图和标题层级。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="zhihu" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/zhihu.png" width="32" height="32" alt="">
+        <div><strong>知乎</strong><span>账号需具备文章创作权限。如平台要求绑定手机号，请先在知乎完成。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="douyin" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/douyin.svg" width="32" height="32" alt="">
+        <div><strong>抖音</strong><span>使用长文编辑器，标题最多 30 字。表格转成逐行文字。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="x" data-kind="draft" data-keywords="twitter 推特">
+        <img src="../assets/platforms/x.svg" width="32" height="32" alt="">
+        <div><strong>X</strong><span>需要 Articles 长文权限，表格转成逐行文字。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="weibo" data-kind="draft" data-keywords="新浪 微博">
+        <img src="../assets/platforms/weibo.png" width="32" height="32" alt="">
+        <div><strong>微博</strong><span>保存到头条文章草稿，可单独设置封面。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="aliyun" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/aliyun.svg" width="32" height="32" alt="">
+        <div><strong>阿里云开发者社区</strong><span>在社区文章编辑器保存草稿，封面作为正文首图。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="huawei" data-kind="draft" data-keywords="atomgit">
+        <img src="../assets/platforms/huawei.png" width="32" height="32" alt="">
+        <div><strong>华为云开发者社区</strong><span>保存到华为云 AtomGit 社区，标题最多 60 个字符。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="volcengine" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/volcengine.png" width="32" height="32" alt="">
+        <div><strong>火山引擎开发者社区</strong><span>标题最多 50 个字符，Markdown 正文最多 10 万个字符。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="primebot" data-kind="draft" data-keywords="启元机器人 primebot">
+        <img src="../assets/platforms/primebot.png" width="32" height="32" alt="">
+        <div><strong>启元机器人开发者社区</strong><span>标题最多 80 字，可单独设置封面。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="bilibili" data-kind="draft" data-keywords="B站 B 站">
+        <img src="../assets/platforms/bilibili.svg" width="32" height="32" alt="">
+        <div><strong>哔哩哔哩</strong><span>保存到专栏草稿。GIF 超过 8 MB 时请先压缩或更换。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="toutiao" data-kind="draft" data-keywords="今日头条">
+        <img src="../assets/platforms/toutiao.png" width="32" height="32" alt="">
+        <div><strong>头条号</strong><span>保存为文章草稿，标题为 2 至 30 字。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="baijiahao" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/baijiahao.png" width="32" height="32" alt="">
+        <div><strong>百家号</strong><span>仅分发标题和图文正文。请在百家号编辑页自行设置封面。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="oschina" data-kind="draft" data-keywords="">
+        <img src="../assets/platforms/oschina.svg" width="32" height="32" alt="">
+        <div><strong>开源中国</strong><span>保存为 Markdown 博客草稿，封面作为正文首图。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="feishu" data-kind="document" data-keywords="">
+        <img src="../assets/platforms/feishu.png" width="32" height="32" alt="">
+        <div><strong>飞书</strong><span>个人版保存到「我的文件夹」。导入后请检查代码排版及访问权限。</span></div>
+        <small>云文档</small>
+      </li>
+      <li id="yuque" data-kind="document" data-keywords="">
+        <img src="../assets/platforms/yuque.svg" width="32" height="32" alt="">
+        <div><strong>语雀</strong><span>选择个人私密知识库，可展开选择分组。未入目录时可在任务详情补加。</span></div>
+        <small>云文档</small>
+      </li>
+      <li id="notion" data-kind="other" data-keywords="">
+        <img src="../assets/platforms/notion.svg" width="32" height="32" alt="">
+        <div><strong>Notion</strong><span>可在编辑器粘贴页面内容，粘贴后请核对图片。暂不支持写回。</span></div>
+        <small>可导入</small>
+      </li>
+      <li id="obsidian" data-kind="other" data-keywords="">
+        <img src="../assets/platforms/obsidian.svg" width="32" height="32" alt="">
+        <div><strong>Obsidian</strong><span>可导入本地 Markdown 文件和配图目录，暂不支持写回。</span></div>
+        <small>可导入</small>
+      </li>
+      <li id="sohu" data-kind="other" data-keywords="">
+        <img src="../assets/platforms/sohu.png" width="32" height="32" alt="">
+        <div><strong>搜狐号</strong><span>暂未接入草稿分发。</span></div>
+        <small>未接入</small>
+      </li>
+      <li id="netease" data-kind="other" data-keywords="">
+        <img src="../assets/platforms/netease.png" width="32" height="32" alt="">
+        <div><strong>网易号</strong><span>暂未接入草稿分发。</span></div>
+        <small>未接入</small>
+      </li>
+    </ul>
+    <nav class="pager" hidden aria-label="平台翻页">
+      <button type="button" id="prev">上一页</button><span></span><button type="button" id="next">下一页</button>
+    </nav>
+    <p><a href="../docs/quick-start/">首次使用教程</a>　<a href="../install/">安装与更新</a></p>
+    <script src="catalog.js"></script>
+  </main>
+</body>
+</html>
