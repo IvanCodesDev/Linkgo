@@ -10,28 +10,30 @@ a{color:#146ebd}p{margin:8px 0}small{color:#527193}
 <main><h1>LinkGo · 草稿复测</h1>
 <p>仅发送本页生成的模拟图文，每个平台最多保存一篇草稿，不发布。</p>
 <small id="status">正在检查扩展</small>
-<p><button id="batch" disabled>复测三个平台</button></p><div id="rows"></div><p id="result"></p>
+<p><button id="batch" disabled hidden>复测三个平台</button></p><div id="rows"></div><p id="result"></p>
 <details><summary>查看模拟文章</summary><article style="overflow:auto"></article></details></main>
 <script type="module">
 import {renderMarkdown,renderDraftBody,distributionMarkdown,checkHeadingStructure} from './src/markdown'
 import {formulaBody} from './src/formulaBody'
-import {checkExtension,deliver,targets,recoverDelivery} from './src/sendDraft'
+import {checkExtension,deliver,recoverDelivery} from './src/sendDraft'
+import {targets} from './src/deliveryTargets'
 import {saveTask,readTasks} from './src/tasks'
 if(!import.meta.env.DEV||location.hostname!=='127.0.0.1')throw Error('仅用于本地开发')
 const status=document.querySelector('#status')
-const creators=new URLSearchParams(location.search).get('platforms')==='creator'
-const title=creators?'街角流量观测 · LG1212E':'街角流量观测 · LG1212D'
-const taskId=creators?'c46f4b50-92c8-4288-9548-dc86359fa59a':'ac71d683-8454-4347-a4b1-a5f45722f154'
-const ids=creators?['oschina','douyin','x']:['volcengine','infoq','xiaohongshu']
+const group=new URLSearchParams(location.search).get('platforms')
+const creators=group==='creator',bjh=group==='baijiahao'
+const title=bjh?'步行流量的五个代码示例 · LG1216':creators?'街角流量观测 · LG1212E':'街角流量观测 · LG1212D'
+const taskId=bjh?'ca1f719e-9777-45e5-a803-7002cba6acad':creators?'c46f4b50-92c8-4288-9548-dc86359fa59a':'ac71d683-8454-4347-a4b1-a5f45722f154'
+const ids=bjh?['baijiahao']:creators?['oschina','douyin','x']:['volcengine','infoq','xiaohongshu']
 const charts=new Map()
-for(let i=0;i<=10;i++){
+for(let i=0;i<=(bjh?2:10);i++){
  const c=document.createElement('canvas')
  c.width=840;c.height=410
  const ctx=c.getContext('2d')
  ctx.fillStyle='#f3f9ff';ctx.fillRect(0,0,840,410)
  ctx.font='bold 28px sans-serif';ctx.fillStyle='#20374c'
  ctx.fillText(i?'路段 '+i+' 的步行流量':'街角流量观测 · 十个路段',40,52)
- ctx.font='20px sans-serif';ctx.fillText(creators?'模拟数据 LG1212E':'模拟数据 LG1212D',610,52)
+ ctx.font='20px sans-serif';ctx.fillText(bjh?'模拟数据 LG1216':creators?'模拟数据 LG1212E':'模拟数据 LG1212D',610,52)
  for(let j=0;j<8;j++){
   const h=(132+j*37+i*29)%171+72
   ctx.fillStyle=j===i%8?'#fa9e40':'#2388aa'
@@ -41,7 +43,13 @@ for(let i=0;i<=10;i++){
  charts.set('linkgo-image/chart-'+i,c.toDataURL(i%2?'image/jpeg':'image/png',.9))
 }
 const pic=i=>'![路段 '+i+'](linkgo-image/chart-'+i+')'
-const markdown=creators?['# 路段观测','这是一份未发布的模拟数据报告。只比较采样时间一致的路段，排除极端天气造成的影响。',
+const markdown=bjh?['# 流量观测','样例只使用模拟数据。先看原始记录，再计算可用样本的均值。',pic(1),
+ '## 采样窗口','~~~python\ndef mean(xs):\n    valid = []\n    for x in xs:\n        if x < 0:\n            continue\n        valid.append(x)\n\n    return sum(valid) / len(valid) if valid else None\n~~~',
+ '### 筛选有效数据','~~~javascript\nconst xs = [24, 0, 60, -1];\nconst valid = xs.filter(x => x >= 0 && x < 200);\nconsole.log(valid);\n~~~',
+ '#### 对照项','~~~json\n{\n  "unit": "人次",\n  "hours": [8, 9, 10]\n}\n~~~',pic(2),
+ '##### 输出结果','~~~bash\nfor n in 24 60; do\n    echo "$n"\ndone\n~~~',
+ '###### 完整复核','~~~python\nsamples = [\n'+Array.from({length:40},(_,i)=>'    ('+i+', '+(i*3)+'),').join('\n')+'\n]\n\nprint(len(samples))\n~~~',
+ '全文结束 LG1216-END。'].join('\n\n'):creators?['# 路段观测','这是一份未发布的模拟数据报告。只比较采样时间一致的路段，排除极端天气造成的影响。',
  '## 第一组','早晨的流量变化较快，八点与九点的样本应分别统计。',pic(1),
  '### 样本摘要','|路段|早晨|中午|\n|---|---|---|\n|公园|24|60|\n|广场|130|119|',
  '#### 统计步骤','记第 $i$ 组为 $x_i$，样本均值如下。','$$\n\\bar{x}=\\frac{1}{n}\\sum_{i=1}^n x_i\n$$',
@@ -57,7 +65,7 @@ const markdown=creators?['# 路段观测','这是一份未发布的模拟数据�
  ...Array.from({length:10},(_,i)=>['## 路段 '+(i+1),'第 '+(i+1)+' 组的观测窗口从八点开始。请先按相同的时间尺度查看各个路段，注意对照采样口径和天气条件，再检查橙色标记所在时段的通行人数。',pic(i+1),'### 复核记录','图 '+(i+1)+' 后面的说明。相邻两个小时的变化既可能源自人流量，也可能受路口施工、雨天绕行和临时停靠影响。这里仅展示模拟数值，不作为出行参考。']).flat(),
  '---','## 对照',pic(1),'~~~json\n{"run":"LG1212D","points":10}\n~~~','###### 末段核对','全文结束 LG1212D-END。'].join('\n\n')
 const body=renderMarkdown(markdown,charts)
-const article={id:taskId,title,body,markdown,cover:charts.get('linkgo-image/chart-0'),targets:ids,excerpt:'模拟十个路段的观测数据，核对分节、图表、公式和代码。'}
+const article={id:taskId,title,body,markdown,cover:bjh?undefined:charts.get('linkgo-image/chart-0'),targets:ids,excerpt:bjh?'核对多语言代码的空行和缩进。':'模拟十个路段的观测数据，核对分节、图表、公式和代码。'}
 const preview=document.querySelector('article')
 // Exercise the same saved-article conversion as the workbench before any
 // external write, including duplicate local images and the equation bitmap.
@@ -72,21 +80,22 @@ try{
  }
  const converted=distributionMarkdown(markdown,fragment.innerHTML)
  checkHeadingStructure(fragment.content,converted)
- if(i!==(creators?2:11)||converted.includes('linkgo-image/')||!converted.includes(creators?'LG1212E-END':'LG1212D-END'))throw Error('Markdown 转换不完整')
- preview.innerHTML=formulaBody(draft,'xiaohongshu')
- if(preview.querySelectorAll('h1,h2,h3,h4,h5,h6').length!==(creators?6:28)||preview.querySelectorAll('pre').length!==(creators?1:2)||
-    preview.querySelectorAll('img.math-display').length!==1||preview.querySelectorAll('img').length!==(creators?3:12))throw Error('图文转换不完整')
- const cover=new Image()
- cover.src=article.cover
- await Promise.all([...preview.querySelectorAll('img'),cover].map(img=>img.decode()))
+ if(i!==(creators||bjh?2:11)||converted.includes('linkgo-image/')||!converted.includes(bjh?'LG1216-END':creators?'LG1212E-END':'LG1212D-END'))throw Error('Markdown 转换不完整')
+ preview.innerHTML=bjh?draft:formulaBody(draft,'xiaohongshu')
+ if(preview.querySelectorAll('h1,h2,h3,h4,h5,h6').length!==(creators||bjh?6:28)||preview.querySelectorAll('pre').length!==(bjh?5:creators?1:2)||
+    preview.querySelectorAll('img.math-display').length!==(bjh?0:1)||preview.querySelectorAll('img').length!==(bjh?2:creators?3:12))throw Error('图文转换不完整')
+ const images=[...preview.querySelectorAll('img')]
+ if(article.cover){const cover=new Image();cover.src=article.cover;images.push(cover)}
+ await Promise.all(images.map(img=>img.decode()))
 }catch(e){status.textContent='本地检查失败 · '+e.message;throw e}
 for(const img of preview.querySelectorAll('img'))img.width=300
 const batch=document.querySelector('#batch')
+batch.hidden=bjh
 let ext
 async function reconnect(){
  ext=await checkExtension()
  const state=ext.state!=='connected'?'请使用装有 LinkGo 的 Chrome':!ext.socialRepair||!ids.every(id=>ext.platforms.includes(id))?'请重新加载 LinkGo 0.5.37 或更新版本':'扩展 '+ext.version
- status.textContent=[title,(creators?6:28)+' 个标题',(creators?2:11)+' 处用图、1 张公式图和封面均可解码',state].join(' · ')
+ status.textContent=[title,(creators||bjh?6:28)+' 个标题',bjh?'5 段代码，2 张配图':(creators?2:11)+' 处用图、1 张公式图和封面均可解码',state].join(' · ')
 }
 const lookup=async()=> (await readTasks(taskId))[0]
 const controls={}
@@ -104,9 +113,9 @@ async function update(){
    const state=task?.[id]
    const locked=!!state||!!localStorage.getItem(taskId+id)
    send.disabled=locked||busy||!ext.socialRepair||!ext.platforms.includes(id)
-   check.disabled=busy||state?.state!=='error'||ext.state!=='connected'
-   check.hidden=state?.state!=='error'
-   text.textContent=[targets[id].name,state?.state==='created'?'已建稿，已读回':state?.message||(state?'处理中':locked?'已发送过，请核对工作台记录':'未开始')].join(' · ')
+   check.hidden=state?.state!=='error'&&!state?.verificationWarning
+   check.disabled=busy||check.hidden||ext.state!=='connected'
+   text.textContent=[targets[id].name,state?.verificationWarning||(state?.state==='created'?'已建稿，已读回':state?.message||(state?'处理中':locked?'已发送过，请核对工作台记录':'未开始'))].join(' · ')
  }
  const count=ids.filter(id=>!controls[id].send.disabled).length
  batch.disabled=!count
@@ -124,7 +133,7 @@ async function run(idsToRun,verify=false){
     if(!task&&!verify){await saveTask({id:taskId,article,created:Date.now()});task=await lookup()}
     if(!task||task.cancelledAt||task.article.title!==title||task.article.markdown!==markdown)return
     if(verify){
-      for(const id of idsToRun)if(task[id]?.state==='error')await recoverDelivery({...task,article},id)
+      for(const id of idsToRun)if(task[id]?.state==='error'||task[id]?.verificationWarning)await recoverDelivery({...task,article},id)
       return
     }
     const fresh=idsToRun.filter(id=>!task[id]&&!localStorage.getItem(taskId+id))
