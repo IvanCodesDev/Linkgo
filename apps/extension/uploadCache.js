@@ -7,6 +7,49 @@ export async function imageDigest(value){
 
 const lifetime=30*60*1000
 const prefix='linkgo:uploads:v1:'
+const owners='linkgo:owner:v1:'
+const switched='当前账号已切换，请切回原账号后重试'
+let pruning
+const claims=new Map()
+
+// Account identity belongs to the task, not to the short-lived upload cache.
+// Retain only the digest. A read-only verification never claims a new owner.
+export async function bindDraftAccount(platform,taskId,account,verifyOnly){
+  if(!taskId)return
+  if(pruning)await pruning.catch(()=>{})
+  await checkOwner(platform,taskId,account?await imageDigest(platform+':'+account):null,verifyOnly)
+}
+async function checkOwner(platform,taskId,owner,verifyOnly){
+  const key=owners+platform+':'+taskId
+  const storage=chrome.storage.local
+  // A second tab can resume while the first storage.set is still in flight.
+  // Serialize only the short ownership check, not uploads or unrelated tasks.
+  const previous=claims.get(key)
+  const claim=(async()=>{
+    if(previous)await previous.catch(()=>{})
+    const bound=(await storage.get(key))[key]
+    if(bound&&bound!==owner)throw new Error(switched)
+    if(owner&&!bound&&!verifyOnly)await storage.set({[key]:owner})
+  })()
+  claims.set(key,claim)
+  try{await claim}finally{if(claims.get(key)===claim)claims.delete(key)}
+}
+
+// Older drafts have no binding. Readback must not register the current user
+// as their author or trigger an extra login check in that case.
+export async function verifyDraftAccount(platform,taskId,read){
+  if(!taskId||!globalThis.chrome?.storage?.local)return
+  if(pruning)await pruning.catch(()=>{})
+  const key=owners+platform+':'+taskId
+  await claims.get(key)?.catch(()=>{})
+  const legacy=prefix+platform+':'+taskId
+  const storage=chrome.storage.local
+  const bound=(await storage.get(key))[key]??(await storage.get(legacy))[legacy]?.owner
+  if(!bound)return
+  const account=await read()
+  if(!account||await imageDigest(platform+':'+account)!==bound)throw new Error(switched)
+}
+
 function reusable(image){
   try{
     const url=new URL(image.url)
@@ -20,18 +63,23 @@ function reusable(image){
   }catch{return false}
 }
 
-export async function uploadCache(platform,taskId,account){
+export async function uploadCache(platform,taskId,account,verifyOnly=false){
   // Some legacy requests and editors don't expose a stable account ID.
-  if(!account||!taskId||!globalThis.chrome?.storage?.local){
-    return {use:(_data,upload)=>upload(),clear:async()=>{}}
-  }
+  const uncached={use:(_data,upload)=>upload(),clear:async()=>{}}
+  if(!taskId||!globalThis.chrome?.storage?.local)return uncached
   const storage=chrome.storage.local
   const key=prefix+platform+':'+taskId
-  const owner=await imageDigest(platform+':'+account)
+  if(pruning)await pruning.catch(()=>{})
+  const owner=account?await imageDigest(platform+':'+account):null
   const saved=(await storage.get(key))[key]
-  const fresh=saved&&saved.startedAt<=Date.now()&&Date.now()-saved.startedAt<lifetime
-  if(fresh&&saved.owner!==owner)throw new Error('当前账号已切换，请切回原账号后重试')
+  const fresh=saved?.owner===owner&&saved?.entries&&saved.startedAt<=Date.now()&&Date.now()-saved.startedAt<lifetime
+  if(saved?.owner&&saved.owner!==owner)throw new Error(switched)
+  await checkOwner(platform,taskId,owner,verifyOnly)
+  if(!owner||verifyOnly)return uncached
   const record=fresh?saved:{owner,startedAt:Date.now(),entries:{}}
+  // Bind before the first upload, including text-only drafts and failures
+  // on the very first image. Clear this short-lived record after success.
+  if(!fresh)await storage.set({[key]:record})
   return {
     async use(data,upload,role='body',onHit){
       const id=role+':'+await imageDigest(data)
@@ -56,12 +104,30 @@ export async function uploadCache(platform,taskId,account){
 }
 
 // Only inspect upload records. Draft receipts remain available for readback.
-export async function pruneUploadCache(){
+export function pruneUploadCache(){
+  return pruning??=prune().finally(()=>{pruning=undefined})
+}
+
+async function prune(){
   const storage=chrome.storage.local
   if(!storage.getKeys)return
   const keys=(await storage.getKeys()).filter(key=>key.startsWith(prefix))
   if(!keys.length)return
   const records=await storage.get(keys)
-  const stale=keys.filter(key=>Date.now()-records[key]?.startedAt>=lifetime)
-  if(stale.length)await storage.remove(stale)
+  const stale=keys.filter(key=>{
+    const start=records[key]?.startedAt
+    return !Number.isFinite(start)||start>Date.now()||Date.now()-start>=lifetime
+  })
+  if(!stale.length)return
+  // Upgrade an interrupted task from an older extension before dropping
+  // expired URLs. Do not let a stale cache replace a newer task binding.
+  const bindings=stale.map(key=>owners+key.slice(prefix.length))
+  const existing=await storage.get(bindings)
+  const missing={}
+  stale.forEach((key,i)=>{
+    const digest=records[key]?.owner
+    if(!existing[bindings[i]]&&/^[a-f0-9]{64}$/.test(digest))missing[bindings[i]]=digest
+  })
+  if(Object.keys(missing).length)await storage.set(missing)
+  await storage.remove(stale)
 }
