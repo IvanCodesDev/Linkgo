@@ -1,4 +1,4 @@
-import {withDraftTab} from './draftTabs.js'
+import {editTab,withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {creatorPage} from './creatorPage.js'
 
@@ -49,10 +49,20 @@ async function call(tab,platform,mode,data){
   throw new Error(site.name+' 写作页未就绪')
 }
 
-async function recover(platform,receipt,windowId){
+async function recover(platform,receipt,windowId,verifyOnly=false){
   const site=sites[platform]
   const url=creatorAddress(platform,receipt.url)
   if(!receipt.hash||!receipt.title)throw new Error(site.name+' 未收到完整回执，请核对草稿箱')
+  // Only an explicit read-only check may use a user-opened X editor.
+  // Automatic checks after a write still require an independent reload.
+  if(verifyOnly&&platform==='x'&&url){
+    const open=(await chrome.tabs.query({url})).filter(tab=>tab.url===url&&!tab.pendingUrl)
+    if(open.length===1){
+      const result=await call(open[0],platform,'verify',{...receipt,url,requireSaved:true})
+      if(!result.ok||creatorAddress(platform,result.url)!==url)throw Error('X 草稿与原稿不符，请核对草稿箱')
+      return {url}
+    }
+  }
   return withDraftTab(url||site.list,async(tab,reveal)=>{
     if(!url)await call(tab,platform,'locate',{title:receipt.title})
     const result=await call(tab,platform,'verify',receipt)
@@ -74,8 +84,8 @@ export async function openCreatorDraft(platform,mediaId,windowId){
   if(url){
     const candidates=await chrome.tabs.query({windowId,url:new URL(url).origin+'/*'})
     const editor=candidates.find(tab=>!tab.pendingUrl&&creatorAddress(platform,tab.url)===url)
-    if(editor)await chrome.tabs.update(editor.id,{active:true})
-    else await chrome.tabs.create({url,active:true,windowId})
+    if(editor)await editTab(()=>chrome.tabs.update(editor.id,{active:true}))
+    else await editTab(()=>chrome.tabs.create({url,active:true,windowId}))
     return {opened:true}
   }
   return recover(platform,receipt,windowId)
@@ -93,19 +103,23 @@ export async function creatorDraft(article,report){
   const verify=async receipt=>{
     report(94,'重开'+site.name+'草稿并核对图文')
     try{
-      const {url}=await recover(platform,receipt)
+      const {url}=await recover(platform,receipt,undefined,article.verifyOnly)
       if(url)receipt.url=url
     }
     catch(error){
       if(error.message===login(platform)||/草稿箱|^请登录/.test(error.message))throw error
       throw new Error(uncertain+'。'+error.message)
     }
+    delete receipt.requireBlank
     await chrome.storage.local.set({[key]:{...receipt,verified:true}})
     return {mediaId:platform+'-'+taskId,coverPlacement:receipt.coverPlacement}
   }
   if(saved?.title&&saved.title!==title)throw new Error('任务与已存草稿标题不符，请核对草稿箱')
   if(saved?.hash&&(saved.verified||!article.repair||article.verifyOnly))return verify(saved)
-  const prior=creatorAddress(platform,saved?.url)
+  const manual=article.xBlankId
+  if(manual!==undefined&&(platform!=='x'||article.verifyOnly||article.repair||article.openOnly||
+    typeof manual!=='string'||!/^[1-9]\d{0,24}$/.test(manual)||saved))throw new Error('指定的 X 空白稿不可用，请核对草稿箱')
+  const prior=manual?site.list+'/edit/'+manual:creatorAddress(platform,saved?.url)
   const pendingX=platform==='x'&&prior&&saved?.pending
   if(article.verifyOnly||article.repair&&!saved?.hash&&!pendingX||saved&&!article.repair&&!pendingX)throw new Error(uncertain)
   if(saved&&platform==='x'&&!prior)throw new Error(uncertain)
@@ -120,7 +134,7 @@ export async function creatorDraft(article,report){
   report(45,'检查'+site.name+'长文权限')
   let receipt
   try{
-    await withDraftTab(prior||site.list,async tab=>{
+    const fill=async tab=>{
       let url=prior
       if(!url){
         const page=await call(tab,platform,saved?'locate':'new',{title})
@@ -133,11 +147,18 @@ export async function creatorDraft(article,report){
         }
       }
       const data={title,html:article.html,cover:article.cover||'',coverFirst:article.coverFirst,excerpt:article.excerpt||'',coverPlacement:saved?.coverPlacement}
+      if(manual||saved?.requireBlank)data.requireBlank=true
+      if(manual){
+        receipt={title,url,pending:true,requireBlank:true}
+        await chrome.storage.local.set({[key]:receipt})
+      }
       const plan=await call(tab,platform,saved?.hash?'resume':'plan',{...data,hash:saved?.hash,url})
+      if(data.requireBlank&&creatorAddress('x',plan.url)!==prior)throw Error('X 草稿编号不符，已停止填写')
       if(!plan.hash||!Array.isArray(plan.pictures)||plan.pictures.some(id=>!files[id])||data.cover&&!files[data.cover])
         throw new Error(site.name+' 图片与稿件不匹配')
       if(saved?.hash&&saved.hash!==plan.hash&&saved.hash!==plan.legacyHash)throw new Error(uncertain+'。原稿内容不一致')
       receipt={title,hash:plan.hash,coverPlacement:plan.coverPlacement,count:plan.pictures.length,url:creatorAddress(platform,plan.url)}
+      if(data.requireBlank&&!plan.hasText)receipt.requireBlank=true
       await chrome.storage.local.set({[key]:receipt})
       report(50,'填写标题和正文')
       if(!plan.hasText)await call(tab,platform,'write',{...data,...receipt,resume:!!saved?.hash})
@@ -153,9 +174,17 @@ export async function creatorDraft(article,report){
       report(88,'核对并暂存'+site.name+'长文')
       const done=await call(tab,platform,'save',receipt)
       if(!done.ok)throw new Error(uncertain)
+      delete receipt.requireBlank
       receipt.url=creatorAddress(platform,done.url)||receipt.url
       await chrome.storage.local.set({[key]:receipt})
-    })
+    }
+    // A manually selected X draft can already be hydrated in its own
+    // tab. Reuse only that exact tab, leaving its focus and lifetime alone.
+    const open=prior&&(manual||saved?.requireBlank)
+      ?(await chrome.tabs.query({url:prior})).filter(tab=>tab.url===prior&&!tab.pendingUrl):[]
+    if(open.length>1)throw Error('请只保留一个指定的 X 空白长文编辑页')
+    if(open.length)await fill(open[0])
+    else await withDraftTab(prior||site.list,fill)
   }catch(error){
     if(!receipt&&!saved||/^请登录|草稿箱/.test(error.message))throw error
     throw new Error(uncertain+'。'+error.message)

@@ -3,6 +3,7 @@ import test from 'node:test'
 import {runInNewContext} from 'node:vm'
 import {creatorAddress,creatorDraft,openCreatorDraft} from '../extension/creatorDraft.js'
 import {oschinaDraft,oscRequest} from '../extension/oschinaDraft.js'
+import {openLinkedDraft} from '../extension/openLinkedDraft.js'
 
 const x='https://x.com/compose/articles/edit/2131566663221018624'
 const dy='https://creator.douyin.com/creator-micro/content/post/article?creation_id=mock9&enter_from=draft&init_timestamp=12345'
@@ -35,6 +36,45 @@ test('Only stable editor IDs re-open. Never follow login pages, tracking params 
   assert.equal(creatorAddress('douyin',dy+'&next=other'),dy)
   for(const url of [x+'/other',x.replace('x.com','x.com.example.org'),x.replace('x.com','user@x.com'),x.replace('https','http'),dy])assert.equal(creatorAddress('x',url),undefined)
   for(const url of [dy+'&type=new',dy.replace('mock9','%2Fhello'),dy.replace('creation_id','other'),x])assert.equal(creatorAddress('douyin',url),undefined)
+})
+
+test('X pins a chosen blank before readiness checks and reuses its existing tab without opening a new article',async t=>{
+  let ready=false
+  const {created,actions,db}=mockBrowser(t,async(mode,tab,args)=>{
+    if(mode==='plan'){
+      assert.equal(args[2].requireBlank,true)
+      assert.equal(args[2].url,x)
+      return ready?{url:x,pictures:[],hash:'hash'}:{error:'编辑器未就绪'}
+    }
+    return {ok:true,url:x}
+  })
+  const data={...article,platform:'x'}
+  const xBlankId=x.split('/').pop()
+  chrome.tabs.query=async()=>[{id:77,url:x}]
+  chrome.tabs.get=async id=>({id,url:x})
+  await assert.rejects(creatorDraft({...data,xBlankId:xBlankId+'/edit'},noop),/不可用/)
+  await assert.rejects(creatorDraft({...data,xBlankId},noop),/未就绪/)
+  assert.equal(db['creator:x:article-1'].url,x)
+  assert.equal(created.length,0)
+  ready=true
+  await creatorDraft({...data,repair:true},noop)
+  assert.deepEqual(actions,['plan','plan','write','save','verify'])
+  assert.deepEqual(created.map(tab=>tab.url),[x])
+  assert.equal(db['creator:x:article-1'].requireBlank,undefined)
+})
+
+test('X only reuses one exact, settled tab on explicit readback and requires the native saved state',async t=>{
+  const {db,actions,created,activated}=mockBrowser(t,async(mode,tab,args)=>{
+    assert.equal(mode,'verify')
+    assert.equal(args[2].requireSaved,true)
+    return {ok:true,url:x}
+  })
+  db['creator:x:article-1']={title:article.title,url:x,hash:'test',count:0}
+  chrome.tabs.query=async()=>[{id:4,url:x+'9'},{id:5,url:x,pendingUrl:x+'8'},{id:6,url:x}]
+  chrome.tabs.get=async id=>{assert.equal(id,6);return {id,url:x}}
+  await creatorDraft({...article,platform:'x',verifyOnly:true},noop)
+  assert.deepEqual(actions,['verify'])
+  assert.deepEqual([created,activated],[[],[]])
 })
 
 for(const [platform,url] of [['douyin',dy],['x',x]]){
@@ -83,10 +123,21 @@ test('OSChina reuses a private draft receipt if the first readback fails',async 
   await assert.rejects(oschinaDraft(article,noop),/98765/)
   ok=true
   const {url}=await oschinaDraft({...article,verifyOnly:true},noop)
-  assert.equal(url,'https://my.oschina.net/u/42/blog/write/draft/98765')
+  assert.equal(url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
   assert.equal(created.at(-1).url,url)
   assert.deepEqual(actions,['account','account','save','check','check'])
 })
+test('OSChina opens both legacy and current receipts in the current editor with the same author and draft IDs',async t=>{
+  const {created}=mockBrowser(t,()=>assert.fail('opening a receipt must not write'))
+  const url='https://my.oschina.net/u/42/blog/ai-write/draft/98765'
+  for(const address of [url,url.replace('ai-write','write')+'?old=1']){
+    await openLinkedDraft('oschina',address,3)
+    assert.deepEqual(created.at(-1),{url,active:true,windowId:3})
+  }
+  await assert.rejects(openLinkedDraft('oschina',url.replace('98765','new'),3))
+  assert.equal(created.length,2)
+})
+
 test('OSChina changes of account stop before any write',async t=>{
   let id=1
   const {actions}=mockBrowser(t,async()=>({id:String(id++)}))
@@ -128,7 +179,8 @@ test('OSChina resumes a 20-image draft at image 18 after a failed upload and mar
   await run(100)
   assert.deepEqual(positions,[...Array.from({length:18},(_,i)=>i+1),18,19,20])
   assert.equal(actions.filter(mode=>mode==='save').length,1)
-  assert.deepEqual(Object.keys(db),['osc-draft:article-1'])
+  assert.deepEqual(Object.keys(db).sort(),['linkgo:owner:v1:oschina:article-1','osc-draft:article-1'])
+  assert.match(db['linkgo:owner:v1:oschina:article-1'],/^[a-f0-9]{64}$/)
 })
 
 test('The ID returned by X is reserved even if the article form never mounted',async t=>{

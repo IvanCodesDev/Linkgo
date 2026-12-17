@@ -19,7 +19,7 @@ export async function creatorPage(platform,mode,data){
       if(/\/(?:login|signin|passport)(\/|$)/.test(location.pathname)||
         document.querySelector('input[autocomplete="current-password"],[data-testid="loginButton"]')||
         !x&&button(/^登录后使用丰富的作品体裁|^登录并使用AI/))fail(login)
-      const dialog=all(document,'[role=dialog],.semi-modal').find(visible)?.innerText||''
+      const dialog=all(document,'[role=dialog],.semi-modal').filter(visible).map(label).join('\n')
       if(x&&(/premium|订阅|subscribe/i.test(dialog)&&/article|文章|upgrade|升级|premium/i.test(dialog)||location.pathname.startsWith('/i/premium')))fail(denied)
       // Douyin shows a non-blocking "继续编辑" banner next to "我要发文".
       // Only a blocking confirmation dialog prevents a separate new article.
@@ -39,14 +39,49 @@ export async function creatorPage(platform,mode,data){
     if(mode==='new'||mode==='locate'){
       if(location.pathname!==list)fail(name+' 未进入文章管理页')
       if(mode==='new'){
-        const create=await until(()=>x?
-          button(/^(create|write|new article|write an article|create article|create an article|write article|撰写|创建|新建|写文章|撰写文章|创建文章|新建文章)$/i)||
-          all(document,'[data-testid=empty_state_button_text]').find(el=>visible(el)&&/^(write|create|写文章|创建|撰写)/i.test(label(el))):
-          button(/^我要发文$/))
+        const articleAction=()=>{
+          if(location.pathname!==list)return
+          const main=document.querySelector('main,[role=main]')
+          if(!main)return
+          // Global Create usually opens the short post composer. Only target
+          // article controls in the Articles list and prefer an explicit label.
+          const actions=all(main,'button,[role=button],a[href],[data-testid=empty_state_button_text]')
+            .filter(el=>visible(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&
+              !el.closest('nav,[role=navigation],aside,[role=dialog],article,[role=article],[role=listitem],a[href*="/compose/articles/edit/"]'))
+          const valid=actions.filter(el=>{
+            const a=el.closest('a[href]')
+            if(!a)return true
+            const target=new URL(a.href)
+            return target.origin===origin&&/^\/compose\/articles\/(?:new|create)\/?$/.test(target.pathname)
+          })
+          const exact=valid.find(el=>/^\+?\s*(?:new article|write (?:an )?article|create (?:an )?article|写文章|撰写文章|创建文章|新建文章)$/i.test(label(el)))
+          if(exact)return exact
+          const generic=valid.filter(el=>/^(create|write|撰写|创建|新建)$/i.test(label(el)))
+          // X can show Write twice: next to Show Drafts and in the empty
+          // preview pane. Only resolve that pair in the Articles workspace.
+          if(generic.length===2&&generic.every(el=>/^(write|撰写)$/i.test(label(el)))&&
+            valid.some(el=>/^(show drafts|显示草稿|查看草稿)$/i.test(label(el)))&&
+            all(main,'h1,h2,[role=heading]').some(el=>visible(el)&&/^(articles|文章|长文)$/i.test(label(el)))){
+            return generic[0]
+          }
+          return generic.find(el=>el.matches('[data-testid=empty_state_button_text]'))||
+            (generic.length===1?generic[0]:undefined)
+        }
+        // The Articles shell can render Write before it attaches its handler.
+        // Resolve the control again after hydration, never click it twice.
+        let firstSeen
+        const create=await until(()=>{
+          if(!x)return button(/^我要发文$/)
+          const action=articleAction()
+          if(!action){firstSeen=undefined;return}
+          firstSeen??=Date.now()
+          if(Date.now()-firstSeen>=1000)return action
+        })
         if(!create){
           if(x&&/Premium|订阅/.test(document.querySelector('main')?.innerText||''))fail(denied)
           fail(name+' 未找到长文创建入口')
         }
+        if(x&&create.closest('a[href]'))create.closest('a[href]').target='_self'
         create.click()
       }else{
         const find=()=>{
@@ -75,19 +110,25 @@ export async function creatorPage(platform,mode,data){
         }
         action.click()
       }
-      if(!await until(editorPath,18000))fail(name+(mode==='new'?' 未进入长文编辑器':' 未能打开指定长文，请核对草稿箱'))
+      if(!await until(editorPath,30000)){
+        const main=document.querySelector('main,[role=main]')?.innerText||''
+        if(x&&/subscribe to (?:premium|write)|upgrade to (?:premium|write)|升级至? ?Premium|订阅.*(?:撰写|长文)/i.test(main))fail(denied)
+        fail(name+(mode==='new'?' 未进入长文编辑器':' 未能打开指定长文，请核对草稿箱'))
+      }
       if(!x&&mode==='new'&&new URL(location.href).searchParams.get('type')!=='new')fail('抖音未进入新文章，已保留原稿')
       return {ok:true,url:location.href}
     }
+    let formIssue='未进入对应的编辑地址'
     const form=await until(()=>{
       if(!editorPath())return
-      const input=all(document,x?'textarea[name="Article Title"],textarea[placeholder="Add a title"],textarea[placeholder*="标题"],textarea[placeholder="タイトルを追加"],textarea[placeholder="제목 추가"]':
+      const input=all(document,x?'input[aria-label="Article Title"],textarea[aria-label="Article Title"],input[placeholder="Add a title"],textarea[name="Article Title"],textarea[placeholder="Add a title"],textarea[placeholder*="标题"],textarea[placeholder="タイトルを追加"],textarea[placeholder="제목 추가"]':
         'input[placeholder*="标题"],textarea[placeholder*="标题"]').find(visible)
-      const editor=all(document,x?'.public-DraftEditor-content[contenteditable=true],.DraftEditor-root [contenteditable=true],[data-testid=articleEditor] [contenteditable=true]':
+      const editor=all(document,x?'[contenteditable]:not([contenteditable=false])[aria-label="Article body" i],[contenteditable=true][aria-placeholder="Start writing" i],.public-DraftEditor-content[contenteditable=true],.DraftEditor-root [contenteditable=true],[data-testid=articleEditor] [contenteditable=true]':
         '.tiptap[contenteditable=true],.ProseMirror[contenteditable=true]').find(visible)
+      formIssue=input?'未找到正文输入框':editor?'未找到标题输入框':'未找到标题和正文输入框'
       return input&&editor&&{input,editor}
     })
-    if(!form)fail(name+' 长文编辑器未就绪')
+    if(!form)fail(name+' 长文编辑器未就绪，'+formIssue)
     const {input,editor}=form
     const canonical=()=>location.origin+location.pathname+location.search
     const correctId=()=>{
@@ -109,21 +150,26 @@ export async function creatorPage(platform,mode,data){
     const images=root=>all(root,imageSelector).filter(img=>!img.closest('[data-emoji]')&&!img.src.includes('/emoji/')&&
       (x||root!==editor||!img.closest('div[contenteditable=false]')||img.alt==='图片描述'||img.naturalWidth>=100))
     const loaded=img=>img.complete&&img.naturalWidth>0&&img.naturalHeight>0&&/^(https:\/\/|blob:|data:image\/)/.test(img.currentSrc||img.src)
+    const controls='button,[role=button],[role=status],[aria-hidden=true],.ProseMirror-trailingBreak,[contenteditable=false]:has(img),[data-block=true]:has([aria-label="Remove media"])'
     const cleaned=node=>{
       const copy=node.cloneNode(true)
-      for(const control of all(copy,'button,[role=button],[role=status],[aria-hidden=true],.ProseMirror-trailingBreak,[contenteditable=false]:has(img),[data-block=true]:has([aria-label="Remove media"])'))control.remove()
+      for(const control of all(copy,controls))control.remove()
       return copy
     }
     const cleanText=node=>normalize(cleaned(node).textContent)
     function description(root){
-      const slots=images(root)
-      const offsets=slots.map(img=>{
-        const range=document.createRange()
-        range.selectNodeContents(root)
-        range.setEndBefore(img)
-        return cleanText(range.cloneContents()).length
-      })
-      return {text:cleanText(root),offsets}
+      // A range ending before an image loses the :has(img) match on its
+      // wrapper. Count the image but skip UI text using the complete tree.
+      const slots=new Set(images(root)),hidden=new Set(all(root,controls)),offsets=[]
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT)
+      let text='',ignored
+      for(let node=walker.nextNode();node;node=walker.nextNode()){
+        if(slots.has(node))offsets.push(text.length)
+        if(ignored?.contains(node))continue
+        ignored=hidden.has(node)?node:undefined
+        if(node.nodeType===Node.TEXT_NODE)text+=normalize(node.data)
+      }
+      return {text,offsets}
     }
     const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,'0')).join('')
     // Compare the converted document, independent of Draft.js / ProseMirror's
@@ -172,7 +218,17 @@ export async function creatorPage(platform,mode,data){
       const body=await digest(desc)
       return legacy?body:'v2:'+body+':'+await digest(layout(root))
     }
-    const coverControl=()=>x?button(/^(add photos or video|add cover (image|photo)|添加照片或视频|添加封面图片|添加封面)$/i):
+    // X adds a stock search anchor to literal code such as "$x$". Only
+    // accept that exact decoration if removing it restores the original
+    // signature. Changed URLs, missing links and code whitespace still fail.
+    async function matchesLayout(actual,expectedHash){
+      if(await digest(actual)===expectedHash)return true
+      if(!x)return false
+      const links=actual.links.filter(([, ,text,href])=>
+        !/^\$[a-zA-Z]{1,10}$/.test(text)||href!=='https://x.com/search?q='+encodeURIComponent(text))
+      return links.length<actual.links.length&&await digest({...actual,links})===expectedHash
+    }
+    const coverControl=()=>x?button(/^(add photos or video|add (?:a )?cover(?: image| photo)?|添加照片或视频|添加封面图片|添加封面)$/i):
       all(document,'div,span,button').find(el=>!el.children.length&&visible(el)&&label(el)==='点击上传封面图')
     const coverLoaded=()=>{
       if(!x){
@@ -187,6 +243,11 @@ export async function creatorPage(platform,mode,data){
         }
         return false
       }
+      // The new Articles form labels the image itself and only says "Remove".
+      const covers=all(document,'main img, [role=main] img')
+      if(covers.some(img=>!editor.contains(img)&&!img.closest('nav,aside,a,[role=dialog]')&&
+        /^(article cover image|文章封面图?)$/i.test(img.alt||img.getAttribute('aria-label')||'')&&
+        visible(img)&&loaded(img)&&img.naturalWidth>=100))return true
       if(!button(/^(remove photo|remove cover image|移除照片|删除照片|移除封面|删除封面)$/i))return false
       const nodes=all(document,'main img[src*="pbs.twimg.com/media/"],[data-testid="articleCoverImage"] img,[data-testid="coverImage"] img,[data-testid="articleHeaderImage"] img')
       if(nodes.some(img=>!editor.contains(img)&&loaded(img)&&img.naturalWidth>=100))return true
@@ -202,13 +263,24 @@ export async function creatorPage(platform,mode,data){
       const pics=images(editor)
       const blocks=mediaBlocks()
       for(const img of pics)img.loading='eager'
-      const anchors=blocks.length>pics.length?blocks:pics.filter(img=>!loaded(img))
+      const pending=all(editor,imageSelector).filter(img=>!loaded(img)&&!img.closest('[data-emoji]'))
+      for(const img of pending)if(img.loading==='lazy')img.loading='eager'
+      const anchors=blocks.length>pics.length?blocks:pending
       if(anchors.length)anchors[scrollIndex++%anchors.length].scrollIntoView?.({block:'center',behavior:'instant'})
       return pics
     }
-    const blank=()=>!input.value.trim()&&!cleanText(editor)&&!images(editor).length
-    function prepare(){
-      const root=new DOMParser().parseFromString(data.html,'text/html').body
+    const blank=()=>{
+      if(input.value.trim()||cleanText(editor)||images(editor).length)return false
+      if(!data.requireBlank)return true
+      // Never infer a destination from a generic "Untitled" list item. The
+      // exact selected draft must still be empty after the editor hydrates.
+      if(!x||!data.url||!correctId()||coverLoaded()||!coverControl()||mediaBlocks().length)return false
+      return all(document,'a[href]').some(a=>visible(a)&&a.origin===origin&&a.pathname===location.pathname&&
+        /^(Untitled\b|无标题|未命名)/i.test(label(a)))
+    }
+    function prepare(legacy=false){
+      // Markdown renderers append a newline after the closing paragraph.
+      const root=new DOMParser().parseFromString(x?data.html:data.html.trim(),'text/html').body
       const placement=data.coverPlacement||(data.cover?(coverControl()?'native':'firstImage'):undefined)
       if(placement==='firstImage'&&!data.coverFirst){
         const img=root.ownerDocument.createElement('img')
@@ -256,6 +328,89 @@ export async function creatorPage(platform,mode,data){
         })
         pre.replaceWith(...lines)
       }
+      if(!x&&!legacy){
+        // Douyin can drop lists, rules and nested quotes at paste time.
+        // Keep every item as editable paragraphs, including task glyphs.
+        for(const quote of all(root,'blockquote').reverse()){
+          const paragraphs=[]
+          let paragraph
+          for(const child of [...quote.childNodes]){
+            if(child.nodeType===1&&child.matches('p,h1,h2,ol,ul,hr')){
+              paragraphs.push(child)
+              paragraph=null
+            }else{
+              if(!paragraph){
+                if(child.nodeType===3&&!child.textContent.trim())continue
+                paragraph=root.ownerDocument.createElement('p')
+                paragraphs.push(paragraph)
+              }
+              paragraph.append(child)
+            }
+          }
+          for(const p of paragraphs){
+            if(p.tagName!=='P'||p.querySelector('code,em[data-quote]'))continue
+            const em=root.ownerDocument.createElement('em')
+            em.setAttribute('data-quote','')
+            em.append(...p.childNodes)
+            p.append(em)
+          }
+          quote.replaceWith(...paragraphs)
+        }
+        for(const em of all(root,'em[data-quote]'))em.removeAttribute('data-quote')
+      }
+      if(!legacy){
+        // X combines nested lists into a single sequence. Keep ordinary
+        // lists native and convert only trees that would lose structure.
+        const trees=x?all(root,'ol,ul').filter(list=>list.querySelector('li ol,li ul')&&!list.closest('li')):[]
+        for(const list of all(root,'ol,ul').reverse()){
+          if(x&&!trees.some(tree=>tree.contains(list)))continue
+          const rows=[]
+          let number=list.tagName==='OL'?list.start:1
+          let indent=''
+          for(let parent=list.parentElement;parent;parent=parent.parentElement){
+            if(parent.tagName==='LI')indent+='\u00a0\u00a0'
+          }
+          for(const item of [...list.children]){
+            if(!item.matches('li'))continue
+            const task=item.querySelector(':scope > .md-check:first-child, :scope > p:first-child > .md-check:first-child')
+            const prefix=indent+(task?'':list.matches('ol')?number+'. ':'• ')
+            number++
+            let row,first=true
+            const paragraph=()=>{
+              row=root.ownerDocument.createElement('p')
+              row.append(first?prefix:indent+'\u00a0\u00a0')
+              rows.push(row)
+              first=false
+            }
+            for(const child of [...item.childNodes]){
+              if(child.nodeType===1&&child.matches('p,h1,h2,hr')){
+                if(child.tagName==='P'&&!child.hasAttribute('data-list-line')){
+                  paragraph()
+                  row.append(...child.childNodes)
+                }else rows.push(child)
+                row=null
+              }else{
+                if(!row){
+                  if(child.nodeType===3&&!child.textContent.trim())continue
+                  paragraph()
+                }
+                row.append(child)
+              }
+            }
+          }
+          for(const row of rows)row.setAttribute('data-list-line','')
+          list.replaceWith(...rows)
+        }
+        for(const row of all(root,'[data-list-line]'))row.removeAttribute('data-list-line')
+      }
+      if(!x&&!legacy){
+        for(const rule of all(root,'hr')){
+          const p=document.createElement('p')
+          p.textContent='——'
+          rule.replaceWith(p)
+        }
+        for(const task of all(root,'.md-check'))task.replaceWith(task.textContent)
+      }
       return {root,placement}
     }
     if(mode==='plan'||mode==='write'||mode==='resume'){
@@ -270,9 +425,20 @@ export async function creatorPage(platform,mode,data){
       const resuming=mode==='resume'||data.resume
       if(!correctId())fail(name+' 草稿编号不符')
       if(!resuming&&!blank()||!input.isConnected||!editor.isConnected||!editorPath())fail(name+' 编辑器已有内容或页面已变化，未覆盖原稿')
-      const {root,placement}=prepare()
-      const expected=description(root)
-      const hash=await signature(root,expected)
+      let {root,placement}=prepare()
+      let expected=description(root)
+      let hash=await signature(root,expected)
+      if(resuming&&data.hash&&data.hash!==hash){
+        // A pre-upgrade draft must match its original layout on resume.
+        const legacy=prepare(true)
+        const prior=description(legacy.root)
+        const priorHash=await signature(legacy.root,prior)
+        if(data.hash===priorHash||data.hash===await digest(prior)){
+          root=legacy.root
+          expected=prior
+          hash=priorHash
+        }
+      }
       if(!expected.text)fail(name+' 长文缺少正文文字')
       if(input.maxLength>0&&data.title.length>input.maxLength)fail(name+' 标题超过编辑器长度限制')
       if(!x&&Array.from(root.textContent).length>20000)fail('抖音正文超过 20000 字')
@@ -284,10 +450,10 @@ export async function creatorPage(platform,mode,data){
         const actual=description(editor)
         const inserted=actual.offsets.length
         const sameTitle=input.value===data.title
-        const canFillEmpty=x&&data.url&&!actual.text&&!inserted&&(!input.value||sameTitle)
+        const canFillEmpty=x&&data.url&&!actual.text&&!inserted&&(!input.value||sameTitle)&&(!data.requireBlank||blank())
         if(!canFillEmpty&&(!sameTitle||actual.text!==expected.text||inserted>expected.offsets.length||
           actual.offsets.some((n,i)=>n!==expected.offsets[expected.offsets.length-inserted+i])))fail('原稿内容或图片位置有变化，已停止填写')
-        if(!canFillEmpty&&JSON.stringify(layout(editor))!==JSON.stringify(layout(root)))fail('原稿排版或链接有变化，已停止填写')
+        if(!canFillEmpty&&!await matchesLayout(layout(editor),await digest(layout(root))))fail('原稿排版或链接有变化，已停止填写')
         if(mode==='resume')return {...plan,hasText:!!actual.text,inserted,hasCover:coverLoaded()}
         if(!canFillEmpty)fail('已保留编辑器原有内容')
       }else if(!blank())fail('写入前稿件发生变化')
@@ -306,13 +472,21 @@ export async function creatorPage(platform,mode,data){
       for(const img of images(root))img.remove()
       const transfer=new DataTransfer()
       transfer.setData('text/html',root.innerHTML)
-      transfer.setData('text/plain',[...root.children].map(el=>el.textContent).join('\n\n'))
+      if(x)transfer.setData('text/plain',[...root.children].map(el=>el.textContent).join('\n\n'))
       editor.focus()
-      editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}))
+      const event=new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true})
+      const view=!x&&(editor.editor?.view||editor.pmViewDesc?.view)
+      if(view?.dom===editor&&typeof view.pasteHTML==='function')view.pasteHTML(root.innerHTML,event)
+      else editor.dispatchEvent(event)
       if(!await until(()=>cleanText(editor)===expected.text,4500)){
         check()
         if(!x&&!cleanText(editor)&&editor.editor?.commands?.setContent)editor.editor.commands.setContent(root.innerHTML,true)
-        if(!await until(()=>cleanText(editor)===expected.text,3500))fail(name+' 未完整接收长文正文')
+        if(!await until(()=>cleanText(editor)===expected.text,3500)){
+          const current=cleanText(editor)
+          let at=0
+          while(at<expected.text.length&&current[at]===expected.text[at])at++
+          fail(name+' 未完整接收长文正文（第 '+(at+1)+' 字起不同，已接收 '+current.length+'/'+expected.text.length+' 字），尚未插图')
+        }
       }
       return {ok:true}
     }
@@ -439,36 +613,75 @@ export async function creatorPage(platform,mode,data){
         check()
         const pics=loadMedia()
         if(pics.length>data.inserted+1)fail('编辑器插入了多余的图片')
+        const uploadStatus=x?'':all(editor,'[role=status],[role=alert],[aria-live],[contenteditable=false]')
+          .filter(el=>visible(el)&&!el.closest('pre,code')).map(el=>el.innerText).join(' ')
         const busy=all(editor,'[role=progressbar],[aria-busy=true]').some(visible)||
           (x?/uploading|saving|上传中|正在保存/i.test(document.getElementById('detail-header')?.innerText||''):
-            /上传中/.test(editor.innerText))
-        if(!x&&/图片尺寸不符合要求|图片上传失败/.test(editor.innerText))fail('抖音未接受第 '+(data.index+1)+' 处图片，请核对图片尺寸')
+            /上传中/.test(uploadStatus))
+        if(/图片尺寸不符合要求|图片上传失败/.test(uploadStatus))fail('抖音未接受第 '+(data.index+1)+' 处图片，请核对图片尺寸')
         stable=!busy&&pics.length===data.inserted+1&&pics.every(loaded)&&
           (x||mediaBlocks().length>=pics.length)?stable+1:0
         return stable>=4
       },48000))fail(name+' 第 '+(data.index+1)+' 处图片未上传完成（已读到 '+images(editor).filter(loaded).length+' 张）')
-      if(description(editor).offsets[0]!==data.offset)fail(name+' 第 '+(data.index+1)+' 处图片位置不符（'+description(editor).offsets[0]+'/'+data.offset+'）')
+      const firstOffset=description(editor).offsets[0]
+      if(firstOffset!==data.offset)fail(name+' 第 '+(data.index+1)+' 处图片位置不符（'+firstOffset+'/'+data.offset+'）')
       return {ok:true}
     }
     if(mode!=='save'&&mode!=='verify')fail('未知的长文操作')
+    async function decode(img){
+      if(document.hidden&&typeof createImageBitmap==='function'){
+        try{
+          const bitmap=await createImageBitmap(img,{resizeWidth:1,resizeHeight:1})
+          bitmap.close()
+          return
+        }catch{/* Some cross-origin images only support decode. */}
+      }
+      if(typeof img.decode==='function')await img.decode()
+    }
     let reason='标题未载入'
     const ready=await until(async()=>{
       if(input.value!==data.title)return false
       const pics=loadMedia()
       const count=pics.filter(loaded).length
-      if(count!==data.count||pics.length!==data.count){reason='图片未完整载入（'+count+'/'+data.count+'）';return false}
-      if(data.coverPlacement==='native'&&!coverLoaded()){reason='封面尚未载入';return false}
-      const hash=await signature(editor,description(editor),!data.hash?.startsWith('v2:'))
-      if(hash!==data.hash){
-        reason=hash.startsWith('v2:')&&hash.split(':')[1]===data.hash?.split(':')[1]?'标题层级、换行、缩进或链接不符':'正文或图片位置不符'
+      if(count!==data.count||pics.length!==data.count){
+        reason=!pics.length&&!mediaBlocks().length&&data.count?'正文未读到配图位置（0/'+data.count+'）':
+          '图片未完整载入（'+count+'/'+data.count+'）'
         return false
       }
-      try{await Promise.all(pics.map(img=>img.decode?.()))}catch{reason='图片解码失败';return false}
+      if(data.coverPlacement==='native'&&!coverLoaded()){reason='封面尚未载入';return false}
+      const hash=await signature(editor,description(editor),!data.hash?.startsWith('v2:'))
+      const sameBody=hash.startsWith('v2:')&&hash.split(':')[1]===data.hash?.split(':')[1]
+      if(hash!==data.hash&&!(x&&sameBody&&await matchesLayout(layout(editor),data.hash.split(':')[2]))){
+        reason=sameBody?'标题层级、换行、缩进或链接不符':'正文或图片位置不符'
+        return false
+      }
+      if(pics.length){
+        const urls=pics.map(img=>img.currentSrc||img.src)
+        let timer
+        try{
+          await Promise.race([Promise.all(pics.map(decode)),new Promise((_,reject)=>{timer=setTimeout(reject,4000)})])
+        }catch{reason='图片解码失败';return false}
+        finally{clearTimeout(timer)}
+        const current=images(editor)
+        if(current.length!==pics.length||current.some((img,i)=>img!==pics[i]||!loaded(img)||(img.currentSrc||img.src)!==urls[i])||
+          await signature(editor,description(editor),!data.hash?.startsWith('v2:'))!==hash){
+          reason='核对配图时正文发生变化'
+          return false
+        }
+      }
       return true
     },45000)
     if(!ready)fail(name+' '+reason+'，请核对草稿箱')
     check()
-    if(mode==='verify')return {ok:true,url:canonical()}
+    if(mode==='verify'){
+      if(x&&data.requireSaved){
+        const status=all(document,'main span,main [role=status],[role=main] span,[role=main] [role=status]')
+          .filter(el=>visible(el)&&!editor.contains(el)&&!el.closest('nav,aside,[role=dialog]'))
+        if(!status.some(el=>/^(saved|已保存)$/i.test(label(el)))||status.some(el=>/^(saving[.…]*|正在保存[.…]*)$/i.test(label(el))))
+          fail('X 尚未确认自动保存，请核对草稿箱')
+      }
+      return {ok:true,url:canonical()}
+    }
     const url=canonical()
     if(x){
       // X Articles autosaves. Never click Publish or the post composer.
