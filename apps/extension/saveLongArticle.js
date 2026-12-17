@@ -1,6 +1,6 @@
 // Serialized into the writer tab. Change only temporary image references in
 // the editor document. Changing an IMG element would only fix its preview.
-export async function saveLongArticle(title,html,repair){
+export async function saveLongArticle(title,html,repair,insertedNow=0){
   try{
     if(location.origin!=='https://creator.xiaohongshu.com'||location.pathname!=='/publish/publish')
       throw new Error('小红书已离开长文编辑页')
@@ -26,6 +26,18 @@ export async function saveLongArticle(title,html,repair){
     const pause=()=>new Promise(resolve=>setTimeout(resolve,250))
     if(!matches())throw new Error('小红书标题或正文已变化，停止暂存，请核对草稿箱')
     const images=[...source.querySelectorAll('img')]
+    function positions(root){
+      const offsets=[]
+      const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT)
+      let length=0
+      while(walker.nextNode()){
+        const current=walker.currentNode
+        if(current.nodeType===Node.TEXT_NODE)length+=normalize(current.data).length
+        else if(current.matches('img:not(.ProseMirror-separator):not([role=presentation]):not([aria-hidden=true])'))offsets.push(length)
+      }
+      return offsets
+    }
+    const offsets=positions(source)
     const view=editor.editor?.view||editor.pmViewDesc?.view
     const hasView=view?.dom===editor&&view.state?.doc&&typeof view.dispatch==='function'
     if(repair&&!hasView)throw new Error('未找到小红书原稿的图片节点，未修改草稿，请核对草稿箱')
@@ -34,23 +46,21 @@ export async function saveLongArticle(title,html,repair){
       let offset=0
       view.state.doc.descendants((node,pos)=>{
         if(node.isText)offset+=normalize(node.text).length
-        if(/image|picture|^img$/i.test(node.type.name)&&node.isAtom){
+        if(/image|picture|^img$|^photo$/i.test(node.type.name)&&(node.isAtom||node.isLeaf)){
           slots.push({node,pos,offset})
           return false
         }
       })
-      if(slots.length!==images.length)throw new Error('小红书图片节点数量不符，停止暂存，请核对草稿箱')
+      if(slots.length!==images.length)throw new Error('小红书图片节点数量不符（'+slots.length+'/'+images.length+'），停止暂存，请核对草稿箱')
       const tr=view.state.tr
       const displayed=cleanImages()
       for(const [i,{node,pos,offset}] of slots.entries()){
-        const before=document.createRange()
-        before.selectNodeContents(source)
-        before.setEndBefore(images[i])
-        if(normalize(before.toString()).length!==offset)
+        if(offsets[i]!==offset)
           throw new Error('小红书第 '+(i+1)+' 张图片位置不符，未替换配图，请核对草稿箱')
         const attrs={...node.attrs}
-        // A repair must not replace a healthy image that the author may have changed.
-        if(repair&&displayed.length===slots.length&&isLoaded(displayed[i]))continue
+        // Newly pasted blob URLs work in this tab but die on close. Only
+        // protect the healthy suffix that existed before the repair.
+        if(repair&&i>=insertedNow&&displayed.length===slots.length&&isLoaded(displayed[i]))continue
         const fields=['src','url','originUrl','originalUrl','previewUrl','localUrl','imageUrl','originalSrc']
         const temporary=fields.filter(key=>typeof attrs[key]==='string'&&attrs[key].startsWith('blob:'))
         if(!temporary.length)continue
@@ -75,6 +85,11 @@ export async function saveLongArticle(title,html,repair){
       const nodes=cleanImages()
       stable=save&&!busy&&nodes.length===images.length&&nodes.every(isLoaded)?stable+1:0
       if(stable<4)continue
+      // Upload completion can remount a node at a different paragraph.
+      // Recheck the live order immediately before the only save click.
+      const current=positions(clean(editor))
+      if(current.length!==offsets.length||current.some((offset,i)=>offset!==offsets[i]))
+        throw new Error('小红书图片位置已改变，停止暂存，请核对草稿箱')
       save.click()
       for(let j=0;j<80;j++){
         await pause()

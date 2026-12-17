@@ -11,10 +11,18 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 async function prepare(article,report) {
   let html=article.html
+  // Readback compares structure and decodes the saved draft's images.
+  // The source markers retain their positions even after local files expire.
+  if(['infoq','xiaohongshu'].includes(article.platform)&&article.verifyOnly&&!article.repair)return html
   const embedded=article.images.filter(image=>html.includes(image.marker))
   for(const [i,image] of embedded.entries()){
     report(35+Math.floor(40*i/embedded.length),'准备正文图片 '+(i+1)+'/'+embedded.length)
-    const url=article.platform==='xiaohongshu'&&!image.source.startsWith('data:image/')?await imageData(image.source,{portable:true}):/^https:\/\/([\w-]+\.)*csdnimg\.cn\//i.test(image.source)?await imageData(image.source):image.source
+    let url=image.source
+    if(image.formula&&['xiaohongshu','infoq'].includes(article.platform)){
+      url=await imageData(url,{portable:true,minSide:110,formulaWidth:1000})
+    }else if(article.platform==='xiaohongshu'&&!url.startsWith('data:image/')){
+      url=await imageData(url,{portable:true})
+    }else if(/^https:\/\/([\w-]+\.)*csdnimg\.cn\//i.test(url))url=await imageData(url)
     if(!/^(https:\/\/|data:image\/)/i.test(url))throw new Error('正文图片地址无效')
     html=html.replaceAll('src="'+image.marker+'"',()=> 'src="'+url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"')
   }
@@ -22,10 +30,11 @@ async function prepare(article,report) {
 }
 
 // Use the same author entry that is displayed to a signed-in InfoQ writer.
-async function enterInfoq() {
+export async function enterInfoq() {
   if(location.pathname!=='/draftbox')return {error:'未进入 InfoQ 草稿箱'}
-  // The desktop toolbar can be hidden by a narrow viewport. Wait for the
-  // account and the SPA event handlers, then use the native create control.
+  // The toolbar renders before the author profile. Clicking it during
+  // hydration can route even a signed-in author to /application.
+  let readySince
   for(let i=0;i<100;i++){
     if(document.readyState==='loading'||i<4){await new Promise(resolve=>setTimeout(resolve,250));continue}
     const actions=[...document.querySelectorAll('a,button,[role=button],.write-btn,span,div')].filter(el=>el.children.length<4&&!el.disabled&&!el.closest('a[href*="/draft/"],article'))
@@ -34,8 +43,15 @@ async function enterInfoq() {
     const writers=actions.filter(el=>/^(写点什么|立即创作|开始创作|写文章|写作)$/.test(label(el)))
     const create=writers.find(el=>label(el)==='立即创作'&&el.getClientRects().length)||writers.find(el=>el.matches('button,a,[role=button],.write-btn'))||
       writers.find(el=>!writers.some(child=>child!==el&&el.contains(child)))
-    if(create){
+    const text=document.body.innerText||''
+    const loaded=/草稿箱\s*[(（]\s*\d+\s*[)）]/.test(text)||
+      (text.includes('草稿箱')&&/暂无草稿|还没有草稿|暂时没有草稿|草稿箱为空/.test(text))
+    if(!loaded||!create)readySince=undefined
+    else readySince??=Date.now()
+    if(readySince!==undefined&&Date.now()-readySince>=1800){
+      if(location.pathname!=='/draftbox')return {error:'InfoQ 草稿箱地址已改变，未创建草稿'}
       const anchor=create.closest('a[href]')
+      if(anchor&&new URL(anchor.href,location.href).pathname==='/application')return {error:'当前 InfoQ 账号尚未开通作者权限'}
       if(anchor)anchor.target='_self'
       create.click()
       return {started:true}
@@ -96,6 +112,11 @@ export async function editRich(platform, mode, title, html, wantedId) {
     // Use that UI and read the document back, including on retries of an older task.
     const source=new DOMParser().parseFromString(html,'text/html').body
     const info=platform==='infoq'
+    function checkDraft(){
+      if(info&&wantedId?.url&&location.origin+location.pathname!==wantedId.url)
+        throw new Error('InfoQ 草稿地址已变化，已停止操作')
+    }
+    checkDraft()
     const headingTags='h1,h2,h3,h4,h5,h6'
     const normalize=s=>s.replace(/[\s\u200b\ufeff]+/g,'')
     const imageSelector='img:not(.ProseMirror-separator):not([role=presentation]):not(button img):not([role=status] img):not([aria-hidden=true])'
@@ -113,27 +134,68 @@ export async function editRich(platform, mode, title, html, wantedId) {
       visible(status)&&getComputedStyle(status).visibility!=='hidden'&&
       /上传中|正在上传|正在处理/.test(status.innerText||status.getAttribute('aria-label')||''))
     const broken=el=>[...el.querySelectorAll('button,[role=button],[aria-label*="图片加载失败"]')].some(node=>
-      visible(node)&&/图片加载失败/.test(node.getAttribute('aria-label')||node.innerText||''))
+      visible(node)&&!node.closest('[hidden],[aria-hidden=true]')&&getComputedStyle(node).visibility!=='hidden'&&
+      /图片加载失败/.test(node.getAttribute('aria-label')||node.innerText||''))
     // CodeMirror renders one PRE per visible line plus a language picker.
     // Compare each code block once, including whitespace inside code.
-    function infoDocument(el){
+    function infoDocument(el,origins){
+      // A ProseMirror node view may contain captions, counters and language
+      // controls that are not part of the saved article. Prefer the editor's
+      // own serialization, but still check the real images in the live DOM.
+      if(!origins&&el.editor?.view?.dom===el&&typeof el.editor.getHTML==='function'){
+        const saved=new DOMParser().parseFromString(el.editor.getHTML(),'text/html').body
+        if(picturesIn(saved).length===picturesIn(el).length)return saved
+      }
       const copy=el.cloneNode(true)
+      if(origins){
+        const children=el.childNodes
+        copy.childNodes.forEach((node,i)=>origins.set(node,children[i]))
+      }
+      // Hover controls in InfoQ's read-only media nodes are often just
+      // hidden spans. Pair these with their live counterparts before edits.
+      const labels='[contenteditable=false] span,span[contenteditable=false],a span,a i'
+      const liveLabels=el.querySelectorAll(labels)
+      for(const [i,span] of copy.querySelectorAll(labels).entries()){
+        if(span.childElementCount||span.closest('pre,code,figcaption,caption'))continue
+        const label=normalize(span.textContent)
+        const liveLabel=liveLabels[i]
+        if(/^[\uE000-\uF8FF]+$/.test(label))span.remove()
+        else if(el.isConnected&&liveLabel.closest('[contenteditable]')?.getAttribute('contenteditable')==='false'&&
+          (!liveLabel.getClientRects().length||getComputedStyle(liveLabel).visibility==='hidden'))span.remove()
+        else if(span.closest('[contenteditable=false]')&&/^(?:Plain Text|[A-Za-z][\w.+#-]{0,24})$/i.test(span.textContent.trim())){
+          // The language picker can sit outside the code widget. Only
+          // discard its label immediately before a block, never code text.
+          const range=document.createRange()
+          range.selectNodeContents(copy)
+          range.setStartAfter(span)
+          const next=[...copy.querySelectorAll('pre,.CodeMirror,.cm-editor')].find(n=>range.intersectsNode(n)&&!n.contains(span))
+          if(next){
+            range.setEndBefore(next)
+            if(!normalize(range.toString()))span.remove()
+          }
+        }
+      }
       const widgets='.CodeMirror,.cm-editor'
       const live=el.querySelectorAll(widgets)
       for(const [i,node] of copy.querySelectorAll(widgets).entries()){
         const parent=node.closest('[data-type=codeBlock],.code-block,.code-block-wrapper,pre')||node
         const pre=document.createElement('pre')
         const lines=[...node.querySelectorAll('.CodeMirror-code .CodeMirror-line,.cm-content .cm-line')]
-        pre.textContent=live[i].CodeMirror?.getValue?.()??(lines.length?lines.map(line=>line.textContent).join('\n'):node.textContent)
+        // CM6 virtualizes lines outside the viewport. Prefer its full document.
+        const cm=live[i].querySelector('.cm-content')?.cmView
+        const doc=cm?.view?.state?.doc??cm?.rootView?.view?.state?.doc
+        pre.textContent=live[i].CodeMirror?.getValue?.()??doc?.toString()??(lines.length?lines.map(line=>line.textContent).join('\n'):node.textContent)
         parent.replaceWith(pre)
       }
-      for(const node of copy.querySelectorAll('button,[role=button],[role=status],.code-toolbar,.code-block-header,.CodeMirror-gutters'))node.remove()
+      for(const node of copy.querySelectorAll('button,[role=button],[role=status],.code-toolbar,.code-block-header,.CodeMirror-gutters,.ProseMirror-widget'))node.remove()
       return copy
     }
     const cleanCode=value=>value.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').replace(/\n$/,'')
+    const positional=red&&(!wantedId?.hash||wantedId.hash.startsWith('v2:'))
     const signature=el=>{
-      if(!info)return [content(el),...Array.from(el.querySelectorAll(headingTags+',pre,'+imageSelector),n=>n.tagName)].join('|')
-      const copy=infoDocument(el)
+      if(!info&&!positional)return [content(el),...Array.from(el.querySelectorAll(headingTags+',pre,'+imageSelector),n=>n.tagName)].join('|')
+      const copy=info?infoDocument(el):el.cloneNode(true)
+      if(red)for(const control of copy.querySelectorAll(controls))control.remove()
       const parts=[content(copy)]
       const walker=document.createTreeWalker(copy,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT)
       let offset=0
@@ -148,32 +210,59 @@ export async function editRich(platform, mode, title, html, wantedId) {
       img.complete&&img.naturalWidth>0&&img.naturalHeight>0
     async function fingerprint(value){
       const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))
-      return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
+      return (positional?'v2:':'')+Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
     }
     const expected=signature(source)
+    let lastDecoded
+    async function decodeImage(img){
+      if(!document.hidden||typeof createImageBitmap!=='function')return img.decode?.()
+      // Background tabs can defer the paint that resolves img.decode().
+      // A decoded 1px bitmap also proves this exact resource is usable.
+      try{
+        const bitmap=await createImageBitmap(img,{resizeWidth:1,resizeHeight:1})
+        bitmap.close()
+      }catch{await img.decode()}
+    }
     async function decodedCount(el){
       const images=picturesIn(el)
       for(const img of images)if(img.loading==='lazy')img.loading='eager'
-      let count=0
+      const decodedSources=new Map()
       let timer
       try{
         await Promise.race([
           Promise.allSettled(images.filter(visibleImage).map(async img=>{
-            await img.decode?.()
-            if(el.contains(img)&&visibleImage(img))count++
+            const src=img.currentSrc||img.src
+            await decodeImage(img)
+            decodedSources.set(img,src)
           })),
           new Promise(resolve=>{timer=setTimeout(resolve,4000)})
         ])
-        return count
+        // A faster image may have changed again while a slower one decoded.
+        return picturesIn(el).filter(img=>visibleImage(img)&&decodedSources.get(img)===(img.currentSrc||img.src)).length
       }finally{clearTimeout(timer)}
     }
     async function decoded(el){
       const images=picturesIn(el)
       if(!images.length)return true
       for(const img of images)if(img.loading==='lazy')img.loading='eager'
-      return images.every(visibleImage)&&await decodedCount(el)===images.length&&picturesIn(el).length===images.length
+      if(!images.every(visibleImage))return false
+      lastDecoded=await decodedCount(el)
+      if(lastDecoded!==images.length)return false
+      const current=picturesIn(el)
+      return current.length===images.length&&images.every((img,i)=>current[i]===img&&visibleImage(img))
     }
-    let uid
+    let uid,resumeImages
+    // Both native writers insert from last to first. Keep just the text
+    // boundaries instead of cloning the full article with each insertion.
+    const [text,...parts]=info||positional?JSON.parse(expected):[]
+    const slots=parts.filter(([tag])=>tag==='IMG')
+    const partialSignature=first=>{
+      let index=0
+      return JSON.stringify([text,...parts.filter(([tag])=>tag!=='IMG'||index++>=first)])
+    }
+    const suffixMatches=(root,count)=>{
+      return count>=0&&count<=slots.length&&signature(root)===partialSignature(slots.length-count)
+    }
     function redCard(){
       const cards=[...document.querySelectorAll('button,[role=button],.draft-item,.draft-card,[data-draft-id]')].filter(el=>{
         if(!visible(el))return false
@@ -212,6 +301,37 @@ export async function editRich(platform, mode, title, html, wantedId) {
           throw new Error('小红书原稿与回执不匹配，已停止修复')
         if(!await until(()=>content(doc.editor)===content(source)&&!uploading(doc.editor),10000))
           throw new Error('小红书正文已改变，已停止修复')
+        // Autosave can lag behind local previews, even if some insertions
+        // were acknowledged. A zero count also requires model verification.
+        if(wantedId?.pending&&wantedId.uid===uid&&wantedId.hash?.startsWith('v2:')&&
+          !picturesIn(doc.editor).length){
+          const empty=()=>{
+            const el=doc.editor
+            const view=el.editor?.view||el.pmViewDesc?.view
+            if(view?.dom!==el||!view.state?.doc?.descendants||!el.isConnected||doc.input.value!==title||
+              uploading(el)||broken(el)||!suffixMatches(el,0)||
+              el.querySelector('img:not(.ProseMirror-separator),figure,[data-type=image],[data-upload-id]'))return false
+            let media=false,body=''
+            view.state.doc.descendants(node=>{
+              if(node.isText)body+=node.text
+              else if((node.isAtom&&node.type.name!=='hardBreak')||/image|picture|media|photo|^img$/i.test(node.type.name))media=true
+            })
+            return !media&&normalize(body)===text
+          }
+          if(!empty())throw new Error('小红书图片位置尚未确认，未补图，请核对草稿箱')
+          await pause(1500)
+          if(!empty())throw new Error('小红书原稿配图已变化，未补图，请核对草稿箱')
+          return {resume:doc,inserted:0,empty}
+        }
+        if(wantedId?.pending&&positional&&Number.isInteger(wantedId.inserted)&&wantedId.inserted<count){
+          await pause(1200)
+          const existing=picturesIn(doc.editor)
+          if(!doc.editor.isConnected||doc.input.value!==title||!existing.length||existing.length!==wantedId.inserted||
+            !suffixMatches(doc.editor,existing.length)||uploading(doc.editor)||broken(doc.editor)||
+            !existing.every(visibleImage)||doc.editor.querySelectorAll('[data-type=image]').length>existing.length)
+            throw new Error('小红书原稿配图数量或位置已变化，已停止修复，请核对草稿箱')
+          return {resume:doc,inserted:existing.length}
+        }
         return {ready:true,uid,hash:await fingerprint(expected),imageCount:count}
       }
       // A restored long article may initially contain only empty image slots.
@@ -279,9 +399,12 @@ export async function editRich(platform, mode, title, html, wantedId) {
         button(['长文','长文笔记'])?.click()
         row=await until(redCard,6000)
       }
-      if(row)return await openCard(row)
-      if(mode!=='write')return {error:'最近草稿中未找到本次小红书长文，请核对平台草稿箱'}
-      if(!fields()){
+      if(row){
+        const result=await openCard(row)
+        if(!result.resume)return result
+        resumeImages=result
+      }else if(mode!=='write')return {error:'最近草稿中未找到本次小红书长文，请核对平台草稿箱'}
+      if(!resumeImages&&!fields()){
         const create=await until(()=>button(createLabels)||fields(),40000)
         if(!create)return {error:'小红书长文入口尚未加载，未写入正文'}
         if(create instanceof Element)create.click()
@@ -295,34 +418,132 @@ export async function editRich(platform, mode, title, html, wantedId) {
       return fields()
     },35000)
     if (!form) return {error:({infoq:'InfoQ',zhihu:'知乎',xiaohongshu:'小红书'})[platform]+' 编辑器未就绪，未找到标题栏和正文输入区'}
-    const {input,editor}=form
+    let {input,editor}=form
+    checkDraft()
     if(platform==='infoq'&&mode==='write'){
       // Hydration can replace an initially blank form with a stored draft.
       await pause(2000)
+      checkDraft()
       if(!input.isConnected||!editor.isConnected)return {error:'InfoQ 编辑器正在重载，请核对草稿箱'}
     }
-    const matches=()=>editor.isConnected&&input.value===title && signature(editor)===expected &&
-      (red?picturesIn(editor).every(visibleImage):info?decoded(editor):picturesIn(editor).every(img=>/^(https:\/\/|data:image\/)/i.test(img.getAttribute('src')||'')))
+    const sameContent=()=>editor.isConnected&&input.isConnected&&input.value===title&&signature(editor)===expected
+    // Local previews may already decode while InfoQ is transferring the
+    // files. Its progress message lives outside the editable document.
+    const infoUpload=()=>{
+      if(!info||mode==='verify')return
+      const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
+      while(walker.nextNode()){
+        const text=walker.currentNode
+        if(!text.data.includes('正在上传图片')||editor.contains(text))continue
+        const parent=text.parentElement
+        if(!visible(parent))continue
+        const count=(parent.innerText||parent.textContent).match(/正在上传图片\s*(\d+)\s*\/\s*(\d+)/)
+        if(count)return count[1]+'/'+count[2]
+      }
+    }
+    const matches=async()=>{
+      checkDraft()
+      if(info&&mode==='verify'&&(!visible(editor)||!visible(input))){
+        const current=fields()
+        if(!current)return false
+        ;({editor,input}=current)
+      }
+      if(infoUpload()||!sameContent())return false
+      if(!info)return picturesIn(editor).every(img=>red?visibleImage(img):/^(https:\/\/|data:image\/)/i.test(img.getAttribute('src')||''))
+      if(!await decoded(editor))return false
+      checkDraft()
+      return !infoUpload()&&sameContent()
+    }
     function mismatch(el){
       const live=el
       if(info)el=infoDocument(el)
       const count=q=>[el.querySelectorAll(q).length,source.querySelectorAll(q).length]
-      for(const [name,q] of [['图片',imageSelector],['标题',headingTags],['代码块','pre']]){
+      // Only offer image-only recovery if the rest of the document matches.
+      // A missing paragraph or heading cannot be fixed by adding images.
+      const [actualHeadings,expectedHeadings]=count(headingTags)
+      if(info&&actualHeadings!==expectedHeadings&&picturesIn(el).length!==picturesIn(source).length)
+        return '标题和图片同时缺失（标题 '+actualHeadings+'/'+expectedHeadings+'，图片 '+picturesIn(el).length+'/'+picturesIn(source).length+'），请检查原稿排版'
+      for(const [name,q] of [['标题',headingTags],['代码块','pre']]){
         const [actual,expected]=count(q)
         if(actual!==expected)return name+'数量不符（'+actual+'/'+expected+'）'
       }
-      if(content(el)!==content(source))return '正文内容不符'
+      const actual=content(el),original=content(source)
+      if(actual!==original){
+        let start=0,end=0
+        while(start<original.length&&original[start]===actual[start])start++
+        while(end<Math.min(actual.length,original.length)-start&&original.at(-1-end)===actual.at(-1-end))end++
+        const block=(root,index)=>{
+          const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
+          while(walker.nextNode()){
+            const node=walker.currentNode
+            index-=normalize(node.data).length
+            if(index<0){
+              const parent=node.parentElement
+              if(info&&parent?.tagName==='SPAN'){
+                const value=normalize(node.data)
+                if(/^[\uE000-\uF8FF]+$/.test(value))return '工具图标'
+                if(parent.closest('figure,figcaption,[data-type=image]'))return '图片说明'
+                if(parent.closest('[contenteditable=false]'))return '编辑器控件 '+value.length+' 字'
+              }
+              return parent?.tagName||'正文'
+            }
+          }
+          return '末尾'
+        }
+        return '正文第 '+(start+1)+' 字起不符（'+block(source,start)+' → '+block(el,start)+'，差异区间 '+(original.length-start-end)+' → '+(actual.length-start-end)+' 字）'
+      }
+      const [actualPictures,expectedPictures]=count(imageSelector)
+      if(actualPictures!==expectedPictures){
+        if(info&&!actualPictures&&!suffixMatches(live,0))return '原稿标题、代码或段落位置已变化，未补图'
+        return '图片数量不符（'+actualPictures+'/'+expectedPictures+'）'
+      }
       if(info){
         const code=source.querySelectorAll('pre')
         if([...el.querySelectorAll('pre')].some((n,i)=>cleanCode(n.textContent)!==cleanCode(code[i].textContent)))return '代码块内容或缩进不符'
+        const before=JSON.parse(expected).slice(1),after=JSON.parse(signature(live)).slice(1)
+        const names={IMG:'图片',PRE:'代码块'}
+        for(const [i,[tag,offset,text]] of before.entries()){
+          const [found,position,value]=after[i]||[]
+          const name=names[tag]||tag
+          if(tag!==found)return '第 '+(i+1)+' 处结构不符（'+name+' → '+(names[found]||found||'缺失')+'）'
+          if(offset!==position)return '第 '+(i+1)+' 处'+name+'位置不符（'+offset+' → '+position+'）'
+          if(text!==value)return '第 '+(i+1)+' 处'+name+'内容不符'
+        }
         const images=picturesIn(live)
         if(images.some(img=>!visibleImage(img)))return '配图尚未载入（'+images.filter(visibleImage).length+'/'+images.length+'）'
+        if(lastDecoded!==undefined&&lastDecoded!==images.length)return '图片解码未完成（'+lastDecoded+'/'+images.length+'）'
+        return '编辑器内容尚未稳定'
       }
       return '标题层级、图片地址或段落顺序不符'
     }
-    if(mode==='verify')return await until(matches,info?20000:8000)?{ok:true}:{error:'重开草稿后'+mismatch(editor)+'，请核对草稿箱'}
+    if(mode==='verify'){
+      if(await until(matches,info?20000:8000))return {ok:true}
+      checkDraft()
+      if(info){
+        if(!visible(input)||!visible(editor))return {error:'InfoQ 编辑器仍在重载，请稍后核对草稿'}
+        if(!input.value.trim()&&!content(editor)&&!picturesIn(editor).length)return {error:'InfoQ 重开后标题和正文均为空，未确认保存，请核对草稿箱'}
+        if(input.value!==title)return {error:'InfoQ 重开后文章标题不符，请核对草稿箱'}
+      }
+      return {error:'重开草稿后'+mismatch(editor)+'，请核对草稿箱'}
+    }
     if (!red&&await matches()) return {ok:true}
-    if(info&&mode==='repair'){
+    const fillMissing=info&&mode==='repair'&&wantedId?.imagesOnly===true
+    if(fillMissing){
+      checkDraft()
+      // Reopening can mount a blank form first, then replace it entirely.
+      // Wait only for hydration. Never replay the body in repair mode.
+      await until(()=>{
+        checkDraft()
+        const current=fields()
+        if(!current)return false
+        ;({input,editor}=current)
+        return input.value===title&&content(infoDocument(editor))
+      },10000)
+      if(!wantedId.url||location.origin+location.pathname!==wantedId.url||!picturesIn(source).length||
+        !content(source)||input.value!==title||!suffixMatches(editor,0))
+        throw new Error('InfoQ 原稿已变化，未补图，请核对草稿箱')
+    }
+    if(info&&mode==='repair'&&!fillMissing){
       if(!wantedId||location.origin+location.pathname!==wantedId.url)throw new Error('InfoQ 草稿地址已变化，已停止修复')
       const legacy=new DOMParser().parseFromString(wantedId.original,'text/html').body
       const old=[...legacy.querySelectorAll(headingTags)]
@@ -358,48 +579,107 @@ export async function editRich(platform, mode, title, html, wantedId) {
         tr.setNodeMarkup(pos,view.state.schema.nodes.heading,{level:5})
         tr.insertText(prefix,pos+1)
       }
+      checkDraft()
       view.dispatch(tr)
       if(!await until(matches))throw new Error('InfoQ 标题修复后内容不符，请核对草稿箱')
       editor.blur()
+      checkDraft()
       button(['保存草稿','保存'])?.click()
       return {ok:true}
     }
-    if (input.value.trim() || editor.textContent.trim() || editor.querySelector('img')) return {error:'编辑页已有其他内容，已停止写入'}
-    if (input.maxLength>0 && title.length>input.maxLength) return {error:'标题超过平台长度限制'}
-    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),'value').set.call(input,title)
-    input.dispatchEvent(new Event('input',{bubbles:true}))
-    if(platform==='zhihu'){
-      await pause(350)
-      const prompt=[...document.querySelectorAll('[role=dialog],.Modal,[aria-modal=true]')]
-        .some(el=>visible(el)&&/绑定手机号后|设置手机号/.test(el.innerText))
-      if(prompt)return {error:'知乎要求绑定手机号后才能保存本次草稿。请在知乎完成绑定，再重试此平台。'}
+    if(!resumeImages&&!fillMissing){
+      if (input.value.trim() || editor.textContent.trim() || editor.querySelector('img')) return {error:'编辑页已有其他内容，已停止写入'}
+      if (input.maxLength>0 && title.length>input.maxLength) return {error:'标题超过平台长度限制'}
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),'value').set.call(input,title)
+      input.dispatchEvent(new Event('input',{bubbles:true}))
+      if(info){
+        input.dispatchEvent(new Event('change',{bubbles:true}))
+        await pause(250)
+        checkDraft()
+        if(!input.isConnected||input.value!==title||!editor.isConnected||editor.textContent.trim()||picturesIn(editor).length)
+          return {error:'InfoQ 标题或正文已变化，已停止写入，请核对草稿箱'}
+      }
+      if(platform==='zhihu'){
+        await pause(350)
+        const prompt=[...document.querySelectorAll('[role=dialog],.Modal,[aria-modal=true]')]
+          .some(el=>visible(el)&&/绑定手机号后|设置手机号/.test(el.innerText))
+        if(prompt)return {error:'知乎要求绑定手机号后才能保存本次草稿。请在知乎完成绑定，再重试此平台。'}
+      }
     }
     // XHS drops inline data URIs during HTML paste. Let the native file
     // uploader insert each picture in its original position in the article.
     const pictures=[]
-    const pasteBody=source.cloneNode(true)
+    const pasteBody=red?source.cloneNode(true):null
     if(red){
+      const blobs=new Map()
       for(const image of pasteBody.querySelectorAll('img')){
-        const before=document.createRange()
-        before.selectNodeContents(pasteBody)
-        before.setEndBefore(image)
+        const slot=slots[pictures.length]
+        if(!slot)return {error:'小红书原稿图片位置不明确，请核对草稿箱'}
         const src=image.getAttribute('src')||''
         if(!/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(src))return {error:'小红书未获得可上传的图片文件'}
-        const blob=await (await fetch(src)).blob()
-        pictures.push({offset:normalize(before.toString()).length,blob})
+        if(pictures.length<slots.length-(resumeImages?.inserted||0)&&!blobs.has(src))
+          blobs.set(src,await (await fetch(src)).blob())
+        pictures.push({offset:slot[1],blob:blobs.get(src)})
         image.remove()
       }
     }
-    const data=new DataTransfer()
-    data.setData('text/html',red?pasteBody.innerHTML:html)
-    data.setData('text/plain',source.textContent)
-    editor.focus()
-    editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+    if(resumeImages){
+      if(editor!==resumeImages.resume.editor||input!==resumeImages.resume.input||!suffixMatches(editor,resumeImages.inserted)||
+        resumeImages.empty&&!resumeImages.empty())
+        throw new Error('小红书原稿已变化，请核对草稿箱')
+    }else if(!fillMissing){
+      // A large data-URI paste can be flattened to one text block. For a
+      // new draft with paragraph images, send only structured text first.
+      // Leave the paragraphs in place for the checked file uploads below.
+      let markup=red?pasteBody.innerHTML:html
+      const separate=info&&mode==='write'&&wantedId?.url&&text&&slots.length>0&&
+        picturesIn(source).every(img=>/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(img.getAttribute('src')||'')&&
+          (img.parentElement===source||img.parentElement.parentElement===source&&
+            img.parentElement.matches('p')))
+      if(separate){
+        const body=source.cloneNode(true)
+        for(const img of picturesIn(body)){
+          if(img.parentElement===body)img.replaceWith(document.createElement('p'))
+          else img.remove()
+        }
+        markup=body.innerHTML
+      }
+      const data=new DataTransfer()
+      data.setData('text/html',markup)
+      // InfoQ detects Markdown in the plain alternative, including "#"
+      // inside Python comments, and can discard every HTML image and heading.
+      if(!info)data.setData('text/plain',source.textContent)
+      editor.focus()
+      checkDraft()
+      const event=new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true})
+      const view=info&&(editor.editor?.view||editor.pmViewDesc?.view)
+      const blank=()=>view?.state?.doc?.childCount===1&&view.state.doc.firstChild?.type.name==='paragraph'&&
+        view.state.doc.firstChild.content?.size===0
+      if(separate&&view?.dom===editor&&blank()&&view.state.schema?.nodes?.heading&&
+        typeof editor.editor?.commands?.setContent==='function'){
+        // Use the article editor's own HTML parser before clipboard plugins
+        // can reinterpret code comments as Markdown headings.
+        editor.editor.commands.setContent(markup,true)
+      }else if(view?.dom===editor&&typeof view.pasteHTML==='function'){
+        // A false return explicitly declines the paste. Never replay a
+        // delayed, partially accepted or indeterminate insertion.
+        if(view.pasteHTML(markup,event)===false&&!event.defaultPrevented){
+          await pause(1000)
+          checkDraft()
+          if(editor.isConnected&&input.isConnected&&input.value===title&&view.dom===editor&&
+            !infoUpload()&&!uploading(editor)&&!content(editor)&&
+            !editor.querySelector('img,figure,pre,[data-upload-id],[data-type=image]')&&
+            (!view.state?.doc||blank())){
+            editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
+          }
+        }
+      }else editor.dispatchEvent(event)
+    }
     if(pictures.length){
       const bodyText=content(source)
       if(!await until(()=>content(editor)===bodyText,5000))return {error:'小红书接收的正文不一致，未继续插图，请核对草稿箱'}
       // Work backwards so inserts cannot invalidate earlier positions.
-      for(let i=pictures.length-1;i>=0;i--){
+      for(let i=pictures.length-1-(resumeImages?.inserted||0);i>=0;i--){
         const {offset,blob}=pictures[i]
         if(!editor.isConnected||input.value!==title||content(editor)!==bodyText)return {error:'长文内容已改变，停止插图，请核对草稿箱'}
         const walker=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT)
@@ -432,7 +712,9 @@ export async function editRich(platform, mode, title, html, wantedId) {
         block.scrollIntoView({block:'center',behavior:'instant'})
         await pause(350)
         const count=picturesIn(editor).length
-        if(count!==pictures.length-1-i)return {error:'小红书编辑器图片数量变化，请核对草稿箱'}
+        if(count!==pictures.length-1-i||input.value!==title||!editor.isConnected||!suffixMatches(editor,count)||
+          !count&&resumeImages?.empty&&!resumeImages.empty())
+          return {error:'小红书编辑器正文或图片位置变化，请核对草稿箱'}
         const insert=document.querySelector('button[aria-label="插入图片"],button[title="插入图片"],[role=button][aria-label="插入图片"]')
         let picker
         if(insert){
@@ -457,6 +739,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
         let readySince=0,observed=false
         const uploaded=await until(()=>{
           const nodes=picturesIn(editor)
+          for(const img of nodes)if(img.loading==='lazy')img.loading='eager'
           const busy=uploading(editor)
           const message=[...document.querySelectorAll('[role=alert],[class*=toast i],[class*=message-content]')]
             .find(el=>visible(el)&&/图片.{0,15}(上限|限制|格式|过大|失败)|最多.{0,8}张|上传失败/.test(el.innerText))
@@ -486,18 +769,146 @@ export async function editRich(platform, mode, title, html, wantedId) {
           const reason=broken(editor)?'解码失败':uploading(editor)?'平台仍在上传':
             content(editor)!==bodyText?'正文发生变化':!button(['暂存离开','保存草稿'])?'暂存按钮尚未就绪':
             nodes.length<=count?'未插入图片':nodes.filter(img=>!visibleImage(img)).length+' 张图片未加载'
-          return {error:'小红书第 '+(i+1)+' 张图片上传未确认，已读到 '+nodes.length+' 张（'+reason+'），请核对草稿箱'}
+          const message='小红书第 '+(i+1)+' 张图片上传未确认，已读到 '+nodes.length+' 张（'+reason+'），请核对草稿箱'
+          if(positional&&nodes.length<=pictures.length&&editor.isConnected&&input.value===title&&
+            suffixMatches(editor,nodes.length)){
+            return {interrupted:true,message,uid,hash:await fingerprint(expected),inserted:nodes.length,imageCount:pictures.length}
+          }
+          return {error:message}
         }
         await pause(400)
       }
     }
-    if (!await until(matches)) return {error:'平台已接收部分内容，'+mismatch(editor)+'，请核对草稿箱'}
+    if(info&&picturesIn(source).length){
+      await pause(800)
+      if(!await until(()=>{checkDraft();return !infoUpload()},120000))
+        return {error:'InfoQ 仍在上传图片（'+infoUpload()+'），尚未确认保存，请核对草稿箱'}
+      // Some editor versions strip every inline data URI on HTML paste.
+      // Only a fresh paste or an explicit image-only repair may insert
+      // files. Never infer missing positions in a partially saved draft.
+      const pictures=picturesIn(source)
+      const unchanged=first=>editor.isConnected&&input.isConnected&&input.value===title&&
+        !infoUpload()&&!uploading(editor)&&!broken(editor)&&signature(editor)===partialSignature(first)
+      const canInsert=()=>!editor.querySelector('img:not(.ProseMirror-separator),figure,[data-type=image],[data-upload-id]')&&
+        unchanged(pictures.length)
+      if((mode==='write'||fillMissing)&&wantedId?.url&&slots.length===pictures.length&&canInsert()&&
+        pictures.every(img=>/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(img.getAttribute('src')||''))){
+        await pause(3500)
+        checkDraft()
+        if(canInsert()){
+          for(let i=pictures.length-1;i>=0;i--){
+            const stop='InfoQ 第 '+(i+1)+'/'+pictures.length+' 张图片'
+            const src=pictures[i].getAttribute('src')
+            const type=src.slice(5,src.indexOf(';'))
+            const bytes=Uint8Array.from(atob(src.slice(src.indexOf(',')+1)),c=>c.charCodeAt(0))
+            const file=new File([bytes],'article-'+(i+1)+'.'+type.split('/')[1],{type})
+            const clipboard=new DataTransfer()
+            clipboard.items.add(file)
+            const offset=slots[i][1]
+            // Map a saved text boundary onto a live paragraph. Skip code
+            // widgets and toolbars; never position a file inside their UI.
+            const view=editor.editor?.view||editor.pmViewDesc?.view
+            const range=document.createRange()
+            let placed=false
+            if(view?.dom===editor&&view.domAtPos&&view.state?.doc?.descendants){
+              let seen=0
+              view.state.doc.descendants((node,pos)=>{
+                if(placed)return false
+                if(node.isTextblock&&seen===offset&&!node.type.spec?.code){
+                  const point=view.domAtPos(pos+1)
+                  if(editor.contains(point.node)){range.setStart(point.node,point.offset);placed=true}
+                }
+                if(node.isText)seen+=normalize(node.text).length
+              })
+            }
+            if(!placed){
+              // CodeMirror virtualizes code and adds a language picker.
+              // Locate the boundary in the same cleaned text as readback,
+              // then place the selection in its original, live paragraph.
+              const origins=new Map()
+              const clean=infoDocument(editor,origins)
+              if(normalize(clean.textContent)===text){
+                let seen=0
+                for(const node of clean.childNodes){
+                  const child=origins.get(node)
+                  if(seen===offset&&child?.parentNode===editor&&child.matches?.('p,h1,h2,h3,h4,h5')){
+                    range.setStart(child,0)
+                    placed=true
+                    break
+                  }
+                  const size=normalize(node.textContent).length
+                  if(child?.matches?.('p')&&child.parentNode===editor&&seen<offset&&offset<seen+size&&
+                     normalize(child.textContent)===normalize(node.textContent)){
+                    // An inline equation may sit between styled runs. Count
+                    // visible characters but place the caret in the raw text.
+                    const walker=document.createTreeWalker(child,NodeFilter.SHOW_TEXT)
+                    let remaining=offset-seen
+                    while(walker.nextNode()){
+                      const run=walker.currentNode
+                      const n=normalize(run.data).length
+                      if(n<remaining){remaining-=n;continue}
+                      if(run.parentElement.closest('code,pre,[contenteditable=false],button,[role=button]'))break
+                      let index=0
+                      while(remaining>0&&index<run.length)remaining-=normalize(run.data[index++]).length
+                      range.setStart(run,index)
+                      placed=true
+                      break
+                    }
+                    break
+                  }
+                  seen+=size
+                }
+                if(!placed&&offset===text.length){
+                  range.setStart(editor,editor.childNodes.length)
+                  placed=true
+                }
+              }
+            }
+            if(!placed)throw new Error(stop+'无法定位原段落，已停止插入，请核对草稿箱')
+            range.collapse(true)
+            editor.focus()
+            const selection=window.getSelection()
+            selection.removeAllRanges()
+            selection.addRange(range)
+            // ProseMirror can process a synthetic paste before the browser
+            // fires selectionchange, leaving its internal caret at the end.
+            if(view?.dom===editor&&view.posAtDOM&&typeof editor.editor?.commands?.setTextSelection==='function'){
+              const position=view.posAtDOM(range.startContainer,range.startOffset)
+              if(!Number.isSafeInteger(position)||position<0)throw new Error(stop+'无法定位原段落，请核对草稿箱')
+              editor.editor.commands.setTextSelection(position)
+              if(view.state.selection?.from!==position||view.state.selection?.to!==position)
+                throw new Error(stop+'未能定位编辑器光标，请核对草稿箱')
+            }
+            checkDraft()
+            if(!unchanged(i+1))throw new Error(stop+'插入前正文已变化，请核对草稿箱')
+            editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:clipboard,bubbles:true,cancelable:true}))
+            let stable=0
+            if(!await until(()=>{
+              checkDraft()
+              const imgs=picturesIn(editor)
+              if(imgs.length>pictures.length-i)throw new Error(stop+'出现多余图片，已停止，请核对草稿箱')
+              stable=imgs.length===pictures.length-i&&imgs.every(img=>visibleImage(img)&&/^https:\/\//i.test(img.src))&&
+                unchanged(i)?stable+1:0
+              return stable>=4
+            },30000))throw new Error(stop+'未确认上传或位置，请核对草稿箱')
+          }
+        }
+      }
+    }
+    if (!await until(matches,info?30000:15000)) return {error:'平台已接收部分内容，'+mismatch(editor)+'，请核对草稿箱'}
     if (!red) {
       editor.blur()
-      if(platform==='infoq')button(['保存草稿','保存'])?.click()
+      checkDraft()
+      if(info){
+        button(['保存草稿','保存'])?.click()
+        // Leave time for the writer's debounced autosave before reopening.
+        await pause(3500)
+        checkDraft()
+      }
       return {ok:true}
     }
-    return {ready:true,uid,hash:await fingerprint(expected),imageCount:picturesIn(source).length}
+    return {ready:true,uid,hash:await fingerprint(expected),imageCount:picturesIn(source).length,
+      ...(resumeImages?{insertedNow:pictures.length-resumeImages.inserted}:{})}
   } catch(error){return {error:error instanceof Error?error.message:'无法确认平台草稿状态，请核对草稿箱'}}
 }
 
@@ -539,23 +950,32 @@ export async function openZhihuRequirement(){
 
 // A long article can take several minutes in the native upload queue.
 // Count visible progress separately. Only a re-opened draft can confirm a save.
-async function writeLongArticle(tab,args,report){
+export function uploadedPictureCount(page,info){
+  const url=new URL(page)
+  if(location.origin!==url.origin||location.pathname!==url.pathname)return 0
+  if(!info&&url.searchParams.get('target')!==new URL(location.href).searchParams.get('target'))return 0
+  const selector=info?'.ProseMirror[contenteditable=true],.gk-editor [contenteditable=true],.tiptap[contenteditable=true]':
+    '[aria-label="长文正文"][contenteditable=true],.ProseMirror[contenteditable=true]'
+  const editors=[...document.querySelectorAll(selector)].filter(el=>el.getClientRects().length)
+  if(editors.length!==1)return 0
+  const images=editors[0].querySelectorAll('img:not(.ProseMirror-separator):not([role=presentation]):not([aria-hidden=true])')
+  return [...images].filter(img=>img.complete&&img.naturalWidth>0&&img.naturalHeight>0&&
+    (!info||/^https:\/\//i.test(img.currentSrc||img.src))&&!img.closest('button,[role=status]')).length
+}
+async function writeWithProgress(tab,page,args,report){
   const total=(args[3].match(/<img\b/gi)||[]).length
-  const edit=()=>pageCall(tab,redEditor,editRich,args)
-  if(!total||args[1]!=='write')return edit()
+  const edit=()=>pageCall(tab,page,editRich,args)
+  const info=args[0]==='infoq'
+  if(!total||args[1]!=='write'&&!(args[1]==='repair'&&(info?args[4]?.imagesOnly:args[4]?.pending)))return edit()
   let last=0,stopped=false,timer
   const progress=async()=>{
     try{
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{
-        const editor=document.querySelector('[aria-label="长文正文"][contenteditable=true],.ProseMirror[contenteditable=true]')
-        if(!editor)return 0
-        return [...editor.querySelectorAll('img:not(.ProseMirror-separator):not([role=presentation]):not([aria-hidden=true])')]
-          .filter(img=>img.complete&&img.naturalWidth>0&&!img.closest('button,[role=status]')).length
-      }})
+      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:uploadedPictureCount,args:[page,info]})
       const count=frame?.result
       if(!stopped&&Number.isInteger(count)&&count>last&&count<=total){
         last=count
-        report(81+Math.floor(13*count/total),'插入长文图片 '+count+'/'+total)
+        const percent=info?84+Math.floor(9*count/total):81+Math.floor(13*count/total)
+        report(percent,(info?'载入正文图片 ':'插入长文图片 ')+count+'/'+total)
       }
     }catch{/* Native navigation can temporarily detach the editor. */}
     if(!stopped)timer=setTimeout(progress,2000)
@@ -577,16 +997,23 @@ export async function socialDraft(article,report) {
     report(81,'打开小红书长文编辑器')
     const key='red-editor:'+article.taskId
     const saved=(await chrome.storage.local.get(key))[key]
+    if(article.repair&&(!saved?.uid||!saved.hash||!saved.imageCount))
+      throw new Error('缺少小红书原稿配图回执，请先核对草稿箱')
     const result=await withDraftTab(redEditor,async tab=>{
       const mode=article.repair?'repair':article.verifyOnly||saved?'recover':'write'
       const normalized=await pageCall(tab,redEditor,prepareToutiaoHtml,[html,'xiaohongshu'])
-      const status=await writeLongArticle(tab,['xiaohongshu',mode,article.title,normalized,saved||null],report)
+      const status=await writeWithProgress(tab,redEditor,['xiaohongshu',mode,article.title,normalized,saved||null],report)
+      if(status.interrupted&&['write','repair'].includes(mode)&&status.uid&&status.hash?.startsWith('v2:')){
+        const {uid,hash,inserted,imageCount}=status
+        await chrome.storage.local.set({[key]:{uid,hash,inserted,imageCount,pending:true}})
+        throw new Error(status.message+'。可继续补齐配图')
+      }
       if(!status.ready)return status
       if(!['write','repair'].includes(mode)||!status.uid||!status.hash)throw new Error('小红书未确认待保存的原稿')
       const receipt={uid:status.uid,hash:status.hash,imageCount:status.imageCount}
       await chrome.storage.local.set({[key]:{...receipt,pending:true}})
       report(95,'核对配图位置并暂存长文')
-      const save=await pageCall(tab,redEditor,saveLongArticle,[article.title,normalized,mode==='repair'])
+      const save=await pageCall(tab,redEditor,saveLongArticle,[article.title,normalized,mode==='repair',status.insertedNow??0])
       if(!save.staged)throw new Error('小红书未确认暂存，请核对草稿箱')
       return {staged:true,...receipt}
     })
@@ -618,6 +1045,7 @@ export async function socialDraft(article,report) {
         const page=await chrome.tabs.get(tab.id)
         if(page.url){
           const dest=new URL(page.url)
+          if(isInfoq&&dest.origin===infoq&&dest.pathname==='/application')throw new Error('InfoQ 转到创作者申请页，未创建草稿，请确认写作权限')
           if(/^\/(?:signin|login)(?:\/|$)/.test(dest.pathname)||dest.hostname==='account.geekbang.org')throw new Error('请登录'+(isInfoq?' InfoQ 写作社区':'知乎'))
           const address=dest.origin+dest.pathname
           if(pattern.test(address)||allowNew&&!isInfoq&&address===zhihu+'/write')return address
@@ -641,13 +1069,23 @@ export async function socialDraft(article,report) {
       throw new Error(allowNew?'平台未打开文章写作页':'编辑器已接收正文，未返回草稿编辑地址，请核对平台草稿箱')
     }
     const page=await editorUrl(true)
+    if(isInfoq&&stored&&page!==stored)throw new Error('InfoQ 未打开指定草稿，请核对草稿箱')
     if(pattern.test(page))await chrome.storage.local.set({[key]:page})
-    report(84,article.repair?'核对原稿并修复标题':article.verifyOnly?'核对原稿':'写入标题和正文')
+    report(84,article.repair?article.imagesOnly?'核对原稿并补齐配图':'核对原稿并修复标题':article.verifyOnly?'核对原稿':'写入标题和正文')
     const content=isInfoq?await pageCall(tab,page,prepareToutiaoHtml,[html,'infoq']):html
+    if(isInfoq&&article.verifyOnly){
+      // This tab already reopened the exact stored draft. No second editor
+      // session is needed for a user-requested, read-only verification.
+      report(94,'核对已保存的稿件')
+      await pageCall(tab,page,editRich,['infoq','verify',article.title,content,{url:page}])
+      return {url:page}
+    }
     if(article.repair){
       if(page!==stored)throw new Error('InfoQ 编辑地址已改变，未修改草稿')
-      await pageCall(tab,page,editRich,['infoq','repair',article.title,content,{url:page,original:html}])
-    }else if(!article.verifyOnly)await pageCall(tab,page,editRich,[article.platform,'write',article.title,content,''])
+      await writeWithProgress(tab,page,['infoq','repair',article.title,content,
+        article.imagesOnly?{url:page,imagesOnly:true}:{url:page,original:html}],report)
+    }else if(isInfoq)await writeWithProgress(tab,page,['infoq','write',article.title,content,{url:page}],report)
+    else if(!article.verifyOnly)await pageCall(tab,page,editRich,[article.platform,'write',article.title,content,''])
     const url=await editorUrl(false)
     if(isInfoq&&page!==url)throw new Error('InfoQ 草稿编号已改变，请核对草稿箱')
     await chrome.storage.local.set({[key]:url})
@@ -655,7 +1093,7 @@ export async function socialDraft(article,report) {
     for(let i=0;i<3;i++){
       await wait(1800)
       try{
-        await withDraftTab(url,check=>pageCall(check,url,editRich,[article.platform,'verify',article.title,content,'']))
+        await withDraftTab(url,check=>pageCall(check,url,editRich,[article.platform,'verify',article.title,content,isInfoq?{url}:'']))
         return {url}
       }catch(error){if(i===2)throw error}
     }
