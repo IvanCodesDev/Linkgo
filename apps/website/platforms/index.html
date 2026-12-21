@@ -11,7 +11,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>平台与分发方式</h1>
-    <p>适用于 LinkGo <span data-extension-version>0.6.33</span>。清单按当前扩展的接入情况整理，实际保存还需要对应账号的写作权限。LinkGo 不会自动发布文章。</p>
+    <p>适用于 LinkGo <span data-extension-version>0.6.72</span>。清单按当前扩展的接入情况整理，实际保存还需要对应账号的写作权限。LinkGo 不会自动发布文章。</p>
     <section id="filters" hidden aria-label="筛选平台">
       <input type="search" aria-label="搜索平台" placeholder="搜索平台名称" autocomplete="off">
       <div class="choices" role="group" aria-label="平台用途">
@@ -89,6 +89,21 @@
         <div><strong>华为云开发者社区</strong><span>保存到华为云 AtomGit 社区，标题最多 60 个字符。</span></div>
         <small>图文草稿</small>
       </li>
+      <li id="huaweidev" data-kind="draft" data-keywords="华为开发者联盟 HarmonyOS 鸿蒙">
+        <img src="../assets/platforms/huaweidev.ico" width="32" height="32" alt="">
+        <div><strong>华为开发者社区</strong><span>保存到华为开发者联盟的文章草稿箱，支持 Markdown、摘要和独立封面。</span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="googledev" data-kind="draft" data-keywords="Google Developer Forums Discourse">
+        <img src="../assets/platforms/googledev.png" width="32" height="32" alt="">
+        <div><strong>谷歌开发者社区</strong><span>使用 Google 开发者计划论坛的主题草稿。请在论坛编辑器中选择分类和标签。封面用作正文首图。</span></div>
+        <small>讨论草稿 · 测试中</small>
+      </li>
+      <li id="microsoft" data-kind="draft" data-keywords="Microsoft Tech Community Hub">
+        <img src="../assets/platforms/microsoft.ico" width="32" height="32" alt="">
+        <div><strong>微软开发者社区</strong><span>选择有发帖权限的 Microsoft Tech Community 讨论版块，使用版块的自动草稿。已有内容时停止写入。封面用作正文首图。</span></div>
+        <small>讨论草稿 · 测试中</small>
+      </li>
       <li id="volcengine" data-kind="draft" data-keywords="">
         <img src="../assets/platforms/volcengine.png" width="32" height="32" alt="">
         <div><strong>火山引擎开发者社区</strong><span>标题最多 50 个字符，Markdown 正文最多 10 万个字符。</span></div>
@@ -129,25 +144,25 @@
         <div><strong>语雀</strong><span>选择个人私密知识库，可展开选择分组。未入目录时可在任务详情补加。</span></div>
         <small>云文档</small>
       </li>
-      <li id="notion" data-kind="other" data-keywords="">
+      <li id="notion" data-kind="other" data-keywords="原文提取 导入" data-source="true">
         <img src="../assets/platforms/notion.svg" width="32" height="32" alt="">
-        <div><strong>Notion</strong><span>可在编辑器粘贴页面内容，粘贴后请核对图片。暂不支持写回。</span></div>
+        <div><strong>Notion</strong><span>点击 Notion 页面右上角的 LinkGo，可将图文导入工作台，或直接选择目标平台一键分发。暂不支持写回。</span></div>
         <small>可导入</small>
       </li>
-      <li id="obsidian" data-kind="other" data-keywords="">
+      <li id="obsidian" data-kind="other" data-keywords="本地笔记 导入">
         <img src="../assets/platforms/obsidian.svg" width="32" height="32" alt="">
-        <div><strong>Obsidian</strong><span>可导入本地 Markdown 文件和配图目录，暂不支持写回。</span></div>
+        <div><strong>Obsidian</strong><span>可从本地笔记库选择单篇笔记，导入配图、简介和封面，暂不支持写回。</span></div>
         <small>可导入</small>
       </li>
-      <li id="sohu" data-kind="other" data-keywords="">
+      <li id="sohu" data-kind="draft" data-keywords="Sohu">
         <img src="../assets/platforms/sohu.png" width="32" height="32" alt="">
-        <div><strong>搜狐号</strong><span>暂未接入草稿分发。</span></div>
-        <small>未接入</small>
+        <div><strong>搜狐号</strong><span>上传图片并保存图文草稿，支持文章简介。封面作为正文首图。</span></div>
+        <small>草稿 · 测试中</small>
       </li>
-      <li id="netease" data-kind="other" data-keywords="">
+      <li id="netease" data-kind="draft" data-keywords="NetEase 163">
         <img src="../assets/platforms/netease.png" width="32" height="32" alt="">
-        <div><strong>网易号</strong><span>暂未接入草稿分发。</span></div>
-        <small>未接入</small>
+        <div><strong>网易号</strong><span>通过写作页导入图文文档，需开通文档导入权限。封面作为正文首图。</span></div>
+        <small>草稿 · 测试中</small>
       </li>
     </ul>
     <nav class="pager" hidden aria-label="平台翻页">

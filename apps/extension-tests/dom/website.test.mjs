@@ -3,6 +3,7 @@ import test from 'node:test'
 import {readFileSync} from 'node:fs'
 import {JSDOM} from 'jsdom'
 import {targets} from '../../studio/src/deliveryTargets.ts'
+import {platforms} from '../../studio/src/data.ts'
 import {mockReceipts} from './mockReceipts.mjs'
 
 const file=path=>readFileSync(new URL('../../'+path,import.meta.url),'utf8')
@@ -31,7 +32,7 @@ test('public platform list, home links and studio match actual extension capabil
   const noop={addListener(){}}
   const manifest=JSON.parse(file('extension/manifest.json'))
   globalThis.chrome={tabs:{onRemoved:noop,onUpdated:noop},windows:{onRemoved:noop},runtime:{
-    getManifest:()=>manifest,onConnectExternal:noop,onMessageExternal:{addListener(fn){receive=fn}}
+    getManifest:()=>manifest,onConnectExternal:noop,onMessage:noop,onMessageExternal:{addListener(fn){receive=fn}}
   }}
   t.after(()=>{delete globalThis.chrome})
   await import('../../extension/worker.js')
@@ -39,11 +40,39 @@ test('public platform list, home links and studio match actual extension capabil
   const doc=catalog(t)
   const home=new JSDOM(site('index.html'),{url:'https://example.org/'})
   t.after(()=>home.window.close())
+  assert.deepEqual(capabilities.loginChecks.sort(),['aliyun','juejin','volcengine','xiaohongshu'])
+  const sender={origin:'http://127.0.0.1:5176',frameId:0}
+  const responses=[new Response(null,{status:401}),new Response(null,{status:403}),Response.json({code:'40001'}),Response.json({data:{user_id:'0'}})]
+  const reads=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    reads.push(url)
+    assert.equal(options.redirect,'error')
+    return responses.shift()
+  })
+  const check=platform=>new Promise(resolve=>receive({type:'checkLogin',platform},sender,resolve))
+  for(const [id,required] of [['juejin',true],['xiaohongshu',false],['aliyun',true],['volcengine',true],['unknown',false]]){
+    assert.deepEqual(await check(id),{loginRequired:required})
+  }
+  for(const other of [{...sender,frameId:1},{...sender,origin:'http://127.0.0.1:5173'}]){
+    assert.equal(receive({type:'checkLogin',platform:'juejin'},other,()=>assert.fail('wrong origin')),undefined)
+  }
+  assert.equal(reads.length,4)
+  assert.deepEqual(capabilities.accountPlatforms.slice().sort(),Object.keys(targets).sort())
+  responses.push(Response.json({data:{user_id:'889988',name:'private'}}))
+  const probe={type:'accountStatus',platform:'juejin'}
+  assert.deepEqual(await new Promise(resolve=>receive(probe,sender,resolve)),{status:'in'})
+  for(const other of [{...sender,frameId:1},{...sender,origin:'http://127.0.0.1:5173'}]){
+    assert.equal(receive(probe,other,()=>assert.fail('wrong origin')),undefined)
+  }
+  assert.equal(reads.length,5)
   const active=[...doc.querySelectorAll('[data-kind=draft],[data-kind=document]')].map(el=>el.id).sort()
   assert.deepEqual(active,Object.keys(targets).sort())
   assert.deepEqual(active,[...capabilities.platforms].sort())
   assert.deepEqual(active,Object.keys(mockReceipts('coverage')).sort())
-  assert.deepEqual(active,[...home.window.document.querySelectorAll('.platform-group a')].map(a=>a.hash.slice(1)).sort())
+  const listed=platforms.map(([id])=>id).sort()
+  assert.deepEqual([...doc.querySelectorAll('.catalog li')].map(el=>el.id).sort(),listed)
+  assert.deepEqual([...home.window.document.querySelectorAll('.platform-group a')].map(a=>a.hash.slice(1)).sort(),listed)
+  assert.deepEqual(listed.filter(id=>!active.includes(id)),['notion','obsidian'])
   assert.equal(doc.querySelector('[data-extension-version]').textContent,capabilities.version)
   assert.doesNotMatch(home.window.document.body.textContent,/待填写|即将上线|地址待配置/)
 })
@@ -55,8 +84,10 @@ test('platform directory filters, searches aliases, handles empty results and re
   assert.ok(visible(doc).includes('yuque'))
   assert.equal(doc.activeElement.id,visible(doc)[0])
   doc.querySelector('[data-filter=source]').click()
-  assert.deepEqual(visible(doc),['wechat','csdn'])
+  assert.deepEqual(visible(doc),['wechat','csdn','notion'])
   assert.equal(doc.querySelector('.pager').hidden,true)
+  doc.querySelector('[data-filter=other]').click()
+  assert.deepEqual(visible(doc),['notion','obsidian'])
   doc.querySelector('[data-filter=document]').click()
   assert.deepEqual(visible(doc),['feishu','yuque'])
   const search=doc.querySelector('input')

@@ -163,7 +163,7 @@ nav button:hover,.actions button:not(.primary):hover { color:#bf391f }
 /* The sticky masthead occupies the first 100 units of the 1672 × 941 reference. */
 .scenes {
   scroll-margin-top:var(--masthead-height,100rem);
-  min-height:max(841rem,calc(100svh - var(--masthead-height,100rem)));
+  min-height:calc(100svh - var(--masthead-height,100rem));
   text-align:center; padding-top:2rem;
 }
 .wide-underline .nav-ink { width:111rem }
@@ -245,28 +245,32 @@ nav button:hover,.actions button:not(.primary):hover { color:#bf391f }
 .platform-root { display:grid; place-items:center; position:relative; z-index:1; margin:0 auto; width:408rem; height:108rem; border:1px solid #e1d9cf; border-radius:60rem; background:#fff7ec; box-shadow:inset 0 2rem #fffdfa }
 .platform-root svg { width:290rem }
 .platform-friend { position:absolute; right:-5rem; bottom:max(8rem,6px); width:224rem; pointer-events:none }
-.platform-tree { position:relative; width:calc(100% - 88rem); margin:auto; padding-top:62rem; display:grid; grid-template-columns:4fr 2fr 4fr 2fr; column-gap:28rem }
+.platform-tree { position:relative; width:calc(100% - 88rem); margin:auto; padding-top:62rem; display:grid; grid-template-columns:4fr 2fr 7fr 2fr; column-gap:28rem }
 .platform-branches,.platform-twigs { fill:none; stroke:#85a4c5; stroke-width:2.2; stroke-linecap:round; pointer-events:none }
 .platform-branches { position:absolute; inset:0 0 auto; width:100%; height:84rem }
 .platform-group { --cloud:#bfe3fa; min-width:0; position:relative }
 .platform-group.media { --cloud:#ffe9aa }
 .platform-group.developers { --cloud:#c8efd9 }
 .platform-group.knowledge { --cloud:#fbd6e2 }
-.platform-group h3 { position:relative; isolation:isolate; display:grid; place-items:center; width:min(100%,336rem); height:108rem; margin:auto; padding:16rem 12rem 0 }
+.platform-group h3 { position:relative; isolation:isolate; display:grid; place-items:center; width:224rem; left:50%; transform:translateX(-50%); height:108rem; margin:0; padding:16rem 12rem 0 }
 .platform-group h3::before { content:""; position:absolute; inset:0; z-index:-1; background:var(--cloud); mask:url("assets/platforms/cloud.svg") center / 100% 100% no-repeat }
 .platform-group h3 img { width:min(192rem,84%); height:auto }
 .platform-twigs { display:block; width:100%; height:56rem; margin-top:-3rem }
-.platform-group ul { display:flex; flex-wrap:wrap; justify-content:center; padding:0; margin:0; list-style:none; row-gap:35rem }
+.platform-group ul { display:flex; flex-wrap:wrap; justify-content:center; padding:0; margin:0; list-style:none; row-gap:18rem }
 .platform-group li { flex:0 0 calc(100% / var(--columns)); min-width:0 }
-.platform-group a { display:flex; flex-direction:column; align-items:center; gap:10rem; border-radius:14rem; font-size:21rem; font-weight:620; line-height:1.23 }
-.platform-group a > span:last-child { min-height:2.46em }
+.platform-group a { display:flex; flex-direction:column; align-items:center; gap:10rem; border-radius:14rem; font-size:17rem; font-weight:550; line-height:1.32 }
+.platform-group a > span:last-child { min-height:2lh }
 .platform-tile {
-  display:grid; place-items:center; width:91rem; height:85rem;
+  display:grid; place-items:center; width:74rem; height:70rem;
   border:1px solid #d9d5ce; border-radius:24rem;
   background:linear-gradient(155deg,#fffefa,#fff9f1);
   box-shadow:inset 0 2rem 1rem white,0 3rem 0 #ede9e2,0 5rem 10rem #27394e08;
 }
-.platform-tile img { display:block; width:55rem; height:54rem; object-fit:contain }
+.platform-tile img { display:block; width:45rem; height:44rem; object-fit:contain }
+@media (min-width:751px) and (min-aspect-ratio:19/10) {
+  .platforms { padding:14rem 0 26rem }
+  .platform-hub { margin-top:14rem }
+}
 @media(max-width:750px) {
   .platforms { --diagram-scale:.94; padding:26px 16px 74px }
   .platforms h2 { padding:3px 0 0 }
@@ -282,11 +286,12 @@ nav button:hover,.actions button:not(.primary):hover { color:#bf391f }
   .platform-group { padding-bottom:5px }
   .platform-group::before { content:""; position:absolute; left:-13px; top:23px; bottom:-49px; border-left:1.5px solid #a3bcd1 }
   .platform-group:last-child::before { display:none }
-  .platform-group h3 { width:147px; height:49px; padding:7px 9px 0; margin-left:0 }
+  .platform-group h3 { width:147px; height:49px; padding:7px 9px 0; left:0; transform:none }
   .platform-group h3::after { content:""; position:absolute; z-index:-2; left:-13px; top:23px; width:23px; height:1.5px; background:#a3bcd1 }
   .platform-group h3 img { width:89px }
   .platform-twigs { display:none }
-  .platform-group ul { justify-content:flex-start; row-gap:12px; margin-top:13px }
+  .platform-group ul { row-gap:12px; margin-top:13px }
+  .developers li:nth-child(n+5) { flex-basis:33.333% }
   .platform-group li { flex-basis:25% }
   .platform-group a { font-size:clamp(13px,3.3vw,15px); gap:8px }
   .platform-tile { width:min(89%,62px); height:auto; aspect-ratio:1.06; border-radius:15px }
