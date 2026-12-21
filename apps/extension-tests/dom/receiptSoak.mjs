@@ -22,7 +22,7 @@ const {pollReceipt}=await import('../../studio/src/deliveryProgress.ts')
 const id='local-soak'
 const receipts=mockReceipts(id)
 const platforms=Object.keys(receipts)
-const article={id:'sample',title:'本地回执稳定性测试',body:'<p>模拟正文</p>'.repeat(2500),targets:platforms}
+const article={id:'sample',title:'本地回执稳定性测试',excerpt:'只能保存在本地快照，核对状态不应发送简介',body:'<p>模拟正文</p>'.repeat(2500),targets:platforms}
 const start=performance.now()
 const elapsed=()=>Math.round((performance.now()-start)/1000)
 const counts=Object.fromEntries(platforms.map(p=>[p,0]))
@@ -33,7 +33,7 @@ let hiddenReads=0,backgroundCycles=0
 Object.defineProperty(document,'visibilityState',{get:()=>hidden?'hidden':'visible'})
 window.chrome={runtime:{sendMessage(_,message,reply){
   const {platform:p,type}=message
-  if(type!==(p==='wechat'?'wechatStatus':'deliveryStatus')||message.html||message.images||message.markdown)writes.push(type)
+  if(type!==(p==='wechat'?'wechatStatus':'deliveryStatus')||message.html||message.images||message.markdown||message.excerpt)writes.push(type)
   if(hidden)hiddenReads++
   counts[p]++
   if(done)return reply({attempt:p,result:receipts[p]})
