@@ -1,3 +1,5 @@
+import {Settings2,History as RevisionHistory,UserRound} from 'lucide-react'
+import './options.css'
 import {CoverUpload} from './CoverUpload'
 import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -19,6 +21,9 @@ const MarkdownEditor=deferredView('编辑器',async()=>(await import('./Markdown
 const Library=deferredView('文章库',async()=>(await import('./Library')).Library)
 const HistoryView=deferredView('历史记录',async()=>(await import('./History')).History)
 const Workflow=deferredView('页面',async()=>(await import('./Workflow')).Workflow)
+const PlatformOptions=deferredView('平台设置',async()=>(await import('./PlatformOptions')).PlatformOptions)
+const AccountDialog=deferredView('账号状态',async()=>(await import('./AccountDialog')).AccountDialog)
+const VersionDialog=deferredView('版本历史',async()=>(await import('./VersionDialog')).VersionDialog)
 const ImportArticle=deferredView('文章导入页',async()=>(await import('./ImportArticle')).ImportArticle)
 const MarkdownImportDialog=deferredView('导入窗口',async()=>(await import('./MarkdownImportDialog')).MarkdownImportDialog)
 
@@ -49,7 +54,7 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
         setNotice(waitMessage)
         return
       }
-      setView(readRoute());setImportOpen(false);setNotice('');window.scrollTo(0,0)
+      setView(readRoute());setPanel(undefined);setImportOpen(false);setNotice('');window.scrollTo(0,0)
     }
     window.addEventListener('hashchange',navigate)
     if(mediaBusy)window.addEventListener('beforeunload',warnBeforeLeaving)
@@ -59,6 +64,7 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     }
   },[mediaBusy,waitMessage])
   useEffect(()=>{if(editing)setActive(draft.id)},[draft.id,editing])
+  const [panel,setPanel]=useState<'versions'|'platforms'|'accounts'>()
   const [importOpen,setImportOpen] = useState(false)
   function openArticle(d:Draft){
     if(mediaBusy){setNotice(waitMessage);return}
@@ -134,7 +140,8 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   }
   const actions=<div className="article-actions">
     <button className="new" onClick={()=>mediaBusy?setNotice(waitMessage):create()}><Plus/>新建文章</button>
-    <button className="new" aria-label="导入 Markdown" onClick={()=>mediaBusy?setNotice(waitMessage):setImportOpen(true)}><FileInput/>导入</button>
+    <button className="new" aria-label="导入文章" onClick={()=>mediaBusy?setNotice(waitMessage):setImportOpen(true)}><FileInput/>导入</button>
+    {editing&&<button className="new" aria-label="版本历史" disabled={mediaBusy||!drafts.length} onClick={()=>setPanel('versions')}><RevisionHistory/>版本</button>}
   </div>
   function imported(article:Draft){
     setDrafts(all=>all.some(d=>d.id===article.id)?all:[article,...all])
@@ -163,15 +170,22 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     <CoverUpload key={'cover-'+editorKey} cover={draft.cover} onChange={cover=>update({cover})} onBusy={setCoverBusy}/>
     <MarkdownEditor key={editorKey} draft={draft} update={update} notify={setNotice} onBusy={setImportBusy} coverBusy={coverBusy}/>
     </section>
-    <aside><h2>目标平台</h2>
+    <aside><div className="platform-title"><h2>目标平台</h2>
+      <div className="platform-tools">
+        <button aria-label="检测账号状态" onClick={()=>setPanel('accounts')}><UserRound/>账号</button>
+        <button aria-label="平台组合与单独设置" disabled={mediaBusy||busy} onClick={()=>setPanel('platforms')}><Settings2/>设置</button>
+      </div></div>
       <PlatformPicker key={editorKey} targets={draft.targets} update={update}/>
       {error&&<p role="alert">{error}</p>}
       <button className="primary" disabled={busy||mediaBusy} onClick={distribute}>{importBusy?'正在导入正文…':coverBusy?'正在保存封面…':busy?'正在检查稿件…':'一键分发'}</button>
     </aside></div></main> : view.page==='import' ?
       <ImportArticle key={view.id} ticket={view.id||''} workspace={initial} onSaved={imported}/> :
       view.page==='library'?<Library restore={restoreDrafts} remove={removeDraft} drafts={drafts} snapshot={initial.backupSnapshot}/>:
-      view.page==='history'||view.page==='cleanup'?<HistoryView cleanup={view.page==='cleanup'}/>:
+      view.page==='history'||view.page==='cleanup'?<HistoryView cleanup={view.page==='cleanup'} notionPage={view.page==='history'&&/^[a-f0-9]{32}$/.test(view.id)?view.id:undefined}/>:
       <Workflow view={view} drafts={drafts} update={updateDraft} editCopy={editCopy} cover={{busy:coverBusy,setBusy:setCoverBusy}}/>}
+    {editing&&panel==='accounts'&&<AccountDialog close={()=>setPanel(undefined)}/>}
+    {editing&&panel==='platforms'&&<PlatformOptions article={draft} update={update} close={()=>setPanel(undefined)}/>}
+    {editing&&panel==='versions'&&<VersionDialog workspace={initial} id={draft.id} restore={copy=>{setPanel(undefined);editCopy(copy)}} close={()=>setPanel(undefined)}/>}
     {importOpen&&<MarkdownImportDialog workspace={initial} onClose={()=>setImportOpen(false)} onSaved={article=>{
       imported(article)
       setImportOpen(false)

@@ -3,7 +3,8 @@ import {Choice} from './Choice'
 import {useEffect, useMemo, useRef, useState} from 'react'
 import type {Draft} from './data'
 import {createPictureCheck} from './preflight'
-import {canRestoreFile,canRestoreImage,repairFiles} from './articleFiles'
+import {ExcerptField} from './ExcerptField'
+import {canRestoreFile,canRestoreImage,filePath,repairFiles} from './articleFiles'
 
 export type ArticleImage = {src:string, alt:string}
 
@@ -21,7 +22,11 @@ export function useImageCheck(sources:string[]) {
     })
     return ()=>controller.abort()
   },[sources,attempt,checkPictures])
-  return {attempt,retry:()=>{setResult(undefined);setAttempt(n=>n+1)},checking:sources.length>0&&result?.sources!==sources,failed:result?.sources===sources?result.failed:[]}
+  function reportFailure(failed:string[]){
+    checkPictures.invalidate(failed)
+    setResult({sources,failed})
+  }
+  return {attempt,reportFailure,retry:()=>{setResult(undefined);setAttempt(n=>n+1)},checking:sources.length>0&&result?.sources!==sources,failed:result?.sources===sources?result.failed:[]}
 }
 
 export function ImageRepair({failed,retry,allowBackup=false}:{failed:string[],retry:()=>void,allowBackup?:boolean}){
@@ -30,7 +35,7 @@ export function ImageRepair({failed,retry,allowBackup=false}:{failed:string[],re
   const pending=useRef<AbortController|null>(null)
   const [progress,setProgress]=useState('')
   const [error,setError]=useState('')
-  const needed=failed.filter(allowBackup?canRestoreFile:canRestoreImage)
+  const needed=[...new Set(failed.map(src=>filePath(src)??src).filter(allowBackup?canRestoreFile:canRestoreImage))]
   const count=needed.length
   const mixed=needed.some(path=>!canRestoreImage(path))
   useEffect(()=>()=>{pending.current?.abort();pending.current=null},[])
@@ -98,9 +103,9 @@ export function ArticleOptions({article,images,update,onBusy,previewVersion}:{on
     return options
   },[images])
   return <details className="article-options">
-    <summary>摘要与封面<span className="muted">{article.excerpt||article.cover?'已设置':'选填'}</span></summary>
+    <summary>简介与封面<span className="muted">{article.excerpt?.trim()||article.cover?'已设置':'选填'}</span></summary>
     <div className="option-fields">
-      <label>文章摘要<textarea rows={3} placeholder="填写文章摘要" value={article.excerpt||''} onChange={e=>update({excerpt:e.target.value})}/></label>
+      <ExcerptField article={article} update={update}/>
       <div>文章封面<Choice label="文章封面" value={article.cover||''} onChange={value=>update({cover:value||undefined})} options={[
         ['','无封面'],...(article.cover&&!covers.has(article.cover)?[[article.cover,'当前封面']]:[]),
         ...covers

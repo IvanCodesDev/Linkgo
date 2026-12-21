@@ -1,21 +1,29 @@
 import {ArticleBody} from './ArticleBody'
+import {noteSyntax} from './articleAnchors'
+import {pairScroll} from './pairedScroll'
+import {ArrowDownUp} from 'lucide-react'
+import {ExcerptField} from './ExcerptField'
 import {useDeferredValue,useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {EditorState} from '@codemirror/state'
 import {EditorView, highlightSpecialChars, keymap, placeholder} from '@codemirror/view'
 import {markdown,markdownKeymap} from '@codemirror/lang-markdown'
 import {undo,redo,indentMore,indentLess,isolateHistory,history,defaultKeymap,historyKeymap} from '@codemirror/commands'
-import {syntaxHighlighting, defaultHighlightStyle} from '@codemirror/language'
+import {syntaxHighlighting, defaultHighlightStyle,ensureSyntaxTree} from '@codemirror/language'
 import {Bold,Italic,List,ListOrdered,Quote,Undo2,Redo2,Link as LinkIcon,Type,Underline,Strikethrough,Highlighter,Superscript,Subscript,SquareCheck,Code,FileCode,Table2,Minus,Image as Picture,Video,Music2,Paperclip,FolderOpen,Download,Columns2,Eye,SquarePen,IndentIncrease,IndentDecrease,ImagePlus,Braces} from 'lucide-react'
 import {Choice} from './Choice'
-import {openMarkdown,createEditorRenderer,pastedMarkdown} from './markdown'
+import {openMarkdown,createEditorRenderer,markdownParser} from './markdown'
+import {clipboardSelection} from './clipboardSelection'
 import type {Draft} from './data'
 
-import {createEditorImports} from './editorImports'
+import {createEditorImports,hasPasteDefinitions} from './editorImports'
+import {insideCode,prepareEditorPaste} from './pasteReferences'
 import {notionPaste} from './notionPaste'
+import {readableNotionDraft} from './notionParagraphs'
+import {clipboardPictureTag,platformPaste} from './platformClipboard'
 import {ToolGroup} from './ToolGroup'
 import {lineFormat,inlineFormat,headingLevel} from './editorCommands'
 import {Resources} from './Resources'
-import {renameResource,replaceResource,type Resource} from './editorResources'
+import {renameResource,replaceResource,saveLinkedPictures,type Resource} from './editorResources'
 import {storeFile,kindOf,fileMarkup,type FileKind} from './articleFiles'
 
 type Mode='编辑'|'分栏'|'预览'
@@ -29,9 +37,13 @@ function prefixLines(view:EditorView,prefix:string){
   view.focus()
 }
 export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Draft,coverBusy:boolean,onBusy:(busy:boolean)=>void,update:(change:Partial<Draft>)=>void,notify:(text:string)=>void}){
-  const [initial]=useState(()=>openMarkdown(draft))
+  const [initial]=useState(()=>{
+    const opened=readableNotionDraft(draft)
+    return {...openMarkdown(opened),original:draft.markdown,preview:opened!==draft?opened.body:undefined}
+  })
   const [mode,setMode]=useState<Mode>('编辑')
-  const preview=useDeferredValue(mode==='分栏'?draft.body:null)
+  const body=initial.preview&&initial.original===draft.markdown?initial.preview:draft.body
+  const preview=useDeferredValue(mode==='分栏'?body:null)
   const [heading,setHeading]=useState('0')
   const host=useRef<HTMLDivElement>(null)
   const cm=useRef<EditorView|null>(null)
@@ -44,17 +56,20 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
   const exporting=useRef<AbortController|null>(null)
   const [exportStatus,setExportStatus]=useState('')
   useLayoutEffect(()=>()=>exporting.current?.abort(),[])
-  async function download(){
+  async function download(includeExcerpt=false){
     const view=cm.current
     if(!view||exporting.current)return
     if(uploadStatus||coverBusy){notify(coverBusy?'请等封面保存完成后再导出。':'请等正文导入完成后再导出。');return}
     const request=exporting.current=new AbortController()
-    const snapshot={source:view.state.doc.toString(),title:draft.title,cover:draft.cover,images:initial.images}
+    const snapshot={source:view.state.doc.toString(),title:draft.title,excerpt:includeExcerpt?draft.excerpt:undefined,cover:draft.cover,images:initial.images}
     setExportStatus('正在准备导出…')
     try{
       const {exportMarkdown,downloadMarkdown}=await import('./markdownExport')
       const file=await exportMarkdown(snapshot,request.signal,setExportStatus)
-      if(!request.signal.aborted)downloadMarkdown(file)
+      if(!request.signal.aborted){
+        downloadMarkdown(file)
+        if(file.warning)notify(file.warning)
+      }
     }catch(error){
       if(!request.signal.aborted)notify(error instanceof Error?error.message:'导出失败，请稍后重试。')
     }finally{
@@ -88,6 +103,22 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
     view.dispatch({selection:{anchor:item.from,head:item.to},effects:EditorView.scrollIntoView(item.from,{y:'center'})})
     view.focus()
   },[managing])
+  function localize(items:Resource[]){
+    const view=cm.current
+    if(!view)return
+    const snapshot=view.state.doc
+    setManaging(false)
+    void imports.enqueue(view.state.selection.main,'正在转存外链图片…',
+      (signal,progress)=>saveLinkedPictures(items,signal,(done,total)=>progress('正在转存外链图片 '+done+'/'+total)),
+      (_range,{changes,failed})=>{
+        if(cm.current!==view||view.state.doc!==snapshot){
+          callbacks.current.notify('正文已修改，原链接已保留，请重新转存。')
+          return
+        }
+        if(changes.length)view.dispatch({annotations:isolateHistory.of('full'),changes})
+        callbacks.current.notify(failed?failed+' 张图片仍使用外链，可在「管理文件」中替换。':'已将 '+changes.length+' 张图片存到本机。')
+      })
+  }
   function changeResource(item:Resource,insert:string){
     const view=cm.current
     if(!view||view.state.sliceDoc(item.from,item.to)!==item.markup){
@@ -99,8 +130,12 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
   function insertAt(view:EditorView,range:{from:number,to:number},insert:string){
     const {from,to}=range
     const cursor=view.state.selection.main
-    view.dispatch({annotations:isolateHistory.of('full'),changes:{from,to,insert},
-      selection:cursor.from===from&&cursor.to===to?{anchor:from+insert.length}:undefined,scrollIntoView:view.hasFocus})
+    const text=view.state.toText(insert)
+    view.dispatch({annotations:isolateHistory.of('full'),changes:{from,to,insert:text},
+      selection:cursor.from===from&&cursor.to===to?{anchor:from+text.length}:undefined,scrollIntoView:view.hasFocus})
+  }
+  function insertPaste(view:EditorView,range:{from:number,to:number},source:string){
+    insertAt(view,range,prepareEditorPaste(view.state.doc,range,source))
   }
   function addFiles(files:File[],view:EditorView,item:Resource|null=null){
     if(!files.length)return
@@ -134,9 +169,18 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
       keymap.of([{key:'Mod-b',run:v=>{wrap(v,'**','**','粗体');return true}},{key:'Mod-i',run:v=>{wrap(v,'*','*','斜体');return true}},...markdownKeymap]),
       // Let the editable DOM paint the native caret, including at column zero on empty lines.
       history(),highlightSpecialChars(),syntaxHighlighting(defaultHighlightStyle,{fallback:true}),
-      keymap.of([...defaultKeymap,...historyKeymap]),markdown(),EditorView.lineWrapping,placeholder('开始写作…'),
+      keymap.of([...defaultKeymap,...historyKeymap]),markdown({extensions:[noteSyntax]}),EditorView.lineWrapping,placeholder('开始写作…'),
       EditorView.contentAttributes.of({'aria-label':'文章正文','aria-multiline':'true',spellcheck:'false'}),
       EditorView.domEventHandlers({paste(event,v){
+        const markdown=event.clipboardData?.getData('text/markdown')
+        const plain=markdown||event.clipboardData?.getData('text/plain')||''
+        const selection=v.state.selection.main
+        if(plain&&v.state.doc.length&&insideCode(ensureSyntaxTree(v.state,selection.to)??markdownParser.parse(v.state.doc.toString()),selection)){
+          if(!markdown)return false
+          event.preventDefault()
+          insertAt(v,selection,markdown)
+          return true
+        }
         const importPaste=event.clipboardData && notionPaste(event.clipboardData)
         if(importPaste){
           event.preventDefault()
@@ -147,34 +191,60 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
                 throw new Error('导入 Notion 内容失败，请重新粘贴。')
               })
             signal.throwIfAborted()
-            if(failed)callbacks.current.notify(failed+' 张 Notion 图片未存入草稿，请检查图片访问权限或网络后重试。')
+            if(failed)callbacks.current.notify(failed+' 张 Notion 图片未存入草稿，可在「管理文件」中补图或替换。')
             else if(linked)callbacks.current.notify(linked+' 张图片已通过 Notion 原文链接显示，查看这些图片需要联网。')
             return source
-          },(range,source)=>insertAt(v,range,source))
+          },(range,source)=>insertPaste(v,range,source))
           return true
         }
         const files=Array.from(event.clipboardData?.files||[])
         const html=event.clipboardData?.getData('text/html')
-        if(html){
+        if(html||plain.includes('![')||markdown||hasPasteDefinitions(plain)||clipboardPictureTag.test(plain)||files.length&&plain.includes('\ufffc')){
+          const fragment=clipboardSelection(html||'')
           // Desktop screenshot tools may supply both a real file and a
           // temporary image URL that cannot survive a refresh.
-          if(files.length&&files.every(file=>file.type.startsWith('image/'))){
-            const fragment=document.createElement('template')
-            fragment.innerHTML=html
+          if(files.length===1&&files[0].type.startsWith('image/')){
             const images=Array.from(fragment.content.querySelectorAll('img'))
-            if(!fragment.content.textContent?.trim()&&images.length===files.length&&
+            if(!plain.includes('![')&&!fragment.content.textContent?.trim()&&!fragment.content.querySelector('[data-formula],[data-latex],[data-tex],.ztext-math,.ql-formula')&&images.length===files.length&&
               images.every(img=>/^(file:|blob:|cid:|data:image\/|$)/i.test(img.getAttribute('src')||''))){
               event.preventDefault()
               addFiles(files,v)
               return true
             }
           }
-          const source=pastedMarkdown(html,event.clipboardData?.getData('text/uri-list'),event.clipboardData?.getData('text/plain'))
-          if(source){
+          const uri=event.clipboardData?.getData('text/uri-list')
+          let paste:ReturnType<typeof platformPaste>
+          try{paste=platformPaste(fragment,plain,files,uri)}
+          catch(error){
             event.preventDefault()
-            v.dispatch(v.state.replaceSelection(source))
+            callbacks.current.notify(error instanceof Error?error.message:'粘贴内容转换失败，请检查原文格式。')
             return true
           }
+          if(typeof paste==='function'){
+            event.preventDefault()
+            void imports.enqueue(v.state.selection.main,'正在保存粘贴的图片…',async(signal,progress)=>{
+              const {source,missing,linked,unloadedYuque}=await paste(signal,(done,total)=>progress('正在保存粘贴的图片 '+done+'/'+total))
+              signal.throwIfAborted()
+              if(unloadedYuque&&unloadedYuque===missing)callbacks.current.notify('语雀有 '+unloadedYuque+' 张图未加载。请在原文滚动查看图片后重新复制，或在「管理文件」中补图。')
+              else if(missing)callbacks.current.notify(missing+' 处图片未导入，可在「管理文件」中按行号补选原图。')
+              else if(linked)callbacks.current.notify(linked+' 张图片已保留原链接，可在「管理文件」中重试转存。')
+              return source
+            },(range,source)=>insertPaste(v,range,source))
+            return true
+          }
+          const source=paste||markdown
+          if(source){
+            event.preventDefault()
+            void imports.insertReady(selection,source,(range,text)=>insertPaste(v,range,text))
+            return true
+          }
+        }
+        // Native plain text normally skips the Markdown importer. Preserve
+        // that literal text but wait for a preceding asynchronous paste.
+        if(!files.length&&plain&&imports.busy&&v.state.selection.ranges.length===1){
+          event.preventDefault()
+          void imports.insertReady(selection,plain,(range,text)=>insertAt(v,range,text))
+          return true
         }
         if(!files.length)return false
         event.preventDefault();void addFiles(files,v);return true
@@ -203,6 +273,11 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
     return ()=>{imports.cancel();cm.current=null;view.destroy()}
   },[initial,imports])
   useEffect(()=>{if(mode!=='预览')cm.current?.requestMeasure()},[mode])
+  const [linked,setLinked]=useState(true)
+  useEffect(()=>{
+    const target=host.current?.parentElement?.querySelector<HTMLElement>('.md-preview')
+    if(mode==='分栏'&&linked&&target&&cm.current)return pairScroll(cm.current.scrollDOM,target)
+  },[mode,linked])
   function insert(kind:string){
     const view=cm.current
     if(!view)return
@@ -248,14 +323,16 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
       <ToolGroup name="媒体与附件" icon={Paperclip} actions={[
         {name:'上传音频',icon:Music2,run:()=>pick('audio')},{name:'上传附件',icon:Paperclip,run:()=>pick('file')},
         {name:'网络图片',icon:ImagePlus,run:()=>insert('url-image')},{name:'管理文件',icon:FolderOpen,run:()=>setManaging(true)},
-        {name:'导出 Markdown',icon:Download,run:()=>void download()}
+        {name:'导出 Markdown',icon:Download,run:()=>void download()},
+        ...(draft.excerpt?.trim()?[{name:'连同简介导出',icon:Download,run:()=>void download(true)}]:[])
       ]}/>
     </div>}
     <input ref={picker} type="file" hidden onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';if(cm.current)void addFiles(files,cm.current,replacement.current);replacement.current=null}}/>
     <div className={'md-panes'+(mode==='分栏'?' paired':'')}>
       <div ref={host} className="md-source" hidden={mode==='预览'}/>
-      {mode!=='编辑'&&<ArticleBody body={mode==='分栏'?preview??draft.body:draft.body} className="md-preview" label="文章预览"/>}
+      {mode!=='编辑'&&<ArticleBody body={mode==='分栏'?preview??body:body} className="md-preview" label="文章预览"/>}
     </div>
+    <ExcerptField article={draft} update={update} compact/>
     <div className="md-foot"><div className="history-controls">
       {mode!=='预览'&&<><button aria-label="撤销" onClick={()=>run(undo)}><Undo2/></button><button aria-label="重做" onClick={()=>run(redo)}><Redo2/></button></>}
     </div>
@@ -263,8 +340,10 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy}:{draft:Dra
       <button onClick={imports.cancel} aria-label="取消未完成的导入">取消</button></div>}
     {!uploadStatus&&exportStatus&&<div className="import-progress"><span className="upload-status" role="status">{exportStatus}</span>
       <button onClick={()=>exporting.current?.abort()} aria-label="取消导出">取消</button></div>}
-    <div className="mode-icons" role="group" aria-label="编辑视图">{modes.map(([name,Icon])=><button key={name} aria-label={name} aria-pressed={mode===name} onClick={()=>setMode(name)}><Icon/></button>)}</div></div>
-    {managing&&<Resources source={cm.current?.state.doc.toString()||''} close={()=>setManaging(false)}
+    <div className="mode-icons" role="group" aria-label="编辑视图">
+      {mode==='分栏'&&<button aria-label="同步滚动" aria-pressed={linked} onClick={()=>setLinked(!linked)}><ArrowDownUp/></button>}
+      {modes.map(([name,Icon])=><button key={name} aria-label={name} aria-pressed={mode===name} onClick={()=>setMode(name)}><Icon/></button>)}</div></div>
+    {managing&&<Resources source={cm.current?.state.doc.toString()||''} close={()=>setManaging(false)} localize={localize}
       locate={item=>{locationRequest.current=item;setManaging(false)}}
       remove={item=>changeResource(item,'')} replace={item=>pick(item.kind,item)} rename={(item,name)=>changeResource(item,renameResource(item,name))}/>}
   </div>

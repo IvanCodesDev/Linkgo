@@ -17,7 +17,8 @@ export function Library({drafts,remove,restore,snapshot}:{drafts:Draft[],remove:
   useEffect(()=>{if(pending)dialog.current?.showModal();else dialog.current?.close()},[pending])
   const term=query.trim().normalize('NFKC').toLowerCase()
   const filtered=useMemo(()=>drafts.filter(d=>{
-    const matches=!term||(d.title||'未命名文章').normalize('NFKC').toLowerCase().includes(term)
+    const matches=!term||(d.title||'未命名文章').normalize('NFKC').toLowerCase().includes(term)||
+      d.excerpt?.normalize('NFKC').toLowerCase().includes(term)
     return matches && (target==='all'||(target==='none'?!d.targets.length:d.targets.includes(target)))
   }).sort((a,b)=>(b.modified||0)-(a.modified||0)),[drafts,term,target])
   const size=6
@@ -28,7 +29,7 @@ export function Library({drafts,remove,restore,snapshot}:{drafts:Draft[],remove:
   const visible=currentPage.map(d=>{
     let excerpt=excerpts.get(d)
     if(excerpt===undefined){
-      excerpt=(d.excerpt||cleanBodyElement(d.body).textContent?.trim()||'').slice(0,100)
+      excerpt=(d.excerpt?.trim()||cleanBodyElement(d.body).textContent?.trim()||'').slice(0,100)
       excerpts.set(d,excerpt)
     }
     // Spreading a draft invokes its lazy body getter even with a custom excerpt.

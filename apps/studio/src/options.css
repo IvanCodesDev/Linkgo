@@ -1,0 +1,53 @@
+.platform-title,.option-line,.studio-options .modal-head,.version-row { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.platform-title button,.studio-options button:not(.action-btn) { color:#446584; font-size:13px }
+.platform-title svg,.studio-options .modal-head svg {width:17px;height:17px}
+.platform-tools {display:flex;align-items:center;gap:12px}
+.platform-tools button {gap:4px;padding:3px 0;white-space:nowrap}
+.platform-title h2 {white-space:nowrap}
+@media(min-width:681px) and (max-width:850px){
+  .platform-title,.platform-tools {gap:8px}
+  .platform-tools svg {display:none}
+}
+.studio-options { margin:auto; width:min(470px,92vw); max-height:86dvh; padding:24px 28px; border:0; border-radius:20px; color:#203449; box-shadow:0 12px 48px #2746631a; background:radial-gradient(ellipse 70% 60px at 50% 100%,#e5f6ff,transparent),white }
+.studio-options::backdrop { background:#243b5324 }
+.studio-options .modal-head h2 { font-size:19px; margin:0 }
+.studio-options h3 { font-size:15px; margin:0; overflow-wrap:anywhere }
+.studio-options .option-line,.studio-options label,.studio-options p,.studio-options h3,.studio-options .choice { margin:14px 0 0; font-size:14px }
+.studio-options .option-line h3 { margin:0 }
+.studio-options .option-line:has(h3) { padding-top:16px; border-top:1px solid #e4eef6 }
+.studio-options label { display:block }
+.studio-options input,.studio-options textarea { box-sizing:border-box; min-width:0; width:100%; padding:9px 12px; font:inherit; color:inherit; background:white; border:1px solid #dce8f2; border-radius:10px; outline:none; resize:vertical }
+.studio-options label :is(input,textarea) { margin-top:6px }
+.studio-options .choice { min-height:32px; width:100% }
+.studio-options .choice>button { justify-content:space-between; width:100% }
+.studio-options .choice [role=listbox] { max-height:180px; overflow:auto }
+.studio-options .cover-upload { margin:0 }
+.studio-options p,.studio-options small,.studio-options time { font-size:13px; line-height:1.7; color:#627386 }
+.studio-options [role=alert] { color:#aa4535 }
+.studio-options button { white-space:nowrap }
+.studio-options .group-name { overflow:hidden; text-overflow:ellipsis }
+.studio-options button:disabled { opacity:.55 }
+.studio-options.versions { width:min(640px,92vw) }
+.versions .text-action { margin:12px 0 }
+.version-row { width:100%; text-align:left; padding:12px 0; border-top:1px solid #e4eef6 }
+.version-row span { overflow:hidden; text-overflow:ellipsis }
+.version-preview { margin-top:16px; max-height:48dvh; overflow:auto }
+
+.studio-options details { margin-top:8px; font-size:13px; overflow-wrap:anywhere }
+.studio-options details :is(a,summary) { color:#236797; cursor:pointer }
+.studio-options details p { margin-top:6px }
+.studio-options .option-line small { min-width:0; overflow-wrap:anywhere }
+.studio-options .option-line>input { flex:1 }
+.studio-options .option-line>:is(button,small) { font-size:13px }
+.studio-options .option-line>.action-btn { color:#fff }
+
+.studio-options[open]:has(.options-body) { display:flex; flex-direction:column; overflow:hidden; padding-block:22px }
+.studio-options .options-body { overflow:auto; margin:0 -10px; padding:0 10px 6px; scrollbar-width:thin; scrollbar-color:#cadae9 transparent }
+.studio-options .group-manager { padding-top:14px; border-top:1px solid #e4eef6 }
+.studio-options .group-manager>summary { font-weight:600; color:#203449; font-size:14px }
+.studio-options .group-manager>summary small { float:right; font-weight:400 }
+.studio-options .apply-settings { flex-shrink:0; border-top:1px solid #e4eef6; padding-top:14px; margin-top:8px }
+@media(max-height:740px) {
+  .studio-options[open]:has(.options-body) { max-height:92dvh; padding-block:16px }
+  .studio-options .options-body :is(.choice,label,.option-line) { margin-top:10px }
+}
