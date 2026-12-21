@@ -1,22 +1,57 @@
+import {coversFor,forTarget} from './variants'
 import {checkExtension,deliver,extensionIssue,allDraftsReady,failureKind,needsLogin,editorReceipt,openSavedDraft,recoverDelivery,awaitingReceipt} from './sendDraft'
+import {articleExcerpt} from './articleExcerpt'
 import {isTarget,targets} from './deliveryTargets'
 import {sendExtensionMessage} from './extensionClient'
 import type {DeliveryResult,Target} from './tasks'
-import {ArticleBody} from './ArticleBody'
+import {ArticleOutline,useOutlinedBody} from './ArticleOutline'
+import {followArticleLink} from './articleAnchors'
+import {readableNotionDraft} from './notionParagraphs'
 import {progressPercent,useTaskActivity} from './taskActivity'
+import {taskRelay} from './notionRelay'
+import {historyAction} from './tasks'
 import {TaskSnapshot,useTaskPictures} from './TaskSnapshot'
 import {dateFormat,Icon} from './ListTools'
 import {useDistribution} from './useDistribution'
-import {distributionCover,imageProblems,inspectArticle,inspectBody} from './preflight'
+import {imageProblems,inspectArticle,inspectBody,visibleText} from './preflight'
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {ArrowLeft, ArrowRight, Clock3, Image as Photo} from 'lucide-react'
-import {cleanBody, platforms, type Draft} from './data'
+import {platforms, type Draft} from './data'
+import {renderDraftBody} from './markdown'
 import {ArticleOptions, ImageRepair, useImageCheck} from './ArticleOptions'
 import {ctoLookupBlocked} from '../../extension/ctoAccess.mjs'
-import {stopWaitingCto,sendUnsent,unsentTargets,checkableTargets,verifyPending} from './sendDraft'
-import {saveTaskResult,canCancelTask,cancelTask,needsAttention,readTasks,requiresDraftId,watchTasks,type LocalTask} from './tasks'
+import {stopWaitingCto,sendUnsent,retryableTargets,unsentTargets,checkableTargets,verifyPending} from './sendDraft'
+import {saveTaskResult,canCancelTask,cancelTask,needsAttention,readTasks,requiresDraftId,resumableYuque,watchTasks,type LocalTask} from './tasks'
 import {titles,type Route} from './routes'
 import {baijiahaoCandidate,baijiahaoEditor} from '../../extension/draftLinks.mjs'
+import extensionPackage from '../../extension/manifest.json' with {type:'json'}
+
+function olderPackage(version?:string){
+  if(typeof version!=='string'||!/^\d{1,5}(?:\.\d{1,5}){0,3}$/.test(version))return false
+  const current=version.split('.').map(Number)
+  const packaged=extensionPackage.version.split('.').map(Number)
+  for(let i=0;i<4;i++){
+    const delta=(current[i]??0)-(packaged[i]??0)
+    if(delta)return delta<0
+  }
+  return false
+}
+
+function ExcerptWarning({value}:{value:string}){
+  const [status,setStatus]=useState<'idle'|'copied'|'manual'>('idle')
+  async function copy(){
+    try{
+      await navigator.clipboard.writeText(value)
+      setStatus('copied')
+    }catch{setStatus('manual')}
+  }
+  return <div className="delivery-error">
+    草稿简介与发送内容不一致，请在编辑页核对
+    {value&&<>　<button type="button" className="text-action" onClick={copy}>复制本次简介</button>
+      <span role="status">{status==='copied'?' 已复制':status==='manual'?' 无法自动复制，请手动选取下方文字':''}</span>
+      {status==='manual'&&<p>{value}</p>}</>}
+  </div>
+}
 
 function BlankArticle({busy,fill}:{busy:boolean,fill:(id:string)=>void}){
   const [url,setUrl]=useState('')
@@ -54,30 +89,41 @@ function DraftLookup({busy,check,previous}:{busy:boolean,check:(id:string)=>void
 }
 
 type CoverState={busy:boolean,setBusy:(busy:boolean)=>void}
-function ArticleSteps({page,article,update,cover}:{page:'content'|'targets',article:Draft,update:(change:Partial<Draft>)=>void,cover:CoverState}) {
-  const info=useMemo(()=>inspectBody(cleanBody(article.body)),[article.body])
+function ArticleSteps({page,article:original,update,cover}:{page:'content'|'targets',article:Draft,update:(change:Partial<Draft>)=>void,cover:CoverState}) {
+  const article=useMemo(()=>readableNotionDraft(original),[original])
+  const rendered=useMemo(()=>renderDraftBody(article),[article.body,article.markdown])
+  const info=useMemo(()=>inspectBody(rendered),[rendered])
   const selected=article.targets.filter(isTarget)
-  const coverSrc=page==='content'?article.cover:distributionCover(article.cover,selected)
-  const sources=useMemo(()=>coverSrc?[...info.pictures,coverSrc]:info.pictures,[info,coverSrc])
+  const covers=useMemo(()=>page==='content'?(article.cover?[article.cover]:[]):coversFor(article,article.targets.filter(isTarget)),
+    [page,article.cover,article.variants,article.targets])
+  const coverSrc=covers[0]
+  const sources=useMemo(()=>covers.length?[...info.pictures,...covers]:info.pictures,[info,covers])
   const check=useImageCheck(sources)
-  const hasContent=Boolean(article.title.trim()&&(info.hasText||info.count))
-  const coverOnly=check.failed.length===1&&check.failed[0]===coverSrc&&!info.pictures.includes(check.failed[0])
-  const ready=!cover.busy&&hasContent&&!check.checking&&(!check.failed.length||coverOnly&&(page==='content'||selected.includes('baijiahao')))
-  const problems=imageProblems(info.pictures,coverSrc,check.failed)
+  const hasContent=Boolean(visibleText(article.title)&&(info.hasText||info.count))
+  const coverOnly=check.failed.length>0&&check.failed.every(src=>covers.includes(src)&&!info.pictures.includes(src))
+  const canSkipCover=selected.some(id=>id==='baijiahao'||!check.failed.includes(forTarget(article,id).cover??''))
+  const ready=!cover.busy&&hasContent&&!check.checking&&(!check.failed.length||coverOnly&&(page==='content'||canSkipCover))
+  const problems=imageProblems(info.pictures,covers.find(src=>check.failed.includes(src)),check.failed)
   const report=<div className="image-report" aria-live="polite">
-    {check.checking?'正在检查图片…':problems.length?<><ul>{problems.map(message=><li key={message}>{message}</li>)}</ul><ImageRepair failed={check.failed} retry={check.retry}/></>:info.count||coverSrc?'图片检查通过':''}
+    {check.checking?'正在检查图片…':problems.length?<><ul>{problems.map(message=><li key={message}>{message}</li>)}</ul><ImageRepair allowBackup failed={check.failed} retry={check.retry}/></>:info.count||coverSrc?'图片检查通过':''}
   </div>
-  const {start,busy:saving,error,dialog}=useDistribution(article,ready&&!check.failed.length?{info,recheck:check.retry}:undefined)
-  const plan=useMemo(()=>inspectArticle(article,article.targets.filter(isTarget),info),[article,info])
-  if(page==='content')return <section className="sheet reading"><article>
-    <h2>{article.title||'未命名文章'}</h2><div className="meta"><span>{article.source?{wechat:'微信公众号',csdn:'CSDN',markdown:'Markdown'}[article.source.platform]+' 导入':'工作台草稿'}</span><span><Photo/>{info.count} 张图片</span>{info.files>0&&<span>{info.files} 个媒体或附件</span>}</div>
-    {problems.length>0&&report}
-    <ArticleBody key={check.attempt} body={article.body}/></article>
-    <ArticleOptions previewVersion={check.attempt} onBusy={cover.setBusy} article={article} images={info.images} update={update}/>
-    {!problems.length&&report}
-    {!hasContent&&<p className="subline">请先补全文章标题和正文。</p>}
-    <footer><a href={'#editor/'+article.id}>继续编辑</a>{ready&&<a className="action-btn" href={'#targets/'+article.id}>选择目标平台<ArrowRight/></a>}</footer>
-  </section>
+  const {start,busy:saving,error,dialog}=useDistribution(article,ready&&!check.failed.length?{info,reportFailure:check.reportFailure}:undefined)
+  const plan=useMemo(()=>inspectArticle(article,article.targets.filter(isTarget),info,rendered),[article,info,rendered])
+  const {body,headings,markup}=useOutlinedBody(page==='content'?rendered:'','content')
+  if(page==='content')return <div className={'task-layout confirmation'+(headings.length?' with-outline':'')}>
+    <section className="sheet reading">
+      <article>
+        <h2>{article.title||'未命名文章'}</h2><div className="meta"><span>{article.source?{wechat:'微信公众号',csdn:'CSDN',markdown:'Markdown',obsidian:'Obsidian',notion:'Notion'}[article.source.platform]+' 导入':'工作台草稿'}</span><span><Photo/>{info.count} 张图片</span>{info.files>0&&<span>{info.files} 个媒体或附件</span>}</div>
+        {problems.length>0&&report}
+        <div key={check.attempt} className="article-body" ref={body} onClick={followArticleLink} dangerouslySetInnerHTML={markup}/>
+      </article>
+      <ArticleOptions previewVersion={check.attempt} onBusy={cover.setBusy} article={article} images={info.images} update={update}/>
+      {!problems.length&&report}
+      {!hasContent&&<p className="subline">请先补全文章标题和正文。</p>}
+      <footer><a href={'#editor/'+article.id}>继续编辑</a>{ready&&<a className="action-btn" href={'#targets/'+article.id}>选择目标平台<ArrowRight/></a>}</footer>
+    </section>
+    {headings.length>0&&<ArticleOutline body={body} headings={headings} label="文章大纲" version={check.attempt}/>}
+  </div>
   return <section className="sheet workflow"><h2>{article.title||'未命名文章'}</h2><p className="subline">勾选本次分发的目标平台。</p>
     {problems.length>0&&<a className="text-action" href={'#content/'+article.id}>返回内容确认</a>}{report}
     <div className="target-list">{platforms.map(([id,name,icon])=><div className="target" key={id}>
@@ -104,11 +150,15 @@ function noticeKey(result?:DeliveryResult){
   if(result?.state==='waitingEditor')return ['waiting',result.attempt,!!result.lookupOnly].join('/')
   if(result?.state==='sending')return ['sending',result.attempt,!!result.preparing].join('/')
   if(result?.state==='error')return ['error',result.failureId??result.message].join('/')
-  if(result?.state==='created')return ['created',result.url,result.mediaId,result.verificationWarning,result.editorError].join('/')
+  if(result?.state==='created')return ['created',result.url,result.mediaId,result.verificationWarning,result.excerptMismatch,result.editorError].join('/')
   return result?.state
 }
 
 function failureText(message:string){
+  if(/^(?:signal timed out|timeout(?:error)?|the operation was aborted due to timeout)$/i.test(message.trim()))
+    return '请求超时，请先核对平台草稿，避免重复提交'
+  if(/^(?:failed to fetch|networkerror when attempting to fetch resource\.?|load failed)$/i.test(message.trim()))
+    return '网络连接中断，请恢复连接后先核对平台草稿'
   if(/^Tabs cannot be edited right now\b/i.test(message))
     return '浏览器当时无法操作标签页。结束拖动后可重试此平台。'
   const counts=message.match(/标题和图片同时缺失（标题 (\d+\/\d+)，图片 (\d+\/\d+)）/)
@@ -124,7 +174,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
   const pictures=useTaskPictures(task?.article)
   const checkFiles=pictures.check
   const needsFiles=!!task&&!task.cancelledAt&&
-    task.article.targets.some(id=>isTarget(id)&&task[id]?.state==='error'&&/图片读取失败|封面读取失败/.test(task[id].message))
+    task.article.targets.some(id=>isTarget(id)&&task[id]?.state==='error'&&/图片读取失败|封面读取失败|与保存时的原图不符/.test(task[id].message))
   useEffect(()=>{if(needsFiles)void checkFiles()},[needsFiles,checkFiles])
 
   const [failed,setFailed]=useState(false)
@@ -137,26 +187,33 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
   const [connection,setConnection]=useState<Awaited<ReturnType<typeof checkExtension>>|null>(null)
   const [probeAttempt,setProbeAttempt]=useState(0)
   const [readAttempt,setReadAttempt]=useState(0)
+  // A writer can report an actual platform error even when the extension
+  // supports that site. An older installed build is useful context only.
+  const failedWriter=!!task&&!task.cancelledAt&&task.article.targets.some(id=>{
+    if(!isTarget(id)||id==='51cto')return false
+    const result=task[id]
+    return result?.state==='error'&&!result.notSubmitted&&!needsLogin(result.message)
+  })
   const checkConnection=!!task&&!task.cancelledAt&&task.article.targets.some(id=>{
     if(!isTarget(id))return false
     const result=task[id]
     if(id==='wechat')return result?.state!=='cancelled'
-    if(result?.state==='error'&&(id==='x'||id==='yuque'&&result.canResumeYuque))return true
+    if(result?.state==='error'&&(id==='x'||id==='yuque'&&resumableYuque(result)))return true
     return extensionIssue(result)
   })
   useEffect(()=>{
-    if(!checkConnection)return
+    if(!checkConnection&&!failedWriter)return
     let generation=0
-    async function refresh(){
+    async function refresh(event?:FocusEvent){
       const request=++generation
       setConnection(null)
-      const status=await checkExtension()
+      const status=await checkExtension(!!event)
       if(request===generation)setConnection(status)
     }
     void refresh()
     window.addEventListener('focus',refresh)
     return ()=>{generation++;window.removeEventListener('focus',refresh)}
-  },[checkConnection,probeAttempt])
+  },[checkConnection,failedWriter,probeAttempt,id])
   async function runAction(task:LocalTask,platform:Target,work:()=>Promise<void>){
     const key=task.id+'/'+platform
     if(inFlight.current.has(key))return
@@ -174,11 +231,11 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       setPending(new Set(inFlight.current))
     }
   }
-  function resumeBatch(task:LocalTask,scope:Target[]){
+  function resumeBatch(task:LocalTask,scope:Target[],retry=false){
     // Share image checks but release each target as soon as its receipt arrives.
     void sendUnsent(task,(platform,send)=>runAction(task,platform,async()=>{
       if(await pictures.check(true,[platform]))await send()
-    }),scope).catch(()=>setActionError('未能更新任务记录，请刷新后核对结果'))
+    }),scope,retry).catch(()=>setActionError('未能更新任务记录，请刷新后核对结果'))
   }
   function checkBatch(task:LocalTask,scope:Target[]){
     void verifyPending(task,(platform,verify)=>runAction(task,platform,async()=>{await verify()}),scope)
@@ -229,16 +286,45 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
     void refresh()
     return ()=>{disposed=true;stop()}
   },[id,readAttempt])
+  useEffect(()=>{
+    const relay=taskRelay(id)
+    if(!relay||!task||task.id!==id)return
+    const rows=selected.map(platform=>{
+      const state=task[platform]
+      const action=historyAction(platform,state)
+      const tick=running[platform]
+      const label=state?.state==='cancelled'?'已取消':tick?tick.percent+'%':
+        action==='login'?'需登录':action==='verify'||needsAttention(state)?'待核对':
+        state?.state==='created'?'已建稿':state?.state==='sending'?'处理中':'需处理'
+      return {id:platform,label,open:!task.cancelledAt&&state?.state==='created'&&!!editorReceipt(task,platform)&&!needsAttention(state)}
+    })
+    const count=rows.filter(row=>row.open).length
+    const processing=active||selected.some(platform=>task[platform]?.state==='sending')
+    const message=task.cancelledAt?'已取消':processing?'正在分发':count===rows.length?'已保存 '+count+' 份草稿':
+      '已完成 '+count+' / '+rows.length+'，请查看任务详情'
+    relay.update({message,percent:progressPercent(task,selected,running),running:processing,rows})
+    relay.open=platform=>{
+      if(rows.some(row=>row.id===platform&&row.open))void runAction(task,platform,()=>openSavedDraft(task,platform))
+    }
+    return ()=>{relay.open=undefined}
+  },[id,task,selected,running,active])
+  useEffect(()=>()=>taskRelay(id)?.close(),[id])
   if(!tasks)return <section className="sheet">{failed?<>无法读取本地任务记录。<button className="text-action" onClick={()=>{setFailed(false);setReadAttempt(n=>n+1)}}>重新读取</button></>:'正在读取记录…'}</section>
   if(!task)return <section className="sheet">当前浏览器中未找到这条任务记录。</section>
   const wechatOutdated=task.wechat?.state!=='cancelled'&&connection?.state==='connected'&&(task.wechat?.state==='created'?!connection.wechatEditor:task.wechat?.state==='sending'?!connection.wechatJobs:!connection.wechatPageSave)
-  const needsUpdate=connection?.state==='connected' && task.article.targets.some(id=>id==='wechat'&&wechatOutdated||isTarget(id)&&extensionIssue(task[id])&&(!connection.quietDelivery||!connection.platforms.includes(id)))
+  const excerptOutdated=(id:Target)=>connection?.state==='connected'&&!connection.articleExcerpt&&
+    extensionIssue(task[id])&&articleExcerpt(id,forTarget(task.article,id).excerpt).needsUpdate
+  const updateRequired=(id:Target)=>connection?.state==='connected'&&extensionIssue(task[id])&&
+    (!connection.quietDelivery||!connection.platforms.includes(id)||excerptOutdated(id))
+  const needsUpdate=connection?.state==='connected'&&(wechatOutdated&&selected.includes('wechat')||selected.some(updateRequired))
+  const updateAvailable=connection?.state==='connected'&&olderPackage(connection.version)
 
   const complete=allDraftsReady(task)&&!active
   const totalProgress=progressPercent(task,selected,running)
   const available=(platform:Target)=>!running[platform]&&!pending.has(task.id+'/'+platform)
   const unsubmitted=unsentTargets(task)
-  const unsent=unsubmitted.filter(available)
+  const unsent=unsubmitted.filter(id=>available(id)&&!updateRequired(id))
+  const retries=retryableTargets(task).filter(id=>available(id)&&!updateRequired(id))
   const checkable=checkableTargets(task)
   const checks=checkable.filter(available)
   const issues=selected.filter(platform=>needsAttention(task[platform]))
@@ -246,6 +332,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
   const shown=canFilter&&issuesOnly?issues:task.article.targets
   const footer=<footer><a href="#history"><ArrowLeft/>历史记录</a>
     {checks.length>1&&<button className="text-action" onClick={()=>checkBatch(task,checks)}>核对 {checks.length} 个平台的草稿</button>}
+    {retries.length>1&&retries.some(id=>!unsent.includes(id))&&<button className="action-btn" onClick={()=>resumeBatch(task,retries,true)}>重试 {retries.length} 个失败平台</button>}
     {unsent.length>1&&<button className="action-btn" onClick={()=>resumeBatch(task,unsent)}>继续分发到剩余 {unsent.length} 个平台</button>}
     {canCancelTask(task)&&<button className="text-action" onClick={()=>cancel(task.id)}>取消待发送任务</button>}
   </footer>
@@ -271,13 +358,14 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       const notice=target?notices[target]:undefined
       const feedback=!cancelled&&!live&&notice&&notice.key===noticeKey(result)?notice.message:''
       const message=!task.cancelledAt&&!live&&result?.state==='error'?result.message:''
-      const infoqImages=id==='infoq'&&/图片数量不符（0\/[1-9]\d*）/.test(message)
+      const infoqImages=id==='infoq'&&/(?:图片数量不符（0|已确认尾部配图（[1-9]\d*)\/[1-9]\d*）/.test(message)
       const checkOnly=id==='infoq'&&/标题和图片同时缺失|原稿标题、代码或段落位置已变化/.test(message)||
         (id==='douyin'||id==='x')&&/标题层级、换行、缩进或链接不符|原稿内容或图片位置有变化|原稿排版或链接有变化/.test(message)
       const repair=(id==='x'||id==='douyin')&&failureKind(message)==='unconfirmed'?'继续填写原稿':
         infoqImages?'补齐原稿配图':
+        id==='infoq'&&message.includes('原稿仅有标题，正文为空')?'补回空白正文':
         id==='infoq'&&/标题数量不符|标题修复|六级标题/.test(message)?'修复原稿标题':
-        id==='xiaohongshu'&&/重开后.*图片|重开后.*解码|图片节点|配图未就绪|可继续补齐配图/.test(message)?'修复原稿配图':''
+        id==='xiaohongshu'&&/重开后.*图片|重开后.*解码|图片位置尚未确认|图片节点|配图未就绪|可继续补齐配图/.test(message)?'修复原稿配图':''
       const legacyCtoUpload=id==='51cto'&&message.includes('编辑器未提供图片上传参数')
       const issue=extensionIssue(result)
       const ctoBlocked=id==='51cto'&&ctoLookupBlocked(message)
@@ -292,7 +380,8 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
         (candidate||kind==='unconfirmed'&&message.includes('未确认保存'))
       const login=kind==='login' && !issue
       const isDocument=id==='yuque'||id==='feishu'
-      let status=result?.state==='created'?isDocument?'已保存':'已建稿':cancelled?'已取消':result?.state==='sending'?'待确认':login?'需登录':kind==='phone'?'需绑定手机号':kind==='denied'?'平台拒绝':kind==='unconfirmed'?'保存待确认':kind==='editor'?'编辑器未就绪':message?'需要处理':target?'未发送':'尚未接入'
+      const isForum=id==='googledev'||id==='microsoft'
+      let status=result?.state==='created'?isDocument?'已保存':isForum?'已存讨论草稿':'已建稿':cancelled?'已取消':result?.state==='sending'?'待确认':login?'需登录':kind==='phone'?'需绑定手机号':kind==='denied'?'平台拒绝':kind==='unconfirmed'?'保存待确认':kind==='editor'?'编辑器未就绪':message?'需要处理':target?'未发送':'尚未接入'
       if(resume)status='待继续'
       if(recorded&&!login)status='内容待核对'
       if(id==='baijiahao'&&result?.state==='created'){
@@ -301,10 +390,11 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       }
       if(ctoBlocked)status='草稿核对受阻'
       if(id==='toutiao'&&result?.state==='created'&&result.url?.includes('?pgc_id=LOCAL'))status='已存入本机草稿箱'
+      if(result?.state==='created'&&result.excerptMismatch)status='简介待核对'
       if(result?.state==='created'&&!editor)status='地址待核对'
       if(result?.state==='waitingEditor')status=result.lookupOnly?'等待核对草稿':'等待写作页恢复'
       if(issue&&!task.cancelledAt){
-        if(connection?.state==='connected')status=connection.quietDelivery&&connection.platforms.includes(id)?'待继续分发':'需更新扩展'
+        if(connection?.state==='connected')status=target&&updateRequired(target)?'需更新扩展':'待继续分发'
         else status=connection?'扩展未连接':'正在检测'
       }
       const blockedWechat=id==='wechat'&&!cancelled&&(!connection||connection.state!=='connected'||wechatOutdated)
@@ -322,11 +412,23 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
               await saveTaskResult({...task,yuque:{...result,cataloged:true}},'yuque',result)
             }finally{setOrganizing('')}
           })}>{organizing===task.id?'正在归档…':'加入目录'}</button>}
+          {result.excerptMismatch&&<button disabled={busy} onClick={()=>runAction(task,target,async()=>{
+            const checked={...result,excerptMismatch:false}
+            const applied=await saveTaskResult({...task,[target]:checked},target,result)
+            if(applied&&target!=='wechat'){
+              // Local review remains valid even when an older extension is offline.
+              void sendExtensionMessage({type:'reviewExcerpt',taskId:task.id,platform:target},'扩展未连接',
+                {timeoutMs:2000,timeoutMessage:'扩展未响应'}).catch(()=>{
+                  setNotices(current=>({...current,[target]:{key:noticeKey(checked),
+                    message:'已在本机核对。未能通知扩展，请检查已打开的编辑页。'}}))
+                })
+            }
+          })}>已核对简介</button>}
           {checkSaved&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>核对保存</button>}
           {target==='baijiahao'&&baijiahaoUrl
             ?<a className="action-btn" href={baijiahaoUrl} target="_blank" rel="noreferrer"
               onClick={()=>{if(result.verificationWarning&&!busy)window.setTimeout(()=>void checkPlatform(task,target,true),800)}}>打开草稿</a>
-            :<button className="action-btn" disabled={busy} onClick={()=>runAction(task,target,()=>openSavedDraft(task,target))}>{busy&&organizing!==task.id?'正在打开…':!editor?'核对并打开':isDocument?'打开文档':'打开草稿编辑页'}</button>}
+            :<button className="action-btn" disabled={busy} onClick={()=>runAction(task,target,()=>openSavedDraft(task,target))}>{busy&&organizing!==task.id?'正在打开…':!editor?'核对并打开':isDocument?'打开文档':isForum?'打开讨论草稿':'打开草稿编辑页'}</button>}
         </div>:null
         :result?.state==='waitingEditor'?<div className="delivery-actions"><a className="action-btn" href={result.lookupOnly?'https://blog.51cto.com/creative-center/draft':'https://blog.51cto.com/blogger/publish'} target="_blank" rel="noreferrer">前往验证</a><button disabled={busy} onClick={()=>runAction(task,'51cto',()=>stopWaitingCto(task))}>停止等待</button></div>
         :cancelled?null:blockedWechat?<div className="delivery-actions">{cancelButton}</div>:target&&resume?<div className="delivery-actions"><button disabled={busy} onClick={()=>retry(task,target)}>{resume.mode==='verify'?'继续核对':resume.mode==='repair'?'继续修复':'继续分发'}</button>{cancelButton}</div>
@@ -334,31 +436,33 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
         :target&&!task.cancelledAt&&result?.state!=='sending'?<div className="delivery-actions">
           {!recorded&&!candidate&&(repair||checkDraft||checkCommunityDraft||kind==='unconfirmed'&&id!=='wechat')&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>{ctoBlocked?'恢复后核对草稿':'核对分发结果'}</button>}
           {id==='zhihu'&&kind==='denied'&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>核对账号状态</button>}
-          {id==='yuque'&&recorded&&result?.state==='error'&&result.canResumeYuque&&!login&&
+          {id==='yuque'&&resumableYuque(result)&&!login&&
             connection?.state==='connected'&&connection.yuqueResume&&<button disabled={busy} onClick={()=>runAction(task,'yuque',async()=>{
-              if(await pictures.check(true))await deliver({...task},'yuque',{mode:'repair',resumeYuque:true})
+              if(await pictures.check(true,['yuque']))await deliver({...task},'yuque',{mode:'repair',resumeYuque:true})
             })}>续传到原文档</button>}
           {login&&<a className="action-btn" href={target==='feishu'&&task.article.destinations?.feishu?.id==='personal-drive'?'https://my.feishu.cn/drive/home/':targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a>}
           {candidateUrl&&!busy&&!login&&!issue&&<a className="action-btn" href={candidateUrl} target="_blank" rel="noreferrer"
             onClick={()=>void runAction(task,'baijiahao',async()=>{await recoverDelivery(task,'baijiahao',false,candidate,true)})}>打开并核对</a>}
           {recorded||candidate?<button disabled={busy} onClick={()=>checkPlatform(task,target)}>{login?'登录后核对':'核对原稿'}</button>
           :checkOnly||isDocument&&kind==='unconfirmed'?null:repair?<button disabled={busy} onClick={()=>runAction(task,target,async()=>{
-            if(!await pictures.check(true))return
+            if(!await pictures.check(true,[target]))return
             const extension=await checkExtension()
             if(extension.state!=='connected'||!extension.socialRepair)throw new Error('请重新加载 LinkGo 0.5.36 或更新版本后修复原稿')
             await deliver({...task},target,infoqImages?{mode:'repair',imagesOnly:true}:{mode:'repair'})
-          })}>{repair}</button>:!ctoBlocked&&<button disabled={busy||!!(issue&&connection?.state==='connected'&&(!connection.quietDelivery||!connection.platforms.includes(id)))} onClick={()=>retry(task,target,checkDraft||checkCommunityDraft||kind==='unconfirmed')}>{checkDraft||checkCommunityDraft||kind==='unconfirmed'?'已确认无草稿，再试一次':login?'登录后继续':kind==='phone'?'绑定后继续':result?'重试此平台':'开始分发'}</button>}
+          })}>{repair}</button>:!ctoBlocked&&<button disabled={busy||updateRequired(target)} onClick={()=>retry(task,target,checkDraft||checkCommunityDraft||kind==='unconfirmed')}>{checkDraft||checkCommunityDraft||kind==='unconfirmed'?'已确认无草稿，再试一次':login?'登录后继续':kind==='phone'?'绑定后继续':result?'重试此平台':'开始分发'}</button>}
           {cancelButton}
         </div>:null}
         {result?.state==='waitingEditor'&&!live&&<p className="delivery-error">{result.lookupOnly?'验证通过后只核对已有草稿。':'51CTO 暂时限制访问。验证通过后会自动继续保存草稿。'}</p>}
+        {target&&result?.state==='created'&&result.excerptMismatch&&
+          <ExcerptWarning key={task.id} value={articleExcerpt(target,forTarget(task.article,target).excerpt).value}/>}
         {id!=='baijiahao'&&result?.state==='created'&&result.coverPlacement&&<p className="delivery-error">{coverStatus(result)}</p>}
-        {(id==='yuque'||id==='feishu')&&task.article.destinations?.[id]&&<p className="delivery-error">{task.article.destinations[id]?.label}{id==='yuque'&&result?.state==='created'&&!result.cataloged?' · 已存入全部文档':''}</p>}
+        {(id==='yuque'||id==='feishu'||id==='microsoft')&&task.article.destinations?.[id]&&<p className="delivery-error">{task.article.destinations[id]?.label}{id==='yuque'&&result?.state==='created'&&!result.cataloged?' · 已存入全部文档':''}</p>}
         {feedback&&<p className="delivery-error" role="status">{feedback}</p>}
         {id==='x'&&!busy&&connection?.state==='connected'&&connection.xBlankDraft&&/^X (?:未进入长文编辑器|未找到长文创建入口|长文编辑器未就绪)$/.test(message)&&
           <div className="delivery-error lookup-help">
             <span>已在 X 新建空白长文时，可直接填写这篇草稿。</span>
             <BlankArticle key={task.id} busy={busy} fill={xBlankId=>runAction(task,'x',async()=>{
-              if(await pictures.check(true))await deliver({...task},'x',{mode:'send',xBlankId})
+              if(await pictures.check(true,['x']))await deliver({...task},'x',{mode:'send',xBlankId})
             })}/>
           </div>}
         {checkSaved&&!busy&&!live&&!feedback&&result?.state==='created'&&
@@ -376,7 +480,14 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
     })}</div>
     {checkConnection&&connection?.state==='wrongPage'&&<p className="extension-help">请在启用扩展的浏览器中，以独立标签页打开 localhost:5176 或 127.0.0.1:5176 的工作台。</p>}
     {checkConnection&&connection?.state==='unreachable'&&<p className="extension-help">工作台暂未收到扩展响应。请确认扩展已在当前浏览器启用，刷新工作台后重试。 <button className="text-action" onClick={()=>setProbeAttempt(n=>n+1)}>重新检测</button></p>}
-    {checkConnection&&needsUpdate&&<p className="extension-help">{!connection.quietDelivery?'请加载 LinkGo 0.5.2 或更高版本以使用后台并行分发。':wechatOutdated&&task.article.targets.includes('wechat')?'请在扩展管理页加载 LinkGo 0.3.6 或更高版本，再刷新工作台。':'已连接的扩展尚未支持标注的平台。'}<a href="/downloads/linkgo-extension.zip" download>下载更新</a></p>}
+    {checkConnection&&needsUpdate&&<p className="extension-help">
+      {updateAvailable&&<>当前扩展 {connection.version}，可更新至 {extensionPackage.version}。</>}
+      {!connection.quietDelivery?'请加载 LinkGo 0.5.2 或更高版本以使用后台并行分发。':wechatOutdated&&task.article.targets.includes('wechat')?'请在扩展管理页加载 LinkGo 0.3.6 或更高版本，再刷新工作台。':selected.some(excerptOutdated)?'同步文章简介需要 LinkGo 0.6.35 或更高版本。更新后可继续分发。':'已连接的扩展尚未支持标注的平台。'}<a href="/downloads/linkgo-extension.zip" download>下载更新</a>
+    </p>}
+    {failedWriter&&updateAvailable&&!needsUpdate&&!active&&<p className="extension-help">
+      当前扩展 {connection.version}，可更新至 {extensionPackage.version}。更新后请先核对原稿。
+      <a href="/downloads/linkgo-extension.zip" download>下载更新</a>
+    </p>}
     {actionError&&<p role="alert">{actionError}</p>}
   </TaskSnapshot>
 }
@@ -384,7 +495,7 @@ export function Workflow({view,drafts,update,cover,editCopy}:{view:Route,drafts:
   const {page,id}=view
   const article=drafts.find(d=>d.id===id)
   const back=page==='task'?'history':page==='targets'?'content/'+id:'library'
-  const wide = page==='task'
+  const wide = page==='task'||page==='content'
   return <main className={wide?'wide-main':undefined}><div className="workspace-head">
     {['content','targets','task'].includes(page)&&<a className="back-link" href={'#'+back} aria-label="返回上一级"><ArrowLeft/></a>}
     <h1>{titles[page]}</h1>

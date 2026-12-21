@@ -50,6 +50,57 @@ async function setup(t,id){
   return {saveTask,preparingDelivery,reportProgress,show,root}
 }
 
+test('the workbench excerpt edits metadata without changing Markdown and stays in sync with the preview',async t=>{
+  const {root}=await setup(t,'intro')
+  const {createElement}=studio('react')
+  const {MarkdownEditor}=await import('../../studio/src/MarkdownEditor.tsx')
+  const {ArticleOptions}=await import('../../studio/src/ArticleOptions.tsx')
+  const w=dom.window
+  globalThis.MutationObserver=w.MutationObserver
+  w.requestAnimationFrame=()=>1
+  w.cancelAnimationFrame=()=>{}
+  t.after(()=>{delete globalThis.MutationObserver;delete w.requestAnimationFrame;delete w.cancelAnimationFrame})
+  let draft={id:'one',title:'标题',markdown:'测试内容',body:'<p>测试内容</p>',targets:['wechat']}
+  const update=change=>{draft={...draft,...change};edit()}
+  const edit=()=>root.render(createElement(MarkdownEditor,{draft,update,onBusy:()=>{},notify:()=>{},coverBusy:false}))
+  edit()
+  await t.waitFor(()=>assert.ok(document.querySelector('#article-excerpt')))
+  const input=document.querySelector('#article-excerpt')
+  assert.equal(input.labels[0].textContent,'文章简介')
+  document.querySelector('button[aria-label="媒体与附件"]').click()
+  const exportActions=()=>Array.from(document.querySelectorAll('.group-palette button'),b=>b.textContent).filter(s=>s.includes('导出'))
+  await t.waitFor(()=>assert.deepEqual(exportActions(),['导出 Markdown']))
+  const setter=Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set
+  setter.call(input,'样本🌿')
+  input.dispatchEvent(new w.Event('input',{bubbles:true}))
+  await t.waitFor(()=>assert.equal(document.querySelector('.md-excerpt span').textContent,'3 字'))
+  assert.deepEqual(exportActions(),['导出 Markdown','连同简介导出'])
+  assert.equal(draft.excerpt,'样本🌿')
+  assert.equal(draft.markdown,'测试内容')
+  assert.equal(draft.body,'<p>测试内容</p>')
+  root.render(createElement(ArticleOptions,{article:draft,images:[],previewVersion:1,update,onBusy:()=>{}}))
+  await t.waitFor(()=>assert.equal(document.querySelector('.article-options textarea')?.value,'样本🌿'))
+  const preview=document.querySelector('.article-options textarea')
+  setter.call(preview,'改后简介')
+  preview.dispatchEvent(new w.Event('input',{bubbles:true}))
+  await t.waitFor(()=>assert.equal(document.querySelector('#article-excerpt')?.value,'改后简介'))
+})
+
+test('the inline introduction hint follows selected destinations and does not trim the original',async t=>{
+  const {root}=await setup(t,'limits')
+  const {createElement}=studio('react')
+  const {ExcerptField}=await import('../../studio/src/ExcerptField.tsx')
+  const excerpt='测'.repeat(201)
+  const show=targets=>root.render(createElement(ExcerptField,{article:{targets,excerpt},compact:true,update:()=>assert.fail('should not edit the article')}))
+  show(['huawei','douyin','juejin','x'])
+  await t.waitFor(()=>assert.ok(document.querySelector('#excerpt-note')))
+  assert.equal(document.querySelector('#excerpt-note').textContent,'华为云开发者社区将保留前 200 字 · 抖音将保留前 30 字 · 掘金将保留前 100 字')
+  assert.equal(document.querySelector('#article-excerpt').value,excerpt)
+  show(['csdn','baijiahao'])
+  await t.waitFor(()=>assert.ok(!document.querySelector('#excerpt-note')))
+  assert.equal(document.querySelector('#article-excerpt').value,excerpt)
+})
+
 test('legacy tab and layout errors distinguish a safe retry from readback only',async t=>{
   const id='old-receipts'
   const {show,saveTask}=await setup(t,id)
@@ -118,6 +169,158 @@ test('a Yuque-only task resumes an interrupted upload only on explicit click wit
   assert.equal(writes[0].requireDraftId,true)
   assert.equal(writes[0].receiptId,undefined)
   assert.equal(writes[0].destination.id,'11')
+})
+
+test('a failed writer identifies an old installed extension without blocking readback or replaying a submission',async t=>{
+  const id='old-writer'
+  const {show,saveTask}=await setup(t,id)
+  const current=JSON.parse(readFileSync(new URL('../../extension/manifest.json',import.meta.url),'utf8')).version
+  let version='0.6.9'
+  const calls=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    calls.push(message.type)
+    reply({platforms:['infoq'],deliveryJobs:true,quietDelivery:true,version})
+  }}}
+  await saveTask({id,created:1,article:{id:'a',title:'验收',body:'<p>文字</p>',targets:['infoq']},
+    infoq:{state:'error',message:'InfoQ 未确认保存，请核对草稿箱'}})
+  show('task')
+  const hint=()=>document.querySelector('.extension-help')
+  await t.waitFor(()=>assert.ok(hint()?.textContent.includes('0.6.9')))
+  assert.ok(hint().textContent.includes(current))
+  assert.equal(hint().querySelector('a').getAttribute('href'),'/downloads/linkgo-extension.zip')
+  assert.ok([...document.querySelectorAll('button')].some(el=>el.textContent==='核对分发结果'&&!el.disabled))
+  for(const next of [current,'0.6.9','0.6.100','0.6.9','unknown']){
+    const count=calls.length
+    version=next
+    window.dispatchEvent(new window.Event('focus'))
+    await t.waitFor(()=>{assert.ok(calls.length>count);assert.equal(!!hint(),version==='0.6.9')})
+  }
+  assert.ok(calls.every(type=>type==='capabilities'))
+})
+
+test('returning from extension reload ignores late replies and keeps the new probe shared',async t=>{
+  const id='extension-reload'
+  const {show,saveTask}=await setup(t,id)
+  const {checkExtension}=await import('../../studio/src/sendDraft.ts')
+  const requests=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    assert.equal(message.type,'capabilities')
+    requests.push(reply)
+  }}}
+  await saveTask({id,created:1,article:{id:'a',title:'验收',body:'<p>文字</p>',targets:['infoq']},
+    infoq:{state:'error',message:'InfoQ 未确认保存，请核对草稿箱'}})
+  show('task')
+  await t.waitFor(()=>assert.equal(requests.length,1))
+  const pending=checkExtension()
+  window.dispatchEvent(new window.Event('focus'))
+  await t.waitFor(()=>assert.equal(requests.length,2))
+  const next=checkExtension()
+  assert.notEqual(pending,next)
+  const status=version=>({platforms:['infoq'],quietDelivery:true,version})
+  requests[0](status('0.6.9'))
+  await pending
+  assert.equal(checkExtension(),next)
+  requests[1](status('0.6.33'))
+  await t.waitFor(()=>assert.ok(document.querySelector('.extension-help')?.textContent.includes('0.6.33')))
+  assert.equal(requests.length,2)
+})
+
+test('missing excerpt support is an update issue only for affected destinations and clears after reload',async t=>{
+  const id='intro-capability'
+  const {show,saveTask}=await setup(t,id)
+  const targets=['csdn','juejin','aliyun']
+  let supported=false
+  window.chrome={runtime:{sendMessage(_,m,reply){
+    assert.equal(m.type,'capabilities')
+    reply({platforms:targets,articleExcerpt:supported,quietDelivery:true,version:supported?'0.6.100':'0.6.33'})
+  }}}
+  const error={state:'error',reason:'extension',notSubmitted:true,message:'未连接扩展'}
+  await saveTask({id,created:1,article:{id:'a',title:'样稿',excerpt:'介绍',body:'<p>正文</p>',targets},
+    csdn:error,juejin:error,aliyun:error})
+  show('task')
+  const states=()=>[...document.querySelectorAll('.delivery-status')].map(el=>el.textContent)
+  await t.waitFor(()=>assert.deepEqual(states(),['需更新扩展','需更新扩展','待继续分发']))
+  assert.match(document.querySelector('.extension-help').textContent,/0\.6\.35/)
+  assert.match(document.querySelector('.extension-help').textContent,/当前扩展 0\.6\.33/)
+  assert.equal(document.querySelectorAll('.extension-help a').length,1)
+  const buttons=()=>[...document.querySelectorAll('.delivery-actions button')].filter(el=>el.textContent==='重试此平台')
+  assert.deepEqual(buttons().map(el=>el.disabled),[true,true,false])
+  assert.doesNotMatch(document.body.textContent,/继续分发到剩余/)
+  supported=true
+  window.dispatchEvent(new window.Event('focus'))
+  await t.waitFor(()=>assert.deepEqual(states(),targets.map(()=>'待继续分发')))
+  assert.equal(document.querySelector('.extension-help'),null)
+  assert.match(document.body.textContent,/继续分发到剩余 3 个平台/)
+})
+
+test('excerpt discrepancies appear in attention filters and can be acknowledged without resubmitting',async t=>{
+  const id='intro-mismatch'
+  const {show,saveTask}=await setup(t,id)
+  const {readTasks,readHistoryPage}=await import('../../studio/src/tasks.ts')
+  const url='https://editor.csdn.net/md/?articleId=12345'
+  const csdn={state:'created',url,excerptMismatch:true,coverPlacement:'firstImage'}
+  const article={id:'a',title:'样稿',excerpt:' 原始简介\n'+'图'.repeat(260),body:'<p>正文</p>',targets:['csdn','juejin']}
+  await saveTask({id,created:1,article,csdn,juejin:{state:'created',url:'https://juejin.cn/editor/drafts/123'}})
+  show('history')
+  await t.waitFor(()=>assert.match(document.querySelector('.history-row')?.textContent||'',/简介待核对/))
+  show('task')
+  await t.waitFor(()=>assert.equal(document.querySelector('.delivery-status')?.textContent,'简介待核对'))
+  assert.equal((await readHistoryPage(1,{status:'created'})).total,0)
+  assert.equal((await readHistoryPage(1,{status:'attention'})).total,1)
+  document.querySelector('.task-toggle').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,1))
+  assert.match(document.querySelector('.delivery-actions').textContent,/打开草稿编辑页/)
+  const copy=[...document.querySelectorAll('button')].find(el=>el.textContent==='复制本次简介')
+  const expected='原始简介 '+'图'.repeat(251)
+  const copied=[]
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('denied')}}})
+  t.after(()=>{delete navigator.clipboard})
+  copy.click()
+  await t.waitFor(()=>assert.equal(document.querySelector('.delivery-error p')?.textContent,expected))
+  navigator.clipboard.writeText=async value=>copied.push(value)
+  copy.click()
+  await t.waitFor(()=>assert.match(document.querySelector('.delivery-error').textContent,/已复制/))
+  assert.deepEqual(copied,[expected])
+  assert.equal(document.querySelector('.delivery-error p'),null)
+  assert.equal((await readHistoryPage(1,{status:'attention'})).total,1)
+  const reviewed=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    if(message.type==='reviewExcerpt')reviewed.push(message)
+    reply({ok:true})
+  }}}
+  const acknowledge=[...document.querySelectorAll('button')].find(el=>el.textContent==='已核对简介')
+  acknowledge.click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,2))
+  assert.equal((await readHistoryPage(1,{status:'created'})).total,1)
+  const [saved]=await readTasks(id)
+  assert.deepEqual(saved.csdn,{state:'created',url,coverPlacement:'firstImage',excerptMismatch:false})
+  assert.deepEqual(reviewed,[{type:'reviewExcerpt',taskId:id,platform:'csdn'}])
+  const sent=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    if(message.type==='capabilities')return reply({platforms:['csdn'],quietDelivery:true,articleExcerpt:true})
+    sent.push(message)
+    reply({opened:true})
+  }}}
+  document.querySelector('.delivery-actions .action-btn').click()
+  await t.waitFor(()=>assert.equal(sent.length,1))
+  assert.deepEqual(sent[0],{type:'openLinkedDraft',platform:'csdn',url})
+  assert.equal(saved.article.excerpt,article.excerpt)
+})
+
+test('offline excerpt acknowledgement remains local and warns about previously opened editors',async t=>{
+  const id='offline-excerpt'
+  const {show,saveTask}=await setup(t,id)
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const article={id:'a',title:'标题',body:'正文',excerpt:'已核对',targets:['juejin']}
+  const juejin={state:'created',url:'https://juejin.cn/editor/drafts/123',excerptMismatch:true}
+  await saveTask({id,created:1,article,juejin})
+  show('task')
+  const acknowledge=()=>Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='已核对简介')
+  await t.waitFor(()=>assert.ok(acknowledge()))
+  acknowledge().click()
+  await t.waitFor(()=>assert.match(document.querySelector('.delivery-row').textContent,/未能通知扩展/))
+  assert.equal(acknowledge(),undefined)
+  assert.deepEqual((await readTasks(id))[0].juejin,{...juejin,excerptMismatch:false})
 })
 
 test('single-target X failures also probe the extension for blank article support',async t=>{
@@ -328,6 +531,26 @@ test('library rows read bodies only for visible drafts without a custom excerpt'
   show('library',{drafts:[...drafts]})
   await new Promise(resolve=>setImmediate(resolve))
   assert.deepEqual(reads,[6,5,4,3,2])
+})
+
+test('library search finds user excerpts across pages without scanning bodies or dropping the target filter',async t=>{
+  const {show}=await setup(t)
+  const proto=window.HTMLDialogElement.prototype
+  proto.close=function(){this.open=false}
+  t.after(()=>{delete proto.close})
+  // Keep React's development prop-diff logger from enumerating the lazy getter.
+  const drafts=Array.from({length:10},(_,i)=>Object.defineProperty({
+    id:String(i),title:'稿件'+i,targets:[i===1?'juejin':'wechat'],modified:i,
+    excerpt:i<2?'全角 ＬＧ123':'其他文字'
+  },'body',{get(){assert.fail('excerpt search must not read draft bodies')}}))
+  sessionStorage.setItem('linkgo.list.library',JSON.stringify({query:'',target:'wechat',status:'all',page:1}))
+  show('library',{drafts})
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.article-row').length,6))
+  const field=document.querySelector('[aria-label="搜索标题或简介"]')
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set.call(field,'lg123')
+  field.dispatchEvent(new window.Event('input',{bubbles:true}))
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.article-row').length,1))
+  assert.equal(document.querySelector('.article-row strong').textContent,'稿件0')
 })
 
 test('library can export all filtered pages and rejects a stale page before download',async t=>{
@@ -680,7 +903,7 @@ test('old draft addresses require one explicit check and cannot turn into a navi
     if(message.type==='openLinkedDraft')return reply({opened:true})
     assert.fail('unexpected write')
   }}}
-  await saveTask({id,created:5,article:{id:'legacy',title:'原稿',body:'<p>正文</p>',targets},
+  await saveTask({id,created:5,article:{id:'legacy',title:'原稿',excerpt:'任务中的简介',body:'<p>正文</p>',targets},
     baijiahao:{state:'created',url:'https://baijiahao.baidu.com/builder/rc/edit?type=news'},
     tencent:{state:'created',url:'https://cloud.tencent.com/developer/article/23'}})
   show('task')
@@ -697,6 +920,9 @@ test('old draft addresses require one explicit check and cannot turn into a navi
   await t.waitFor(()=>assert.match(rows()[1].textContent,/打开草稿编辑页/))
   assert.deepEqual(calls.map(m=>m.type),['capabilities','deliveryStatus','openLinkedDraft'])
   assert.equal(calls[2].url,url)
+  assert.equal(calls[2].title,'原稿')
+  assert.equal(calls[2].excerpt,'任务中的简介')
+  assert.equal(calls[2].taskId,id)
   assert.match(rows()[0].textContent,/地址待核对/)
 })
 
@@ -883,6 +1109,157 @@ test('history choice narrows an action to its actual destination',async t=>{
   }
   await t.waitFor(()=>assert.equal(rows().length,1))
   assert.match(rows()[0].textContent,/甲.*需登录/)
+})
+
+test('personal drive retries a missing menu only once on explicit review, respecting cancellation and challenges',async t=>{
+  await setup(t,'unused')
+  const {scanAccounts}=await import('../../studio/src/accountChecks.ts')
+  const missing={status:'unknown',reason:'unrecognized'}
+  const replies=[],calls=[]
+  window.chrome={runtime:{sendMessage(id,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:['feishu','x'],reviewPlatforms:['feishu','x']})
+    calls.push(msg)
+    reply(replies.shift())
+  }}}
+  for(const [platform,expected,...sequence] of [
+    ['feishu','in',missing,{status:'in'}],
+    ['feishu','unknown',missing,missing],
+    ['feishu','unknown',{status:'unknown',reason:'blocked'}],
+    ['feishu','unknown',{status:'unknown',reason:'verification'}],
+    ['feishu','expired',{status:'expired'}],
+    ['feishu','out',{status:'out'}],
+    ['x','unknown',missing]
+  ]){
+    replies.push(...sequence)
+    const updates=[]
+    await scanAccounts([platform],new AbortController().signal,(id,r)=>updates.push([id,r.status]),'review')
+    assert.deepEqual(updates,[[platform,expected]])
+    assert.deepEqual(calls.splice(0),sequence.map(()=>({type:'reviewAccount',platform})))
+    assert.equal(replies.length,0)
+  }
+  const controller=new AbortController()
+  replies.push(missing)
+  const updates=[]
+  const pending=scanAccounts(['feishu'],controller.signal,(id,r)=>updates.push(r),'review')
+  await t.waitFor(()=>assert.equal(calls.length,1))
+  controller.abort()
+  await pending
+  assert.equal(calls.length,1)
+  assert.deepEqual(updates,[])
+})
+
+test('account dialog checks all targets, filters, rechecks only the opened site and never distributes',async t=>{
+  const {root}=await setup(t,'unused')
+  const {createElement}=studio('react')
+  const {AccountDialog}=await import('../../studio/src/AccountDialog.tsx')
+  const ids=Object.keys((await import('../../studio/src/deliveryTargets.ts')).targets)
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  proto.close=function(){this.open=false}
+  t.after(()=>{delete proto.showModal;delete proto.close})
+  Object.defineProperty(document,'hidden',{configurable:true,value:false})
+  t.after(()=>{delete document.hidden})
+  const calls=[]
+  let active=0,peak=0,old=false
+  const status={juejin:'out',wechat:'expired',x:'unknown'}
+  const csdnReturn=[]
+  window.chrome={runtime:{sendMessage(id,msg,reply){
+    if(msg.type==='capabilities')return reply(old?{version:'0.6.62'}:{accountPlatforms:ids,reviewPlatforms:['x','wechat','feishu','huawei']})
+    calls.push(msg)
+    if(msg.type==='reviewAccount')return reply({status:'unknown',reason:'blocked'})
+    if(msg.type==='openAccountStates')return reply({states:{wechat:'in',x:'in'}})
+    peak=Math.max(peak,++active)
+    const state=msg.platform==='csdn'&&csdnReturn.length?csdnReturn.shift():status[msg.platform]||'in'
+    setTimeout(()=>{active--;reply({status:state})},1)
+  }}}
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,'/_linkgo/feishu/status')
+    return Response.json({status:'in'})
+  })
+  root.render(createElement(AccountDialog,{close:()=>{}}))
+  const find=sel=>document.querySelector(sel)
+  const names=()=>Array.from(document.querySelectorAll('.account-row'),el=>el.textContent)
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 23 个/))
+  assert.equal(names().length,26)
+  assert.equal(calls.length,25)
+  assert.ok(calls.every(m=>m.type==='accountStatus'))
+  assert.ok(peak<=4)
+  find('.account-filters button:nth-child(2)').click()
+  await t.waitFor(()=>assert.equal(names().length,2))
+  assert.match(names()[0],/微信公众号登录已过期/)
+  const link=find('a[aria-label="登录稀土掘金"]')
+  assert.equal(link.href,'https://juejin.cn/login')
+  link.addEventListener('click',event=>event.preventDefault())
+  link.click()
+  status.juejin='in'
+  window.dispatchEvent(new window.Event('focus'))
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 24 个/))
+  assert.equal(calls.length,26)
+  assert.equal(calls.at(-1).platform,'juejin')
+  assert.equal(names().length,1)
+  status.csdn='unknown'
+  find('.account-filters button:first-child').click()
+  find('.account-foot .action-btn').click()
+  await t.waitFor(()=>assert.ok(find('a[aria-label="登录CSDN"]')))
+  const csdn=find('a[aria-label="登录CSDN"]')
+  assert.equal(csdn.href,'https://passport.csdn.net/login')
+  csdn.addEventListener('click',event=>event.preventDefault())
+  // The first post-login probe must be inconclusive even if the test
+  // runner polls calls before the simulated extension timer fires.
+  csdnReturn.push('unknown','in')
+  csdn.click()
+  window.dispatchEvent(new window.Event('focus'))
+  document.dispatchEvent(new window.Event('visibilitychange'))
+  // Focus debounce (250 ms) plus first retry (850 ms) exceed the 1 s default.
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 24 个/),{timeout:3500})
+  assert.deepEqual(calls.slice(51).map(m=>m.platform),['csdn','csdn'])
+  assert.match(find('.account-review').textContent,/1/)
+  find('.account-review').click()
+  await t.waitFor(()=>assert.ok(names().some(text=>text.includes('X平台拦截'))))
+  assert.equal(find('.account-review'),null)
+  assert.deepEqual(calls.slice(53),[{type:'reviewAccount',platform:'x'}])
+  assert.equal(names().length,26)
+  status.wechat='in'
+  for(const value of [true,false]){
+    Object.defineProperty(document,'hidden',{configurable:true,value})
+    document.dispatchEvent(new window.Event('visibilitychange'))
+  }
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 26 个/))
+  assert.deepEqual(calls.slice(54),[{type:'openAccountStates',platforms:['wechat','x']},{type:'accountStatus',platform:'wechat'}])
+  old=true
+  find('.account-foot button').click()
+  await t.waitFor(()=>assert.match(find('.account-error').textContent,/重新加载/))
+  assert.equal(calls.length,56)
+})
+
+test('a CSDN challenge links to the official home and stays separate from login, even after checking again',async t=>{
+  const {root}=await setup(t,'unused')
+  const {createElement}=studio('react')
+  const {AccountDialog}=await import('../../studio/src/AccountDialog.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  proto.close=function(){this.open=false}
+  t.after(()=>{delete proto.showModal;delete proto.close})
+  let reviewed=false
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:['csdn'],reviewPlatforms:['csdn']})
+    if(msg.type==='reviewAccount')reviewed=true
+    reply({status:'unknown',reason:reviewed?'verification':undefined})
+  }}}
+  t.mock.method(globalThis,'fetch',async()=>Response.json({status:'in'}))
+  root.render(createElement(AccountDialog,{close:()=>{}}))
+  const find=sel=>document.querySelector(sel)
+  await t.waitFor(()=>assert.ok(find('.account-review')))
+  find('.account-review').click()
+  function verify(){
+    assert.equal(find('a[aria-label="验证CSDN"]')?.href,'https://www.csdn.net/')
+    assert.equal(find('a[aria-label="登录CSDN"]'),null)
+    assert.equal(find('.account-review'),null)
+    assert.match(find('.account-list').textContent,/CSDN需安全验证去验证/)
+  }
+  await t.waitFor(verify)
+  find('.account-foot .action-btn').click()
+  await t.waitFor(verify)
 })
 
 test('Markdown dialog previews a ZIP before writing and allows a new selection after invalid input',async t=>{

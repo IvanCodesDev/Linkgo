@@ -3,6 +3,28 @@ import type {Draft} from './data'
 import {DraftConflict,type openWorkspace} from './workspace'
 import {finishImport,readSourceArticle} from './extensionClient'
 import {prepareImport} from './sourceArticle'
+import {notionRelay} from './notionRelay'
+import {useDistribution} from './useDistribution'
+
+type Relay=ReturnType<typeof notionRelay>
+function NotionSend({article,relay}:{article:Draft,relay:Relay}){
+  const {start,dialog,busy,error}=useDistribution(article,undefined,false,id=>{relay.taskId=id})
+  const started=useRef(false)
+  useEffect(()=>{
+    if(started.current)return
+    started.current=true
+    relay.update({message:'正在检查稿件…'})
+    void start(article)
+  },[article])
+  useEffect(()=>{
+    if(!relay.taskId&&(dialog||error))relay.update({message:error||'分发前需要在工作台确认',review:true})
+  },[dialog,error,relay])
+  return <main><section className="sheet workflow"><h2>{article.title}</h2>
+    <p>{error||(busy?'正在检查稿件…':'请确认分发设置')}</p>
+    {!busy&&!dialog&&<button className="action-btn" onClick={()=>start(article)}>继续分发</button>}
+    {dialog}
+  </section></main>
+}
 
 type Props={ticket:string,workspace:Awaited<ReturnType<typeof openWorkspace>>,onSaved:(article:Draft)=>void}
 export function ImportArticle({ticket,workspace,onSaved}:Props){
@@ -10,12 +32,18 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
   const [title,setTitle]=useState('')
   const [error,setError]=useState('')
   const [attempt,setAttempt]=useState(0)
+  const [pending,setPending]=useState<{article:Draft,relay:Relay}>()
   const images=useRef(new Map<string,string>())
   const saved=useRef(onSaved)
   saved.current=onSaved
   useEffect(()=>{
     const controller=new AbortController()
     const {signal}=controller
+    let relay:Relay|undefined
+    function progress(message:string){
+      setStep(message)
+      relay?.update({message})
+    }
     async function run(){
       if(!/^[a-f0-9-]{36}$/.test(ticket))throw new Error('导入链接无效，请从原文重新打开 LinkGo')
       const id='source-'+ticket
@@ -24,12 +52,25 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
         const content=await readSourceArticle(ticket,signal)
         signal.throwIfAborted()
         setTitle(content.title)
-        article=await prepareImport(content,id,images.current,setStep,signal)
+        const direct=content.source.platform==='notion'&&!!content.targets?.length
+        if(direct){
+          relay=notionRelay(ticket)
+          progress('正在读取 Notion 正文…')
+        }
+        const prepared=await prepareImport(content,id,images.current,progress,signal)
         signal.throwIfAborted()
-        try{article=await workspace.importDraft(article,signal)}
+        try{article=await workspace.importDraft(prepared,signal)}
         catch(error){
           if(error instanceof DraftConflict)throw new Error('另一窗口已修改这篇文章，请刷新后重新导入')
           throw new Error('文章未存入本机，请检查浏览器存储后重试')
+        }
+        if(relay){
+          // Consume the one-use handoff before starting any external writes.
+          await finishImport(ticket)
+          signal.throwIfAborted()
+          saved.current(article)
+          setPending({article:{...prepared,id:article.id},relay})
+          return
         }
       }
       void finishImport(ticket).catch(()=>{})
@@ -40,10 +81,15 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
     }
     setError('')
     void run().catch(reason=>{
-      if(!signal.aborted)setError(reason instanceof Error?reason.message:'导入失败，请重试')
+      if(!signal.aborted){
+        const message=reason instanceof Error?reason.message:'导入失败，请重试'
+        setError(message)
+        relay?.update({message,review:true})
+      }
     })
-    return ()=>controller.abort()
+    return ()=>{controller.abort();if(!relay?.taskId)relay?.close()}
   },[attempt,ticket,workspace])
+  if(pending)return <NotionSend {...pending}/>
   return <main><div className="workspace-head"><h1>导入文章</h1></div>
     <section className="sheet workflow">
       <h2>{title||'读取文章'}</h2>

@@ -1,10 +1,12 @@
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import type {Draft} from './data'
+import {isTarget,targets} from './deliveryTargets'
 import {renderDraftBody} from './markdown'
-import {useFormulaPreview} from './ArticleBody'
+import {ArticleOutline,useOutlinedBody} from './ArticleOutline'
+import {followArticleLink} from './articleAnchors'
 import {distributionCover} from './preflight'
 import {ImageRepair} from './ArticleOptions'
-import {canRestoreImage} from './articleFiles'
+import {canRestoreImage,filePath} from './articleFiles'
 import {createTaskPictureCheck,pictureReport,type TaskPictureResult} from './taskPictures'
 
 export function useTaskPictures(article?:Draft){
@@ -40,39 +42,20 @@ export function useTaskPictures(article?:Draft){
       return false
     }
   },[scan,article])
-  const failed=result?.failed??[]
+  const failed=[...new Set(result?.failed.map(src=>filePath(src)??src))]
   const report=(failed.length||error)?<div className="image-report" ref={panel} aria-live="polite">
     {error||<ul>{result?.problems.map(message=><li key={message}>{message}</li>)}</ul>}
     {failed.some(src=>!canRestoreImage(src))&&<p>旧版图片无法自动匹配，请在原稿中更换后重新分发。</p>}
-    <ImageRepair failed={failed} retry={()=>{setVersion(n=>n+1);void check()}}/>
+    <ImageRepair allowBackup failed={failed} retry={()=>{setVersion(n=>n+1);void check()}}/>
   </div>:null
   return {check,report,version}
 }
 
 export function TaskSnapshot({article,children,footer,pictures,editCopy}:{article:Draft,children:ReactNode,footer:ReactNode,pictures:ReturnType<typeof useTaskPictures>,editCopy:(article:Draft)=>void}){
   const [open,setOpen]=useState(false)
-  const body=useRef<HTMLDivElement>(null)
   const source=useMemo(()=>open?renderDraftBody(article):'',[open,article.body,article.markdown])
-  const html=useFormulaPreview(source)
-  const manuscript=useMemo(()=>{
-    if(!open)return null
-    const template=document.createElement('template')
-    template.innerHTML=html
-    const headings=Array.from(template.content.querySelectorAll('h1,h2,h3,h4,h5,h6'),(node,index)=>{
-      node.id='snapshot-section-'+index
-      node.setAttribute('tabindex','-1')
-      const label=node.cloneNode(true) as HTMLElement
-      for(const image of label.querySelectorAll('img'))image.replaceWith(image.alt)
-      return {id:node.id,title:label.textContent?.trim()||'未命名小节',level:Number(node.tagName.slice(1))}
-    })
-    return {headings,markup:{__html:template.innerHTML}}
-  },[html,open])
-  const hasOutline=Boolean(manuscript?.headings.length)
-  function jump(id:string){
-    const heading=body.current?.querySelector<HTMLElement>('#'+id)
-    heading?.focus({preventScroll:true})
-    heading?.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'})
-  }
+  const {body,headings,markup}=useOutlinedBody(source,'snapshot')
+  const hasOutline=open&&headings.length>0
   return <div className={'task-layout'+(hasOutline?' with-outline':'')}>
     <section className="sheet workflow">{children}
       {pictures.report}
@@ -80,17 +63,25 @@ export function TaskSnapshot({article,children,footer,pictures,editCopy}:{articl
         setOpen(e.currentTarget.open)
         if(e.currentTarget.open)void pictures.check()
       }}><summary>查看本次稿件</summary>
-        {manuscript&&<div key={pictures.version} className="snapshot">
+        {open&&<div key={pictures.version} className="snapshot">
           <button className="text-action snapshot-copy" onClick={()=>editCopy(article)}>另存为副本并编辑</button>
           {distributionCover(article.cover,article.targets)&&<img className="cover-swatch" src={article.cover} alt="稿件封面"/>}
           {article.excerpt&&<p className="snapshot-excerpt">{article.excerpt}</p>}
-          <div className="article-body" ref={body} dangerouslySetInnerHTML={manuscript.markup}/>
+          {article.targets.filter(isTarget).map(id=>{
+            const variant=article.variants?.[id]
+            if(!variant)return null
+            return <details key={id} className="snapshot-excerpt">
+              <summary>{targets[id].name} · 单独设置</summary>
+              {variant.title&&<p>标题　{variant.title}</p>}
+              {variant.excerpt!==undefined&&<p>简介　{variant.excerpt||'不填写'}</p>}
+              {id!=='baijiahao'&&variant.cover!==undefined&&(variant.cover?<img className="cover-swatch" src={variant.cover} alt={targets[id].name+'封面'}/>:<p>不使用封面</p>)}
+            </details>
+          })}
+          <div className="article-body" ref={body} onClick={followArticleLink} dangerouslySetInnerHTML={markup}/>
         </div>}
       </details>
       {footer}
     </section>
-    {hasOutline&&<aside className="task-outline" aria-label="稿件大纲"><h2>稿件大纲</h2>
-      <ul>{manuscript!.headings.map(({id,title,level})=><li key={id}><button style={{paddingInlineStart:(level-1)*10}} onClick={()=>jump(id)}>{title}</button></li>)}</ul>
-    </aside>}
+    {hasOutline&&<ArticleOutline body={body} headings={headings} label="稿件大纲" version={pictures.version}/>}
   </div>
 }

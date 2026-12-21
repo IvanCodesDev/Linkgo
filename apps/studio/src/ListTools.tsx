@@ -38,13 +38,14 @@ export function useListState(list:'history'|'library'|'cleanup'){
 export function ListTools({filters,children}:{filters:ReturnType<typeof useListState>,children?:React.ReactNode}){
   const {state,setState,options,list}=filters
   const {query,target,status}=state
+  const searchLabel=list==='library'?'搜索标题或简介':'搜索标题'
   function change(patch:Partial<typeof state>){
     setState(current=>({...current,...patch,page:1}))
   }
   return <div className="library-tools">
     <Choice label="按目标平台筛选" value={target} options={options} onChange={target=>change({target})}/>
     {list==='history'&&<Choice label="按分发状态筛选" value={status} options={statuses} onChange={status=>change({status})}/>}
-    <label className="search"><Search/><input type="search" aria-label="搜索标题" placeholder="搜索标题" value={query} onChange={e=>change({query:e.target.value})}/></label>
+    <label className="search"><Search/><input type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} onChange={e=>change({query:e.target.value})}/></label>
     {(query||target!=='all'||status!=='all')&&<button className="text-action" onClick={()=>setState(defaults)}>重置筛选</button>}
     {children}
   </div>
