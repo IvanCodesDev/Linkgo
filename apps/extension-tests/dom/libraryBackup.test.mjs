@@ -221,3 +221,22 @@ test('restore checks available space for missing bytes only and never overwrites
   await restoreLibrary(plan,signal,noop)
   assert.equal(writes.length,3)
 })
+
+test('device transfer includes a platform-only cover and strips private destinations',async t=>{
+  const {files}=cache(t)
+  const legacyPath='/_linkgo/files/image/abcd'
+  files.set(legacyPath,files.get(image))
+  const article={...draft,variants:{juejin:{title:'独立',excerpt:'专用',cover:legacyPath},csdn:{cover:''}},destinations:{yuque:{id:'personal'}}}
+  const {blob}=await backupLibrary([article],signal,noop)
+  const plan=await inspectLibrary(blob,signal,noop)
+  assert.equal(plan.files.size,1)
+  const {writes,stored}=destination(t)
+  stored.set(legacyPath,new Response('collision',{headers:{'Content-Type':'image/png'}}))
+  const [copy]=await restoreLibrary(plan,signal,noop)
+  assert.equal(copy.destinations,undefined)
+  assert.equal(copy.variants.juejin.title,'独立')
+  assert.equal(copy.variants.juejin.excerpt,'专用')
+  assert.notEqual(copy.variants.juejin.cover,legacyPath)
+  assert.ok(writes.includes(copy.variants.juejin.cover))
+  assert.equal(copy.variants.csdn.cover,'')
+})

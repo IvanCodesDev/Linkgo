@@ -1,6 +1,8 @@
+import {markdownBytes,pictureBytes,readMarkdownHeader} from './markdownMetadata'
 import type {Draft} from './data'
-import {storeFile} from './articleFiles'
+import {pictureLabel,storeFile} from './articleFiles'
 import {linkDestination,markdownParser,renderMarkdownElement} from './markdown'
+import {blockPictures} from './htmlPictures'
 
 export const isMarkdown=(file:File)=>/\.(?:md|markdown)$/i.test(file.name)
 export const relativeName=(file:File)=>file.webkitRelativePath||file.name
@@ -9,7 +11,7 @@ const format=(file:File)=>formats[/\.([a-z]+)$/i.exec(file.name)?.[1].toLowerCas
 
 // Resolve against the selected document's directory, never against the
 // workbench URL or a similarly named file in a different directory.
-function resolvePath(documentFile:File,src:string){
+export function resolvePath(documentFile:File,src:string){
   let path=src.split(/[?#]/,1)[0]
   try{path=decodeURIComponent(path)}catch{/* A literal percent in a filename. */}
   path=path.replace(/\\/g,'/')
@@ -32,12 +34,13 @@ function render(source:string){
 }
 type Range={from:number,to:number}
 type Picture={range:Range,src:string,file?:File,alt?:string}
-export type MarkdownPlan={title:string,source:string,pictures:Picture[],missing:string[],files:File[],obsolete:Range[],archive?:{cover?:File,links:(Range&{file:File})[],attachments:File[]}}
+export type MarkdownPlan={title:string,excerpt?:string,source:string,pictures:Picture[],missing:string[],files:File[],obsolete:Range[],
+  obsidian?:{cover?:File,ambiguous:string[],links:number},archive?:{cover?:File,links:(Range&{file:File})[],attachments:File[]}}
 
-export async function inspectMarkdown(file:File,selection:File[],supplements=new Map<string,File>(),signal?:AbortSignal):Promise<MarkdownPlan>{
+export async function readMarkdownFile(file:File,signal?:AbortSignal){
   signal?.throwIfAborted()
   if(!isMarkdown(file))throw new Error('请选择 .md 或 .markdown 文件')
-  if(file.size>5*1024*1024)throw new Error('Markdown 文件超过 5 MB，请拆分后导入')
+  if(file.size>markdownBytes)throw new Error('Markdown 文件超过 5 MB，请拆分后导入')
   const bytes=await file.arrayBuffer()
   // Selection can change while a file is being read. Avoid parsing a discarded article.
   signal?.throwIfAborted()
@@ -45,11 +48,22 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
   try{source=new TextDecoder('utf-8',{fatal:true}).decode(bytes).replace(/\r\n?/g,'\n')}
   catch{throw new Error('请将文章另存为 UTF-8 编码后重试')}
   if(!source.trim()||source.includes('\0'))throw new Error('文件为空或不是有效的 Markdown 文本')
-  let title=file.name.replace(/\.(md|markdown)$/i,'').trim()||'未命名文章'
+  return source
+}
+
+export async function inspectMarkdown(file:File,selection:File[],supplements=new Map<string,File>(),signal?:AbortSignal):Promise<MarkdownPlan>{
+  return inspectMarkdownSource(await readMarkdownFile(file,signal),file,selection,supplements)
+}
+
+type ImportOptions={title?:string,resolveMissing?:(src:string)=>string}
+export function inspectMarkdownSource(source:string,file:File,selection:File[],supplements:Map<string,File>,options:ImportOptions={}):MarkdownPlan{
+  const {source:body,excerpt,untitled}=readMarkdownHeader(source)
+  source=body
+  let title=options.title||(untitled?'':file.name.replace(/\.(md|markdown)$/i,'').trim()||'未命名文章')
   const heading=/^(?:[ \t]*\n)* {0,3}#[ \t]+[^\n]*(?:\n|$)/.exec(source)
-  if(heading&&source.slice(heading[0].length).trim()){
+  if(!untitled&&heading&&source.slice(heading[0].length).trim()){
     const h=render(heading[0]).querySelector('h1')
-    if(h?.textContent?.trim()&&!h.querySelector('img,a')){
+    if(h?.textContent?.trim()&&!h.querySelector('img,a')&&(!options.title||options.title===h.textContent.trim())){
       title=h.textContent.trim()
       source=source.slice(heading[0].length).replace(/^(?:[ \t]*\n)+/,'')
     }
@@ -70,7 +84,12 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
       return false
     }
     if(node.name==='HTMLBlock'||node.name==='HTMLTag'){
-      if(/<img\b/i.test(source.slice(node.from,node.to)))throw new Error('请把 HTML 图片改为 Markdown 图片语法后导入')
+      const html=source.slice(node.from,node.to)
+      if(!/<img\b/i.test(html))return
+      const pictures=node.name==='HTMLBlock'?blockPictures(source,node):[]
+      if(!pictures.length)throw new Error('请把 HTML 图片改为 Markdown 图片语法后导入')
+      for(const picture of pictures)ranges.push({range:picture.address})
+      return false
     }
     if(node.name!=='Image')return
     const url=linkDestination(node.node)
@@ -95,7 +114,8 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
     const src=img.getAttribute('src')??''
     const {range,reference}=ranges[i]
     if(/^https?:\/\//i.test(src))return {src,range}
-    const path=resolvePath(file,src)
+    let path=resolvePath(file,src)
+    if(options.resolveMissing&&!supplements.has(path)&&!index.has(path))path=options.resolveMissing(src)
     const picture=supplements.get(path)??index.get(path)
     if(reference){
       const definition=definitions.get(reference)
@@ -104,13 +124,17 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
     }
     if(!picture)missing.add(path)
     else{
-      if(!format(picture))throw new Error('不支持图片「'+path+'」，请使用 PNG、JPG、WebP、GIF、BMP 或 AVIF')
-      if(!picture.size||picture.size>24*1024*1024)throw new Error('图片为空或超过 24 MB，请检查「'+path+'」')
+      validatePicture(picture,path)
       used.add(picture)
     }
     return {range,src,file:picture,alt:reference?img.alt:undefined}
   })
-  return {title,source,pictures,missing:[...missing],files:[...used],obsolete:[...obsolete]}
+  return {title,...(excerpt!==undefined?{excerpt}:{}),source,pictures,missing:[...missing],files:[...used],obsolete:[...obsolete]}
+}
+
+export function validatePicture(file:File,path:string){
+  if(!format(file))throw new Error('不支持图片「'+path+'」，请使用 PNG、JPG、WebP、GIF、BMP 或 AVIF')
+  if(!file.size||file.size>pictureBytes)throw new Error('图片为空或超过 24 MB，请检查「'+path+'」')
 }
 
 async function saveImage(file:File,signal:AbortSignal){
@@ -132,11 +156,13 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
   signal.throwIfAborted()
   const edits=plan.obsolete.map(range=>({...range,replacement:''}))
   const archive=plan.archive
+  const cover=archive?.cover??plan.obsidian?.cover
+  if(cover&&!urls.has(cover)){
+    progress('保存封面')
+    urls.set(cover,await save(cover,signal))
+    signal.throwIfAborted()
+  }
   if(archive){
-    if(archive.cover&&!urls.has(archive.cover)){
-      progress('保存封面')
-      urls.set(archive.cover,await save(archive.cover,signal))
-    }
     for(const [i,file] of archive.attachments.entries()){
       signal.throwIfAborted()
       progress('保存附件 '+(i+1)+' / '+archive.attachments.length)
@@ -148,7 +174,7 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
   for(const {range,file,alt} of plan.pictures){
     if(!file)continue
     const url=urls.get(file)!
-    const replacement=alt===undefined?url:'!['+alt.replace(/[\\[\]]/g,'\\$&')+']('+url+')'
+    const replacement=alt===undefined?url:'!['+pictureLabel(alt)+']('+url+')'
     edits.push({...range,replacement})
   }
   let markdown='',start=0
@@ -159,7 +185,8 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
   markdown+=plan.source.slice(start)
   const rendered=render(markdown)
   const images=Array.from(rendered.querySelectorAll('img'))
-  if(images.length!==plan.pictures.length||plan.pictures.some(({file,src},i)=>images[i].getAttribute('src')!==(file?urls.get(file):src))){
+  if(images.length!==plan.pictures.length||plan.pictures.some(({file,src,alt},i)=>
+    images[i].getAttribute('src')!==(file?urls.get(file):src)||alt!==undefined&&images[i].alt!==alt)){
     throw new Error('图片引用转换不完整，已停止导入')
   }
   if(plan.obsolete.length){
@@ -171,5 +198,5 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
       throw new Error('图片和文字链接共用本地引用，请先将文字链接改为公开网址')
     }
   }
-  return {id:'source-'+crypto.randomUUID(),...(archive?.cover?{cover:urls.get(archive.cover)}:{}),title:plan.title,body:rendered.innerHTML,markdown,source:{platform:'markdown'},targets:[],modified:Date.now()}
+  return {id:'source-'+crypto.randomUUID(),...(cover?{cover:urls.get(cover)}:{}),title:plan.title,...(plan.excerpt!==undefined?{excerpt:plan.excerpt}:{}),body:rendered.innerHTML,markdown,source:{platform:plan.obsidian?'obsidian':'markdown'},targets:[],modified:Date.now()}
 }

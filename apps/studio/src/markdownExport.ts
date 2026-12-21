@@ -2,9 +2,10 @@ import {Zip,ZipPassThrough} from 'fflate'
 import {canRestoreFile,digest,filePath,matchesAsset,openFileCache,originalName} from './articleFiles'
 import {articleResources} from './editorResources'
 import {linkDestination,markdownParser} from './markdown'
+import {archiveAssets,markdownBytes,markdownHeader,pictureBytes} from './markdownMetadata'
 import {payloadLimit} from './storedArchive'
 
-type Snapshot={title:string,source:string,cover?:string,images:Map<string,string>}
+type Snapshot={title:string,source:string,excerpt?:string,cover?:string,images:Map<string,string>}
 type Progress=(message:string)=>void
 export const formats:Record<string,string>={
   'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','image/avif':'avif','image/bmp':'bmp',
@@ -101,6 +102,9 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
     }
   }
   const tree=markdownParser.parse(source)
+  const resources=articleResources(source,tree)
+  const embedded=resources.filter(item=>item.html&&item.address)
+  let pos=0
   const standalone=new Map<number,{from:number,to:number,url:string}>()
   tree.iterate({enter(node){
     if(node.name==='URL'){
@@ -113,15 +117,24 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       return
     }
     if(node.name!=='HTMLBlock'&&node.name!=='HTMLTag')return
-    const html=source.slice(node.from,node.to)
+    // Check all local references except the exact image attributes that
+    // will be rewritten below. Other HTML links still cannot be exported.
+    let start=node.from,html=''
+    while(pos<embedded.length&&embedded[pos].from<node.to){
+      const item=embedded[pos++]
+      html+=source.slice(start,item.from+item.address!.from)
+      start=item.from+item.address!.to
+    }
+    html+=source.slice(start,node.to)
     if(/\b(?:src|href)\s*=\s*["']?(?:\/_linkgo\/|linkgo-image\/|blob:|\/assets\/city-walk\.webp)/i.test(html)||
       [...html.matchAll(/\b(?:src|href)\s*=\s*["']?([^\s"'<>]+)/gi)].some(match=>filePath(match[1]))){
       throw new Error('请先把 HTML 中的本地文件改为 Markdown 图片或链接后再导出。')
     }
   }})
-  for(const item of articleResources(source,tree))collect(item.url,item.label||'正文图片')
+  for(const item of resources)collect(item.url,item.label||'正文图片')
   for(const {url} of standalone.values())collect(url,'正文附件')
   if(cover)collect(cover,'封面')
+  const warnings:string[]=[]
   const zip=assets.size?archive(signal):undefined
   const paths=new Map<string,string>()
   if(zip){
@@ -140,6 +153,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       if(image&&(!type.startsWith('image/')||!formats[type])){
         throw new Error('「'+label.slice(0,50)+'」的图片格式暂不支持导出。')
       }
+      if(image&&blob.size>pictureBytes&&!warnings.length)warnings.push('单张图片超过 24 MB')
       const name=(src===coverSrc?'cover':'assets/file-'+index)+'.'+extension(blob,label)
       await zip.add(name,blob)
       paths.set(src,name)
@@ -148,9 +162,23 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   // Edit only the destination nodes. Code examples and remote URLs are literal.
   let cursor=0
   // Backslash-escaped brackets can be parsed as math delimiters on import.
-  const heading=title.replace(/[\r\n]/g,' ').replace(/[\\[\]*_\x60<>~&|#$]/g,c=>'&#'+c.charCodeAt(0)+';')
-  const parts:string[]=title?['# '+heading+'\n\n']:[]
+  // GFM autolinks turn URLs/emails into anchors, causing import to treat
+  // the exported title as an authored heading and prepend it to the body.
+  const heading=title.replace(/[\r\n]/g,' ').replace(/[\\[\]*_\x60<>~&|#$.@:]/g,c=>'&#'+c.charCodeAt(0)+';')
+  const parts=[markdownHeader(snapshot.excerpt,!title)]
+  if(title)parts.push('# '+heading+'\n\n')
+  pos=0
   if(paths.size)tree.iterate({enter(node){
+    if(node.name==='HTMLBlock'){
+      while(pos<embedded.length&&embedded[pos].from<node.to){
+        const item=embedded[pos++]
+        const path=paths.get(resolve(item.url))
+        if(!path)continue
+        parts.push(source.slice(cursor,item.from+item.address!.from),path)
+        cursor=item.from+item.address!.to
+      }
+      return false
+    }
     if(node.name!=='URL')return
     const url=source.slice(node.from,node.to).replace(/^<(.+)>$/,'$1')
     const parent=node.node.parent
@@ -168,9 +196,14 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   }})
   parts.push(source.slice(cursor))
   const markdown=new Blob(parts,{type:'text/markdown;charset=utf-8'})
-  if(!zip)return {filename:base+'.md',blob:markdown}
+  if(markdown.size>markdownBytes)warnings.push('正文文件超过 5 MB')
+  // Keep Markdown downloads available for other editors. Only advertise
+  // a restorable backup when the workbench can read the output itself.
+  const warning=warnings.length?warnings.join('，')+'，无法直接导回工作台。需要完整恢复时请用文章库备份。':
+    assets.size>archiveAssets?'素材超过 10000 个，导回工作台时请先解压，再选择文章目录。':undefined
+  if(!zip)return {filename:base+'.md',blob:markdown,warning}
   await zip.add(base+'.md',markdown)
-  return {filename:base+'.zip',blob:zip.finish()}
+  return {filename:base+'.zip',blob:zip.finish(),warning}
 }
 
 export function downloadMarkdown({blob,filename}:{blob:Blob,filename:string}){

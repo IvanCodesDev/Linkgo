@@ -26,8 +26,20 @@ function articleCopy(value:Saved):Saved{
   if(modified!==undefined&&Number.isSafeInteger(modified)&&Math.abs(modified)<=8.64e15)article.modified=modified
   if(cover&&!filePath(cover)&&cover!=='/assets/city-walk.webp'&&
     !/^(https?:\/\/|data:image\/(?:png|webp|jpe?g|gif|avif|bmp)[;,])/i.test(cover))throw new Error(invalid)
-  if(source?.platform==='markdown')article.source={platform:'markdown'}
-  else if(source&&typeof source.url==='string'){
+  if(value.variants!==undefined){
+    if(!value.variants||typeof value.variants!=='object'||Array.isArray(value.variants))throw new Error(invalid)
+    article.variants={}
+    for(const [id,v] of Object.entries(value.variants)){
+      if(!known.has(id)||!v||typeof v!=='object'||Array.isArray(v)||
+        [v.title,v.excerpt,v.cover].some(field=>field!==undefined&&typeof field!=='string')||
+        v.cover&&!filePath(v.cover)&&v.cover!=='/assets/city-walk.webp'&&!/^https?:\/\//i.test(v.cover))throw new Error(invalid)
+      article.variants[id]={title:v.title,excerpt:v.excerpt,cover:v.cover}
+    }
+  }
+  if(source?.platform==='markdown'||source?.platform==='obsidian')article.source={platform:source.platform}
+  else if(source?.platform==='notion'&&typeof source.url==='string'&&/^https:\/\/www\.notion\.so\/[a-f0-9]{32}$/.test(source.url)){
+    article.source={platform:'notion',url:source.url}
+  }else if(source&&typeof source.url==='string'){
     const info=articleSource(source.url)
     if(info&&info.platform===source.platform)article.source=info
   }
@@ -176,6 +188,8 @@ function remap(article:Saved,resolve:(path:string)=>string):Saved{
   }
   const draft={...article}
   if(draft.cover)draft.cover=restored(draft.cover)
+  if(article.variants)draft.variants=Object.fromEntries(Object.entries(article.variants).map(([id,v])=>
+    [id,{...v,cover:v.cover?restored(v.cover):v.cover}]))
   function html(text:string){
     if(!text.includes('/_linkgo/files/'))return text
     const content=document.createElement('template')

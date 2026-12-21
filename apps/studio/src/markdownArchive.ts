@@ -1,5 +1,6 @@
 import {archiveLimit,storedArchive} from './storedArchive'
 import {formats} from './markdownExport'
+import {archiveAssets,pictureBytes} from './markdownMetadata'
 import {inspectMarkdown} from './markdownImport'
 import {linkDestination,markdownParser} from './markdown'
 
@@ -52,7 +53,7 @@ export async function inspectArchive(file:File,signal:AbortSignal,progress?:(per
   if(file.size>archiveLimit)throw new Error('大于 256 MB 的备份请先解压，再选择文章目录。')
   let entries
   try{
-    entries=await storedArchive(file,signal,1000,name=>{
+    entries=await storedArchive(file,signal,archiveAssets+1,name=>{
       if(name==='linkgo-library.json'||/^files\/\d+$/.test(name))throw new Error(library)
       if(!documentName.test(name)&&!asset.test(name)&&!cover.test(name))throw new Error(invalid)
     },true,progress)
@@ -75,7 +76,7 @@ async function planBackup(byName:Map<string,File>,doc:string,coverName:string|un
   if(!supplements&&plan.missing.length)throw new Error('备份中缺少正文图片，请重新导出或解压后补选。')
   const image=coverName?byName.get(coverName):undefined
   if(image&&!image.size)throw new Error('封面文件为空，请检查备份。')
-  if(image&&image.size>24*1024*1024)throw new Error('封面超过 24 MB，请压缩后再试。')
+  if(image&&image.size>pictureBytes)throw new Error('封面超过 24 MB，请压缩后再试。')
   const links:{from:number,to:number,file:File}[]=[]
   const attachments=new Set<File>()
   const obsolete=new Set(plan.obsolete.map(item=>item.from))
