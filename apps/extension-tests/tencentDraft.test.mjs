@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {runInNewContext} from 'node:vm'
-import {communityDraft,markdownForm} from '../extension/communityDraft.js'
+import {communityDraft,markdownForm,openTencentCard} from '../extension/communityDraft.js'
 import {imageDigest} from '../extension/uploadCache.js'
 
 test('Tencent only accepts the pinned editor and author, even when a redirect shows the same text',async t=>{
@@ -202,7 +202,7 @@ for(const scenario of ['normal','interrupted','blank readback'])test('Tencent pr
   t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
   const message={platform:'tencent',taskId:'test',title:'图文验收',
     markdown:'## 图片\n\n![1](assetA)\n\n### 第二张\n\n![2](assetB)',
-    images:['assetA','assetB'].map(marker=>({marker,source:'data:image/png;base64,AA=='}))}
+    images:['assetA','assetB'].map(marker=>({marker,source:'data:image/png;base64,'+btoa(marker)}))}
   const ids=[]
   assert.equal((await communityDraft(message,()=>{},undefined,async id=>{
     assert.equal(count,interrupted?2:1)
@@ -237,6 +237,93 @@ test('Tencent uses paste only without a matching picker, and leaves restored dra
   assert.match((await e.run('image')).error,/停止写入/)
   assert.equal(e.body,'已恢复的正文')
   assert.deepEqual(e.events,['paste'])
+})
+
+test('Tencent rejects long titles before preparing any files',async()=>{
+  const e=editor()
+  e.field.maxLength=2
+  assert.match((await e.run('ready','标题很长')).error,/标题超过/)
+  assert.equal((await e.run('ready','标题')).ready,true)
+  assert.deepEqual(e.events,[])
+})
+
+test('Tencent drawer distinguishes a genuinely missing draft from a partial list or loading error',async()=>{
+  const entry='https://cloud.tencent.com/developer/article/write-new'
+  const element=(textContent,extra)=>({textContent,getClientRects:()=>[1],children:[],...extra})
+  async function run(count,rows){
+    let opened=false
+    const button=element('草稿箱（'+count+'）',{click(){opened=true}})
+    const fn=runInNewContext('('+openTencentCard.toString()+')',{
+      URL,setTimeout:fn=>queueMicrotask(fn),
+      document:{querySelectorAll:()=>opened?[button,...rows]:[button]}
+    })
+    return fn('同名')
+  }
+  function link(name,id){
+    const el=element(name,{tagName:'A',href:entry+'?draftId='+id,closest:()=>el})
+    return el
+  }
+  assert.match((await run(0,[element('加载失败')])).error,/尚未完整加载/)
+  assert.equal((await run(0,[element('暂无草稿')])).missing,true)
+  assert.match((await run(2,[link('其他',1),link('其他',1)])).error,/尚未完整加载/)
+  assert.equal((await run(2,[link('其他',1),link('其他',2)])).missing,true)
+  assert.match((await run(2,[link('同名',1),link('同名',2)])).error,/多篇同名/)
+  const nested=link('同名',3)
+  nested.children=[element('同'),element('名')]
+  assert.equal((await run(2,[nested])).url,nested.href)
+})
+
+test('Tencent checks the current form after debounce, before saving',async()=>{
+  const e=editor()
+  e.field.blur=()=>{e.body='刚恢复的另一篇文章'}
+  const result=await e.run('write','原稿','原文')
+  assert.match(result.error,/稿件已变化/)
+  assert.equal(e.body,'刚恢复的另一篇文章')
+  assert.deepEqual(e.events,[])
+})
+
+for(const interruption of ['navigation','empty response','closed writer'])
+test('Tencent verifies a lost write reply before binding that draft: '+interruption,async t=>{
+  const entry='https://cloud.tencent.com/developer/article/write-new'
+  const url=entry+'?draftId=demo_42'
+  const key='community:tencent:lost-write',store={},ids=[]
+  let current=entry,match=false,writes=0
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  globalThis.chrome={
+    storage:{local:{get:async()=>store,set:async data=>Object.assign(store,data)}},
+    tabs:{create:async tab=>{current=tab.url;return {id:1}},get:async()=>{
+      if(!current)throw Error('Tab closed')
+      return {url:current}
+    },remove:async()=>{}},
+    scripting:{executeScript:async({func,args})=>{
+      if(func!==markdownForm)return [{result:{url}}]
+      if(args[1]==='write'){
+        writes++
+        current=interruption==='closed writer'?null:url
+        if(interruption==='empty response')return [{}]
+        throw Error('Frame removed')
+      }
+      if(args[1]==='verify'){
+        assert.equal(args[3],'正文')
+        return [{result:{verified:match,account:'42'}}]
+      }
+      return [{result:{ready:true,account:'42'}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome})
+  const job={platform:'tencent',taskId:'lost-write',title:'原稿',markdown:'正文',images:[]}
+  const run=options=>communityDraft({...job,...options},()=>{},undefined,id=>ids.push(id))
+  await assert.rejects(run(),/核对.*草稿箱/)
+  assert.deepEqual(ids,[])
+  assert.equal(store[key].writing,true)
+  assert.equal(store[key].url,undefined)
+  await assert.rejects(run({confirmedNoDraft:true}),/核对.*草稿箱/)
+  match=true
+  assert.deepEqual(await run({confirmedNoDraft:true}),{url})
+  assert.deepEqual(ids,['demo_42'])
+  assert.equal(writes,1)
+  assert.equal(store[key].url,url)
+  assert.equal(store[key].writing,undefined)
 })
 
 test('Tencent refuses previews, ambiguous inserts and non-image text without clearing the editor',async()=>{
@@ -297,13 +384,102 @@ test('Tencent accepts two signed URLs in one destination only for an identical C
   }
 })
 
+test('Tencent reuses identical photo bytes within the article but renews expired or corrupt checkpoints',async t=>{
+  const entry='https://cloud.tencent.com/developer/article/write-new'
+  const url=entry+'?draftId=398'
+  const source='data:image/png;base64,AA=='
+  const digest=await imageDigest(source)
+  const owner=await imageDigest('tencent:123')
+  const store={}
+  const cdn='https://example.org/upload.png'
+  let uploads=0,saved=false,expected
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  globalThis.FileReader=class{readAsDataURL(){this.result=source;this.onload()}}
+  globalThis.chrome={
+    storage:{local:{get:async()=>store,set:async data=>Object.assign(store,data)}},
+    tabs:{create:async()=>({id:1}),get:async()=>({url:saved?url:entry}),remove:async()=>{}},
+    scripting:{executeScript:async({args})=>{
+      if(args[1]==='image'){
+        uploads++
+        return [{result:{url:cdn}}]
+      }
+      if(args[1]==='write'||args[1]==='verify')assert.equal(args[3],expected)
+      if(args[1]==='write')saved=true
+      return [{result:{account:'123',verified:true}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
+  const images=['coverA','pictureB'].map(marker=>({marker,source}))
+  const markdown='![封面](coverA)\n\n## 章节\n\n![示例](pictureB)'
+  for(const [index,prior] of ['invalid',cdn+'?q-sign-time=1%3B2',cdn+'?q-key-time=bad',cdn+'?q-sign-time=123%3B9999999999'].entries()){
+    const taskId='duplicate'+index,key='community:tencent:'+taskId
+    const reusable=index===3
+    const link=reusable?prior:cdn
+    expected=markdown.replace('coverA',link).replace('pictureB',link)
+    store[key]={owner,pendingUrls:[prior],digests:[digest],startedAt:Date.now()}
+    uploads=0
+    saved=false
+    assert.deepEqual(await communityDraft({platform:'tencent',taskId,title:'复用',images,markdown},()=>{}),{url})
+    assert.equal(uploads,reusable?0:1)
+    assert.deepEqual(store[key].urls,[link,link])
+  }
+})
+
+for(const fault of ['expired','before save','unloaded','missing','rejected','always stale'])test('Tencent checks link validity and editor transport before writing: '+fault,async t=>{
+  const entry='https://cloud.tencent.com/developer/article/write-new'
+  const url=entry+'?draftId=48'
+  const records={},uploads=[],writes=[]
+  let now=1800000000000
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  const images=['assetA','assetB','assetC'].map((marker,i)=>({marker,source:'data:image/png;base64,'+btoa(String(i%2))}))
+  const article={platform:'tencent',title:'有效期',taskId:'slow',images,markdown:images.map(i=>'![]('+i.marker+')').join('\n')}
+  const first='https://example.com/1',second='https://example.com/2'
+  const current='![]('+first+')\n![]('+second+')\n![]('+first+')'
+  globalThis.FileReader=class{async readAsDataURL(blob){this.result='data:image/png;base64,'+btoa(await blob.text());this.onload()}}
+  globalThis.chrome={
+    storage:{local:{get:async()=>structuredClone(records),set:async data=>Object.assign(records,structuredClone(data))}},
+    tabs:{create:async()=>({id:1}),get:async()=>({url:writes.length?url:entry}),remove:async()=>{}},
+    scripting:{executeScript:async({args})=>{
+      const [,mode,,body,data]=args
+      if(mode==='image'){
+        const index=atob(data.split(',')[1])
+        uploads.push(index)
+        if(fault==='always stale')return [{result:{url:first+'?q-key-time=123%3B456'}}]
+        if(['expired','before save'].includes(fault)&&uploads.length===1)return [{result:{url:first+'?q-sign-time=123%3B1800000090'}}]
+        if(uploads.length===2){
+          if(fault==='expired')now+=90000
+          if(fault==='unloaded')throw Error('Frame with ID 0 was removed.')
+          if(fault==='missing')return []
+          if(fault==='rejected')return [{result:{error:'图片过大'}}]
+        }
+        return [{result:{url:index==='0'?first:second}}]
+      }
+      if(mode==='ready'&&fault==='before save'&&uploads.length===2)now+=90000
+      if(mode==='write')writes.push(body)
+      if(mode==='verify')assert.equal(body,current)
+      return [{result:{account:'123',verified:true}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
+  if(fault==='always stale'||fault==='rejected'){
+    await assert.rejects(communityDraft(article,()=>{}),fault==='always stale'?/有效的图片链接/:/图片过大/)
+    assert.equal(writes.length,0)
+    assert.equal(uploads.length,2)
+    return
+  }
+  assert.deepEqual(await communityDraft(article,()=>{}),{url})
+  assert.deepEqual(uploads,['expired','before save'].includes(fault)?['0','1','0']:['0','1','1'])
+  assert.deepEqual(writes,[current])
+})
+
 test('Tencent resumes separate failures at 4 and 7 without restarting or creating twice',async t=>{
   let image=0,opens=0,writes=0
   const attempts=[],pages=[],storage={}
   const entry='https://cloud.tencent.com/developer/article/write-new'
   const url=entry+'?draftId=123'
-  globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,AA==';this.onload()}}
-  const images=Array.from({length:11},(_,i)=>({marker:'asset'+i+'end',source:'data:image/png;base64,AA=='}))
+  globalThis.FileReader=class{async readAsDataURL(blob){this.result='data:image/png;base64,'+btoa(await blob.text());this.onload()}}
+  const images=Array.from({length:11},(_,i)=>({marker:'asset'+i+'end',source:'data:image/png;base64,'+btoa(String(i))}))
   const expected=images.map((_,i)=>'![](https://example.com/'+(i+1)+')').join('\n')
   globalThis.chrome={
     tabs:{create:async tab=>{pages.push(tab);return {id:++opens}},get:async()=>({url:writes?url:entry}),remove:async()=>{}},

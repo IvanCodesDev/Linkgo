@@ -1,0 +1,238 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
+import {deliveryStatus,startDelivery} from '../extension/deliveryJobs.js'
+import {csdnDraft,csdnEditor} from '../extension/csdn.js'
+import {huaweiDraft,huaweiEditor} from '../extension/huaweiDraft.js'
+
+const origin='http://localhost:5176'
+const title='重开校验',excerpt='这段是简介',body='## 原文\n\n    code()\n\n末段'
+const id='1234567890123456789'
+const sha=values=>createHash('sha256').update(JSON.stringify(values)).digest('hex')
+const platforms=[
+  ['csdn',csdnDraft,'https://editor.csdn.net/md/?articleId='+id],
+  ['huawei',huaweiDraft,'https://huaweicloud.atomgit.com/creator/post?type=article&id='+id]
+]
+function fixture(t,execute){
+  const records={},opens=[],tabs=new Map()
+  const native=setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>native(fn,[250,300,600,1200].includes(ms)?1:ms,...args))
+  t.mock.method(globalThis,'fetch',()=>assert.fail('Unexpected network'))
+  globalThis.chrome={
+    storage:{local:{
+      get:async k=>({[k]:structuredClone(records[k])}),
+      set:async changes=>Object.assign(records,structuredClone(changes))
+    }},
+    tabs:{
+      async create({url,active}){
+        assert.equal(active,false)
+        const tab={id:opens.push(url),url,status:'complete'}
+        tabs.set(tab.id,tab)
+        return tab
+      },
+      get:async key=>tabs.get(key),
+      update:async(key,patch)=>Object.assign(tabs.get(key),patch),
+      remove:async key=>tabs.delete(key)
+    },
+    scripting:{executeScript:async({func,args})=>[{result:await execute(func,...args)}]}
+  }
+  t.after(()=>delete globalThis.chrome)
+  return {records,opens,tabs}
+}
+
+for(const [platform,deliver,url] of platforms){
+  test(platform+' survives two failed readbacks and an obsolete retry without storing the body or submitting twice',async t=>{
+    const calls=[]
+    const job={platform,taskId:platform+'-lost',title,excerpt,markdown:body.replaceAll('\n','\r\n'),html:'<p>原文</p>',images:[]}
+    const key=['delivery',origin,platform,job.taskId].join(':')
+    const digest=sha(platform==='huawei'?[title,body,'']:[title,body])
+    let reads=0
+    const {records,opens,tabs}=fixture(t,(func,action,payload)=>{
+      calls.push(action)
+      if(action==='ready')return {ready:true}
+      if(action==='save')return {id}
+      assert.equal(action,'verify')
+      assert.equal(func,platform==='csdn'?csdnEditor:huaweiEditor)
+      assert.equal(payload.bodyDigest,digest)
+      assert.equal(payload.markdown,undefined)
+      assert.equal(records[key].bodyDigest,digest)
+      assert.equal(records[key].receiptId,id)
+      assert.equal(payload.id,id)
+      assert.equal(payload.excerpt,excerpt)
+      if(++reads<3)throw Error('interrupted')
+      return {verified:true,excerptMismatch:true}
+    })
+    async function run(attempt,options){
+      await startDelivery({...job,attempt,...options},origin,deliver)
+      return t.waitFor(async()=>{
+        const {result}=await deliveryStatus(job,origin)
+        assert.ok(result)
+        return result
+      },{timeout:3000,interval:5})
+    }
+    const first=await run('send')
+    assert.equal(first.hasDraftId,true)
+    assert.equal(records[key].bodyDigest,digest)
+    assert.doesNotMatch(JSON.stringify(records),/原文|重开校验|这段是简介|code\(\)/)
+    const stale={receiptId:'99999',bodyDigest:'d'.repeat(64),markdown:'',images:[{marker:'missing',source:'expired'}]}
+    assert.equal((await run('read',{...stale,verifyOnly:true,requireDraftId:true})).hasDraftId,true)
+    const recovered=await run('retry',{...stale,confirmedNoDraft:true})
+    assert.deepEqual(recovered,{url,excerptMismatch:true})
+    assert.equal(records[key].bodyDigest,undefined)
+    assert.equal(calls.filter(action=>action==='save').length,1)
+    assert.equal(calls.filter(action=>action==='upload'||action==='image').length,0)
+    assert.equal(reads,3)
+    if(platform==='huawei')assert.deepEqual(opens.slice(1),[url,url])
+    assert.equal(tabs.size,0)
+  })
+  test(platform+' cannot verify a numbered draft without a matching worker checkpoint',async t=>{
+    const {opens,records}=fixture(t,()=>assert.fail('No script expected'))
+    const job={platform,taskId:'invalid',title,verifyOnly:true,requireDraftId:true,receiptId:id,bodyDigest:'a'.repeat(64)}
+    await assert.rejects(startDelivery(job,origin,deliver),/草稿编号/)
+    records[['delivery',origin,platform,job.taskId].join(':')]={receiptId:id,result:{error:'failed'}}
+    await assert.rejects(startDelivery(job,origin,deliver),/校验记录/)
+    assert.equal(opens.length,0)
+  })
+}
+
+test('old CSDN image receipts can be checked without reading the original image files',async t=>{
+  const url='https://i-blog.csdnimg.cn/direct/image.png?a=b&n=1'
+  const payload={taskId:'compatibility',title,markdown:'![图](IMG1)\n![图](IMG2)',html:'',images:[
+    {marker:'IMG1',source:'missing'},{marker:'IMG2',source:'missing'}
+  ]}
+  const expected=sha([title,payload.markdown.replace(/IMG\d/g,url)])
+  const actions=[]
+  const {records}=fixture(t,(_,action,message)=>{
+    actions.push(action)
+    if(action==='ready')return {ready:true}
+    assert.equal(message.bodyDigest,expected)
+    return {verified:true}
+  })
+  const key='csdn-draft:'+payload.taskId
+  for(const record of [{id,urls:[url]},{id,urls:[url,'https://example.org/bad']},{id,bodyDigest:'bad'}]){
+    records[key]=record
+    await assert.rejects(csdnDraft(payload,()=>{}),/不完整/)
+  }
+  assert.deepEqual(actions,[])
+  records[key]={id,urls:[url,url]}
+  let pin
+  const result=await csdnDraft(payload,()=>{},async (...args)=>{pin=args})
+  assert.deepEqual(pin,[id,undefined,expected])
+  assert.deepEqual(result,{url:platforms[0][2]})
+  assert.deepEqual(actions,['ready','verify'])
+})
+
+test('legacy port and one-shot delivery share modern Huawei and CSDN receipts, including after a disconnect',async t=>{
+  let receive,connect,failed=false
+  const noop={addListener(){}}
+  const actions=[]
+  const {tabs}=fixture(t,(_,action)=>{
+    actions.push(action)
+    if(action==='ready')return {ready:true}
+    if(action==='save')return {id}
+    if(action==='verify'&&failed)throw Error('lost connection')
+    return {verified:true}
+  })
+  Object.assign(chrome.tabs,{onRemoved:noop,onUpdated:noop})
+  chrome.windows={onRemoved:noop}
+  chrome.runtime={onMessage:noop,onMessageExternal:{addListener:fn=>{receive=fn}},onConnectExternal:{addListener:fn=>{connect=fn}}}
+  await import('../extension/worker.js?compatibility')
+  const sender={origin,frameId:0}
+  const send=message=>new Promise(resolve=>receive(message,sender,resolve))
+  for(const [platform,,url] of platforms){
+    const job={platform,type:'distribute',taskId:'legacy-'+platform,title,excerpt,markdown:body,html:'<p>图文</p>',images:[]}
+    actions.length=0
+    failed=true
+    assert.ok((await send(job)).error)
+    assert.equal((await send({...job,type:'deliveryStatus'})).result.hasDraftId,true)
+    failed=false
+    const progress=[]
+    const result=await new Promise(resolve=>{
+      let post
+      connect({name:'linkgo-delivery',sender,onDisconnect:noop,onMessage:{addListener:fn=>{post=fn},removeListener(){}},
+        postMessage:message=>message.result?resolve(message.result):progress.push(message.progress)})
+      post(job)
+    })
+    assert.deepEqual(result,{url})
+    assert.ok(progress.length)
+    assert.deepEqual(await send(job),{url})
+    assert.equal(actions.filter(action=>action==='save').length,1)
+    assert.equal(tabs.size,0)
+  }
+})
+
+for(const outcome of ['matches','still different','lost response','changed body']){
+  test('CSDN rechecks an early description mismatch without saving twice: '+outcome,async t=>{
+    let writes=0,reads=0
+    const digest=sha([title,body])
+    const {tabs,opens}=fixture(t,(func,action,payload)=>{
+      assert.equal(func,csdnEditor)
+      if(action==='ready')return {ready:true}
+      if(action==='save'){
+        writes++
+        assert.equal(payload.excerpt,excerpt)
+        return {id}
+      }
+      assert.equal(action,'verify')
+      assert.deepEqual(payload,{id,title,excerpt,bodyDigest:digest})
+      if(++reads===1||outcome==='still different')return {verified:true,excerptMismatch:true}
+      if(outcome==='lost response')throw Error('offline')
+      return {verified:outcome==='matches'}
+    })
+    const delivery=csdnDraft({taskId:'new',title,excerpt,markdown:body,html:'<p>原文</p>'},()=>{})
+    if(outcome==='changed body')await assert.rejects(delivery,/核对草稿箱/)
+    else assert.deepEqual(await delivery,{url:platforms[0][2],...(outcome==='matches'?{}:{excerptMismatch:true})})
+    assert.equal(writes,1)
+    assert.equal(reads,2)
+    assert.equal(opens.length,1)
+    assert.equal(tabs.size,0)
+  })
+}
+
+test('CSDN readback checks the whole Markdown and leaves a manually edited summary alone',async t=>{
+  const data={title,article_id:id,description:excerpt,markdowncontent:body+'\r\n'}
+  const request=async options=>{
+    assert.equal(options.method,'GET')
+    assert.equal(options.params.id,id)
+    return {body:{data}}
+  }
+  const load=Object.assign(()=>({A:{request}}),{m:{58230:true}})
+  globalThis.location=new URL('https://editor.csdn.net/md/')
+  globalThis.window={webpackChunkcsdnEdit:{push:entry=>entry[2](load)}}
+  t.after(()=>{delete globalThis.location;delete globalThis.window})
+  const verify=()=>csdnEditor('verify',{title,id,excerpt,bodyDigest:sha([title,body])})
+  assert.deepEqual(await verify(),{verified:true})
+  delete data.description
+  assert.deepEqual(await verify(),{verified:true,excerptMismatch:true})
+  assert.deepEqual(await csdnEditor('verify',{title,id,markdown:body}),{verified:true})
+  data.description='保留作者编辑'
+  assert.deepEqual(await verify(),{verified:true,excerptMismatch:true})
+  for(const markdown of [body.replace('    ',''),body.replace('##','#'),body.replace('原文',''),undefined]){
+    data.markdowncontent=markdown
+    assert.equal((await verify()).verified,false)
+  }
+  assert.equal(data.description,'保留作者编辑')
+})
+
+test('Huawei checks the submitted title, Markdown and cover together even when the form changes while hashing',async t=>{
+  let now=0
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{now+=ms;queueMicrotask(fn)})
+  const cover='https://example.org/cover.png'
+  const fields={'input.title-input':{value:title},'.editor-card textarea[maxlength="200"]':{value:excerpt},
+    '.cover-preview img':{src:cover},'.md-editor .cm-content':{cmTile:{root:{view:{state:{doc:body}}}}}}
+  globalThis.location=new URL(platforms[1][2])
+  globalThis.document={querySelectorAll:()=>[{textContent:'存草稿'}],querySelector:key=>fields[key]}
+  t.after(()=>{delete globalThis.document;delete globalThis.location})
+  const verify=()=>huaweiEditor('verify',{id,title,excerpt,bodyDigest:sha([title,body,cover])})
+  assert.deepEqual(await verify(),{verified:true})
+  fields['.cover-preview img'].src=cover+'?changed'
+  assert.match((await verify()).error,/未能确认/)
+  fields['.cover-preview img'].src=cover
+  fields['.md-editor .cm-content'].cmTile.root.view.state.doc=body.replace('    ','')
+  assert.match((await verify()).error,/未能确认/)
+  fields['.md-editor .cm-content'].cmTile.root.view.state.doc=body
+  const pending=verify()
+  location.search='?type=article&id=234'
+  assert.match((await pending).error,/编号不匹配/)
+})

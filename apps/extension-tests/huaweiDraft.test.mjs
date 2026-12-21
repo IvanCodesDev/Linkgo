@@ -35,5 +35,12 @@ test('saves through the draft button and verifies Markdown, summary and separate
   const form={title:'测试',excerpt:'摘要',cover,markdown:'## 正文\n\n末段'}
   assert.deepEqual(await huaweiEditor('save',form),{id:'123'})
   assert.deepEqual(await huaweiEditor('verify',{...form,id}),{verified:true})
+  summary.value='平台生成的简介'
+  assert.deepEqual(await huaweiEditor('verify',{...form,id,excerpt:''}),{verified:true})
+  assert.deepEqual(await huaweiEditor('verify',{...form,id}),{verified:true,excerptMismatch:true})
+  assert.equal(summary.value,'平台生成的简介')
+  setTimeout(()=>{summary.value='摘\n要'},200)
+  assert.deepEqual(await huaweiEditor('verify',{...form,id,excerpt:'摘 要'}),{verified:true})
+  assert.match((await huaweiEditor('verify',{...form,id:'999'})).error,/编号不匹配/)
   assert.equal(draftClicks,1)
 })

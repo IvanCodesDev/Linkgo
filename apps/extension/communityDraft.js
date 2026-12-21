@@ -1,8 +1,9 @@
 import {withDraftTab} from './draftTabs.js'
+import {checkExcerpt,prepareExcerpt} from './draftExcerpt.js'
 import {draftLink} from './draftLinks.mjs'
 import {uploadCto} from './upload51cto.js'
 import {imageData} from './imageData.js'
-import {imageDigest} from './uploadCache.js'
+import {imageDigest,mediaLinkReady} from './uploadCache.js'
 import {readCtoBlock} from './ctoAccess.mjs'
 import {saveCtoDraft} from './save51cto.js'
 
@@ -14,6 +15,15 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 
 function editAddress(platform,value){
   try{return draftLink(platform,value).url}catch{return}
+}
+
+function reusableTencentImage(value){
+  if(typeof value!=='string'||!/^https:\/\//i.test(value)||/[\s<>\\]/.test(value))return false
+  try{
+    const url=new URL(value)
+    if(url.username||url.password||url.pathname==='/')return false
+    return mediaLinkReady(url)
+  }catch{return false}
 }
 
 async function pageCall(tab,platform,func,args){
@@ -52,6 +62,11 @@ async function pageCall(tab,platform,func,args){
       try{
         [run]=await chrome.scripting.executeScript({target,world:func===saveCtoDraft?'ISOLATED':'MAIN',func,args})
       }catch(error){
+        if(platform==='tencent'&&func===markdownForm&&args[1]==='write')
+          throw Object.assign(Error('腾讯云写入回执中断，请核对平台草稿箱'),{code:'TENCENT_WRITE_INTERRUPTED'})
+        if(platform==='tencent'&&func===markdownForm&&args[1]==='image'&&
+          /frame (?:with id \d+ )?(?:was |is )?removed|no tab with id|the tab was closed|document unloaded/i.test(error.message))
+          throw Object.assign(Error('上传图片时编辑页已关闭或重新加载'),{code:'TENCENT_IMAGE_TIMEOUT'})
         if(func===saveCtoDraft && args[0]==='save')throw new Error('51CTO 保存回执中断，尚未确认保存，请核对平台草稿箱')
         throw error
       }
@@ -61,9 +76,11 @@ async function pageCall(tab,platform,func,args){
         if(run?.result?.error)throw new Error(run.result.error)
         throw new Error('51CTO 写作页未完成加载，尚未提交正文')
       }
+      if(!run?.result&&platform==='tencent'&&func===markdownForm&&args[1]==='write')
+        throw Object.assign(Error('腾讯云未返回写入回执，请核对平台草稿箱'),{code:'TENCENT_WRITE_INTERRUPTED'})
       if(!run?.result || run.result.error){
         const error=new Error(run?.result?.error||'未收到编辑器回执，请核对平台草稿箱')
-        if(func===markdownForm&&args[1]==='image'&&run?.result?.retryImage)error.code='TENCENT_IMAGE_TIMEOUT'
+        if(platform==='tencent'&&func===markdownForm&&args[1]==='image'&&(!run?.result||run.result.retryImage))error.code='TENCENT_IMAGE_TIMEOUT'
         if(platform==='tencent'&&func===markdownForm&&args[1]==='verify'&&run?.result?.unloaded)error.code='TENCENT_UNLOADED'
         throw error
       }
@@ -183,6 +200,7 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
     return {error:label+' 草稿中尚未核对到完整标题和正文，请核对草稿箱'}
   }
   if(getTitle().trim()||getBody().trim())return {error:'编辑器已恢复其他稿件，已停止写入'}
+  if(mode==='ready'&&heading.maxLength>0&&title.length>heading.maxLength)return {error:'标题超过'+label+'长度限制'}
   if(mode==='ready'||mode==='probe')return {ready:true,...author()}
   if(mode==='image'){
     // Only this empty, extension-owned Markdown document is used for uploads.
@@ -315,7 +333,14 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
         visible(el)&&/^(存草稿|保存草稿|保存至草稿箱)$/.test(el.textContent.trim())&&
         !el.closest(':disabled,[aria-disabled=true],.disabled,[class*="is-disabled"]')&&
         getComputedStyle(el).pointerEvents!=='none'&&!el.querySelector(':disabled,[aria-disabled=true]'))
-      if(save){save.click();return {submitted:true}}
+      if(save){
+        // A delayed restore can replace the form while the save button is disabled.
+        locate()
+        if(!heading||(!cm&&!field)||getTitle()!==title||!matchesBody())
+          return {error:'腾讯云保存前稿件已变化，已停止操作，请核对平台草稿箱'}
+        save.click()
+        return {submitted:true}
+      }
       await sleep(250)
     }
     return {error:'腾讯云已接收正文，存草稿按钮未启用，请核对平台草稿箱'}
@@ -331,13 +356,15 @@ function findSavedLink(title){
   return addresses.length===1?{url:addresses[0]}:{}
 }
 
-async function openTencentCard(title){
+export async function openTencentCard(title){
   const sleep=ms=>new Promise(r=>setTimeout(r,ms))
   const visible=el=>el.getClientRects().length>0
-  let opened=false
+  let opened=false,complete=false
+  const counter=/^草稿箱\s*[（(]\s*(\d+)\s*[）)]$/
   for(let i=0;i<32;i++){
     const nodes=[...document.querySelectorAll('a,button,span,div,p,li')].filter(visible)
-    const titles=nodes.filter(el=>el.children.length===0&&el.textContent.trim()===title)
+    const titles=nodes.filter(el=>el.textContent.trim()===title&&
+      ![...el.children].some(child=>visible(child)&&child.textContent.trim()===title))
     if(titles.length>1)return {error:'腾讯云草稿箱有多篇同名文章，请核对平台草稿箱'}
     if(titles.length===1){
       const link=titles[0].closest('a[href]')
@@ -358,16 +385,23 @@ async function openTencentCard(title){
       }
       return {selected:true}
     }
+    const trigger=nodes.find(el=>el.children.length<4&&counter.test(el.textContent.trim()))
     if(!opened){
-      const trigger=nodes.find(el=>/^草稿箱\s*[（(]\s*\d+\s*[）)]$/.test(el.textContent.trim())&&el.children.length<4)
       if(trigger){trigger.click();opened=true}
+    }else{
+      // An opened drawer can still be loading or showing a network error.
+      // Absence is useful only after a complete list or an explicit empty state.
+      const count=trigger?Number(counter.exec(trigger.textContent.trim())[1]):undefined
+      const links=nodes.filter(el=>el.tagName==='A'&&el.textContent.trim()&&/^https:\/\/(?:developer\.)?cloud\.tencent\.com\/(?:developer\/)?article\/write-new\/?\?.*\bdraftId=[\w-]+/.test(el.href))
+      const ids=new Set(links.map(el=>new URL(el.href).searchParams.get('draftId')).filter(Boolean))
+      complete=count>0?ids.size===count:nodes.some(el=>/^(?:暂无草稿|暂无草稿内容|草稿箱为空|还没有草稿)[。～~]?$/.test(el.textContent.trim()))
     }
     await sleep(250)
   }
-  return {error:'腾讯云草稿箱中未找到这个标题，请核对平台草稿箱'}
+  return complete?{missing:true}:{error:'腾讯云草稿列表尚未完整加载，请核对平台草稿箱'}
 }
 
-export async function communityDraft({platform,title,markdown,excerpt,images,taskId,verifyOnly,receiptId,requireDraftId},report,writer,recordId){
+export async function communityDraft({platform,title,markdown,excerpt,images,taskId,verifyOnly,receiptId,requireDraftId,confirmedNoDraft},report,writer,recordId){
   const site=sites[platform]
   const key='community:'+platform+':'+taskId
   let receipt=(await chrome.storage.local.get(key))[key]
@@ -395,6 +429,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
           if(!result.account)throw Error('暂时无法核对腾讯云原账号，请稍后重试')
           if(receipt.owner!==await fingerprint(result.account))throw Error(switched)
         }
+        return {url,...await checkExcerpt(tab,current.url,title,excerpt)}
       }
       return {url}
     })
@@ -419,7 +454,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     if(existing)return verify(existing,applyImages(restore(urls)))
     if(!verifyOnly)throw new Error('原草稿地址无效，请先核对平台草稿箱')
   }
-  async function recover(urls){
+  async function recover(urls,allowMissing=false){
     const list=platform==='51cto'?'https://blog.51cto.com/creative-center/draft':site.entry
     const findInList=async tab=>{
       if(platform==='tencent'){
@@ -428,6 +463,10 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
       }
       for(let i=0;i<25;i++){
         const found=await pageCall(tab,platform,platform==='tencent'?openTencentCard:findSavedLink,[title])
+        if(platform==='tencent'&&found.missing){
+          if(allowMissing)return null
+          throw Error('腾讯云草稿箱中未找到这个标题，请核对平台草稿箱')
+        }
         const address=found.url&&editAddress(platform,found.url)
         if(address)return address
         if(found.selected){
@@ -444,6 +483,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
       throw new Error(site.name+' 草稿箱中未找到本次稿件的编辑链接，请核对平台草稿箱')
     }
     const url=platform==='51cto'&&verifyOnly&&writer?await findInList(writer):await withDraftTab(list,findInList)
+    if(url===null)return null
     if(!urls||urls.length!==embedded.length)throw new Error('已找到同名编辑页，缺少本次上传图片的记录，请核对平台草稿箱')
     const confirmed=await verify(url,applyImages(restore(urls)))
     // A matching card alone is not a receipt. Only pin a recovered ID
@@ -453,11 +493,17 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     return confirmed
   }
   if(verifyOnly)return recover(receipt?.urls??(embedded.length?null:[]))
+  if(platform==='tencent'&&receipt?.writing){
+    report(34,'重新查找腾讯云原稿')
+    const found=await recover(receipt.urls,confirmedNoDraft===true)
+    if(found)return found
+  }
   let failedImage=-1
+  let writing=false
   const work=async (tab,preferPaste=false)=>{
     report(34,'打开'+site.name+'写作页')
     const checkEditor=()=>platform==='51cto'?pageCall(tab,platform,saveCtoDraft,['ready',title]):
-      pageCall(tab,platform,markdownForm,[platform,'ready','','','',false,!!receipt?.owner])
+      pageCall(tab,platform,markdownForm,[platform,'ready',title,'','',false,!!receipt?.owner])
     const ready=await checkEditor()
     const owner=await fingerprint(ready.account)
     if(receipt?.owner&&receipt.owner!==owner)throw new Error(switched)
@@ -467,12 +513,19 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
       receipt={owner}
       await chrome.storage.local.set({[key]:receipt})
     }
-    const fresh=receipt?.digests&&Date.now()-receipt.startedAt<30*60*1000
+    const age=Date.now()-receipt?.startedAt
+    const fresh=receipt?.digests&&age>=0&&age<30*60*1000
     // If the editor exposes no account, only continue within this active
     // Tencent upload attempt. A later manual retry may be a different user.
     const resume=fresh&&(owner||preferPaste)
     const urls=[],digests=[]
+    const resolved=new Map()
     const prior=resume&&(receipt.pendingUrls||receipt.urls)
+    if(platform==='tencent'&&Array.isArray(prior)&&Array.isArray(receipt.digests)&&owner===receipt.owner){
+      for(const [i,link] of prior.entries()){
+        if(receipt.digests[i]&&reusableTencentImage(link))resolved.set(receipt.digests[i],link)
+      }
+    }
     const startedAt=resume?receipt.startedAt:Date.now()
     for(const [i,image] of embedded.entries()){
       const position=(i+1)+'/'+embedded.length
@@ -483,7 +536,14 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
         // order, changed source or expired Tencent URL must not reuse a slot.
         const digest=await imageDigest(data)
         digests.push(digest)
-        if(prior?.[i]&&receipt.digests[i]===digest&&owner===receipt.owner){
+        if(platform==='tencent'){
+          const cached=resolved.get(digest)
+          if(reusableTencentImage(cached)){
+            report(percent,'复用已上传图片 '+position)
+            urls.push(cached)
+            continue
+          }
+        }else if(prior?.[i]&&receipt.digests[i]===digest&&owner===receipt.owner){
           const link=new URL(prior[i])
           const expires=link.searchParams.get('q-sign-time')?.split(';')[1]
           if(link.protocol==='https:'&&!link.username&&!link.password&&(!expires||Number(expires)*1000>Date.now()+60000)){
@@ -496,6 +556,9 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
         const uploaded=platform==='51cto'?await pageCall(tab,platform,uploadCto,[data,i]):
           await pageCall(tab,platform,markdownForm,[platform,'image','','',data,preferPaste])
         preferPaste=false
+        if(platform==='tencent'&&!reusableTencentImage(uploaded.url))
+          throw Object.assign(Error('未取得有效的图片链接'),{code:'TENCENT_IMAGE_TIMEOUT'})
+        if(platform==='tencent')resolved.set(digest,uploaded.url)
         urls.push(uploaded.url)
         if(owner||platform==='tencent')await chrome.storage.local.set({[key]:{pendingUrls:[...urls],digests:[...digests],startedAt,owner}})
       }catch(error){
@@ -504,9 +567,18 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
         throw Object.assign(new Error('腾讯云第 '+(i+1)+'/'+embedded.length+' 张图片上传失败：'+error.message),{code:error.code})
       }
     }
-    const body=applyImages(restore(urls))
     if(owner&&(await checkEditor()).account!==ready.account)throw new Error(switched)
-    await chrome.storage.local.set({[key]:{urls,digests,startedAt,owner}})
+    if(platform==='tencent'){
+      // A later occurrence may already have refreshed the same photo.
+      for(const [i,digest] of digests.entries())urls[i]=resolved.get(digest)
+      const stale=urls.findIndex(url=>!reusableTencentImage(url))
+      if(stale>=0){
+        failedImage=stale
+        throw Object.assign(Error('腾讯云第 '+(stale+1)+'/'+urls.length+' 张图片链接已过期，请重试此平台'),{code:'TENCENT_IMAGE_TIMEOUT'})
+      }
+    }
+    const body=applyImages(restore(urls))
+    await chrome.storage.local.set({[key]:{urls,digests,startedAt,owner,...(platform==='tencent'?{writing:true}:{})}})
     if(platform==='51cto'){
       report(85,'提交 51CTO 草稿')
       const saved=await pageCall(tab,platform,saveCtoDraft,['save',title,body,excerpt||''])
@@ -517,12 +589,24 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
       return {url:saved.url}
     }
     report(83,'写入'+site.name+'编辑器')
-    await pageCall(tab,platform,markdownForm,[platform,'write',title,body,''])
+    writing=true
+    let interrupted=false
+    try{
+      await prepareExcerpt(tab,site.entry,title,excerpt)
+      await pageCall(tab,platform,markdownForm,[platform,'write',title,body,''])
+    }catch(error){
+      if(error.code!=='TENCENT_WRITE_INTERRUPTED')throw error
+      interrupted=true
+      // A navigation can end the script immediately after the click. Search
+      // the original writer for its issued ID without injecting a second time.
+      report(88,'腾讯云写入回执中断，正在核对原稿')
+    }
     report(90,'等待'+site.name+'保存草稿')
     let url,fromCard=false
     for(let i=0;i<65&&!url;i++){
       await wait(500)
-      const page=await chrome.tabs.get(tab.id)
+      const page=await chrome.tabs.get(tab.id).catch(()=>null)
+      if(!page)return recover(urls)
       if(page.pendingUrl)continue
       url=page.url&&editAddress(platform,page.url)
       if(!url && i%6===5){
@@ -534,7 +618,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     if(!url)return recover(urls)
     // The editor itself can return its ID immediately, but a link found
     // by title could still be an older, unrelated draft.
-    const checked=fromCard?await verify(url,body):undefined
+    const checked=fromCard||interrupted?await verify(url,body):undefined
     await recordId?.(draftLink(platform,url).id)
     // The complete image mapping and author were persisted before writing.
     // If the final cache write fails, the job ID still identifies this page.
@@ -547,6 +631,10 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
   for(let attempt=0;;attempt++){
     try{return await withDraftTab(site.entry,tab=>work(tab,attempt>0))}
     catch(error){
+      if(writing){
+        if(!/核对.*草稿箱/.test(error.message))throw Error('腾讯云未确认保存，请核对平台草稿箱。'+error.message)
+        throw error
+      }
       // An earlier interrupted image must not consume a later image's retry.
       // Reopen only before submission and only if the checkpoint advanced.
       if(platform!=='tencent'||error.code!=='TENCENT_IMAGE_TIMEOUT'||failedImage<=previousFailure)throw error

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {runInNewContext} from 'node:vm'
 import test from 'node:test'
 import {distributeJuejin} from '../extension/juejinUpload.js'
 import {createJuejinDraft,fillJuejinEditor,juejinMath} from '../extension/juejinDraft.js'
@@ -31,7 +32,10 @@ function setup(t){
   const batch={writes,puts,commits,storage,progress,grants:0,tokens:0}
   const ok=data=>Response.json({err_no:0,data})
   const timeout=()=>{throw new DOMException('signal timed out','TimeoutError')}
-  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  // Shorten waits without moving the metadata deadline ahead of fulfilled
+  // Chrome API promises. Preserve normal timer cancellation as well.
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',cb=>timer(cb,0))
   t.mock.method(globalThis,'fetch',async(url,init)=>{
     const u=new URL(url)
     if(u.pathname.endsWith('/article_draft/create')){
@@ -67,7 +71,10 @@ function setup(t){
       commits.push(Uri)
       return Response.json({Result:{Results:[{Uri,UriStatus:2000}]}})
     }
-    if(u.pathname.endsWith('/get_img_url'))return ok({main_url:'https://p0-xt.juejin.cn/'+u.searchParams.get('uri')})
+    if(u.pathname.endsWith('/get_img_url')){
+      const uri=u.searchParams.get('uri')
+      return ok(batch.links?.(uri)??{main_url:'https://p0-xt.juejin.cn/'+uri})
+    }
     assert.fail('Unexpected request')
   })
   const pages=[]
@@ -81,6 +88,11 @@ function setup(t){
     },
     scripting:{async executeScript({target,func,args}){
       const page=pages[target.tabId-1]
+      if(func.name==='watchExcerpt'){
+        batch.excerptChecks??=[]
+        batch.excerptChecks.push(args)
+        return [{result:batch.excerptResult}]
+      }
       if(func===fillJuejinEditor){
         assert.equal(page.active,false)
         assert.equal(page.url,'https://juejin.cn/editor/drafts/new?v=2')
@@ -105,6 +117,119 @@ function setup(t){
   }
   return batch
 }
+
+test('Juejin checks a visible summary in the verified editor without resubmitting a changed digest',async t=>{
+  const batch=setup(t)
+  const input={taskId:'brief',title:'简介比对',excerpt:'文字摘要',markdown:'仅正文',images:[]}
+  const url='https://juejin.cn/editor/drafts/123456'
+  let different=0
+  const send=verifyOnly=>distributeJuejin({...input,verifyOnly},()=>{},undefined,undefined,()=>different++)
+  batch.excerptResult={matches:false}
+  assert.equal(await send(false),url)
+  assert.equal(different,1)
+  assert.deepEqual(batch.excerptChecks,[[url,input.title,input.excerpt,'verify']])
+  batch.excerptResult={matches:true}
+  assert.equal(await send(true),url)
+  assert.equal(different,1)
+  assert.equal(batch.writes.length,1)
+})
+
+test('Juejin resolves one object once for duplicate image bytes, including the cover',async t=>{
+  const batch=setup(t)
+  let reads=0
+  batch.links=()=>{reads++}
+  const images=['imageA','imageB'].map(marker=>({marker,source:'data:image/png;base64,AQ=='}))
+  await distributeJuejin({taskId:'copies',title:'复用',excerpt:'原文简介',markdown:'![甲](imageA)\n\n![乙](imageB)',cover:'imageB',images},()=>{})
+  assert.equal(batch.puts.length,1)
+  assert.equal(reads,1)
+  assert.equal(batch.writes[0].brief_content,'原文简介')
+  const src=batch.writes[0].cover_image
+  assert.equal(batch.writes[0].mark_content,'![甲]('+src+')\n\n![乙]('+src+')')
+})
+
+test('Juejin waits for delayed URLs, chooses the matching backup and never re-uploads a committed object',async t=>{
+  const batch=setup(t)
+  const root='https://p0-xt.juejin.cn/'
+  let delayed=0
+  batch.links=uri=>{
+    if(uri.endsWith('/4')&&++delayed<3)return {}
+    if(uri.endsWith('/1'))return {main_url:'https://',backup_url:root+uri}
+    if(uri.endsWith('/7'))return {main_url:root+uri+'wrong',backup_url:['http://example.com/a',root+uri]}
+  }
+  assert.equal(await batch.run(11),'https://juejin.cn/editor/drafts/123456')
+  assert.equal(delayed,3)
+  assert.equal(batch.puts.length,11)
+  assert.equal(batch.commits.length,11)
+  assert.equal(batch.writes.length,1)
+  assert.equal(batch.writes[0].cover_image,root+batch.commits[0])
+  assert.equal(batch.writes[0].mark_content,batch.commits.map(uri=>'![]('+root+uri+')').join('\n'))
+})
+
+test('Juejin refreshes an early expiring object once for both occurrences and the cover',async t=>{
+  const batch=setup(t)
+  let now=1800000000000
+  t.mock.method(Date,'now',()=>now)
+  const root='https://p0-xt.juejin.cn/'
+  let reads=0
+  batch.links=uri=>{
+    const expiring=root+uri+'?x-expires=1800000090'
+    if(uri.endsWith('/1')&&++reads===1)return {main_url:expiring}
+    if(uri.endsWith('/2'))now+=90000
+    return {main_url:expiring,backup_url:[root+uri+'?Expires=1',root+uri+'?x-expires=1800000700']}
+  }
+  const images=['assetA','assetB','assetC'].map((marker,i)=>({marker,source:'data:image/png;base64,'+btoa(String(i%2))}))
+  await distributeJuejin({taskId:'expiry',title:'链接核对',cover:'assetC',images,markdown:images.map(i=>'![]('+i.marker+')').join('\n')},()=>{})
+  assert.equal(batch.puts.length,2)
+  assert.equal(batch.commits.length,2)
+  assert.equal(reads,2)
+  assert.equal(batch.writes.length,1)
+  const urls=batch.commits.map(uri=>root+uri+'?x-expires=1800000700')
+  assert.equal(batch.writes[0].cover_image,urls[0])
+  assert.equal(batch.writes[0].mark_content,[urls[0],urls[1],urls[0]].map(url=>'![]('+url+')').join('\n'))
+})
+
+test('Juejin refuses stale signed links even when a duplicate parameter looks usable',async t=>{
+  const batch=setup(t)
+  batch.links=uri=>({main_url:'https://p0-xt.juejin.cn/'+uri+'?x-expires=9999999999&X-Expires=1'})
+  await assert.rejects(batch.run(2),/第 1\/2 张图片.*未取得可用链接/)
+  assert.equal(batch.writes.length,0)
+  assert.equal(batch.commits.length,1)
+  batch.links=undefined
+  await batch.run(2,'retry')
+  assert.equal(batch.puts.length,2)
+  assert.equal(batch.writes.length,1)
+})
+
+test('Juejin stops on unusable links and a manual retry resumes from the committed image',async t=>{
+  const batch=setup(t)
+  let reads=0
+  batch.links=uri=>{
+    if(uri.endsWith('/2')){
+      reads++
+      return {main_url:'https://user@example.com/a',backup_url:'https://example.com/a)\n## 注入'}
+    }
+  }
+  await assert.rejects(batch.run(11),/第 2\/11 张图片.*未取得可用链接/)
+  assert.equal(reads,3)
+  assert.equal(batch.writes.length,0)
+  assert.equal(batch.puts.length,2)
+  batch.links=undefined
+  await batch.run(11,'new')
+  assert.equal(batch.puts.length,11)
+  assert.equal(batch.writes.length,1)
+})
+
+test('Juejin keeps adjacent numeric 64-bit accounts separate during the final identity check',async t=>{
+  const batch=setup(t)
+  const original=fetch
+  let reads=0
+  globalThis.fetch=(url,init)=>String(url).endsWith('/user/get')
+    ?new Response('{"err_no":0,"data":{"user_id":771787343425272221'+(++reads)+'}}')
+    :original(url,init)
+  await assert.rejects(batch.run(1),/账号已切换/)
+  assert.equal(batch.writes.length,0)
+  assert.ok(batch.storage['juejin-draft:7717873434252722211:test'])
+})
 
 test('Juejin checks a text-only draft before saving and pins retries to the starting account',async t=>{
   const batch=setup(t)
@@ -303,6 +428,57 @@ test('Juejin rechecks before a manual retry and disambiguates a late receipt by 
   batch.documents.set('112','## 旧内容')
   assert.equal(await retry(),'https://juejin.cn/editor/drafts/113')
   assert.equal(batch.writes.length,1)
+})
+
+test('Juejin never mistakes an unreadable list, a login redirect or an interrupted lookup for an empty draft box',async t=>{
+  const batch=setup(t)
+  const job={taskId:'unreadable',title:'测试',markdown:'正文',images:[]}
+  const retry=()=>distributeJuejin({...job,confirmedNoDraft:true},()=>{})
+  batch.dropReply=true
+  await assert.rejects(distributeJuejin(job,()=>{}),/请求超时/)
+  batch.dropReply=false
+  const read=chrome.tabs.get, query=chrome.scripting.executeScript
+  chrome.tabs.get=async()=>({url:'https://juejin.cn/login?next=creator'})
+  await assert.rejects(retry(),/请登录掘金/)
+  chrome.tabs.get=read
+  chrome.scripting.executeScript=async()=>[{result:null}]
+  await assert.rejects(retry(),/列表尚未加载/)
+  chrome.scripting.executeScript=async()=>{throw Error('Frame removed')}
+  await assert.rejects(retry(),/列表尚未加载/)
+  assert.equal(batch.writes.length,1)
+  assert.equal(batch.fills,undefined)
+  chrome.scripting.executeScript=query
+  assert.equal(await retry(),'https://juejin.cn/editor/drafts/1212')
+  assert.equal(batch.fills,1)
+  assert.equal(batch.writes.length,1)
+})
+
+test('Juejin inspects live card markup and blocks retries when any same-title card is unresolved',async t=>{
+  const batch=setup(t)
+  const send=confirmedNoDraft=>distributeJuejin({taskId:'cards',title:'同名',markdown:'正文',images:[],confirmedNoDraft},()=>{})
+  batch.dropReply=true
+  await assert.rejects(send(false),/请求超时/)
+  const original=chrome.scripting.executeScript
+  const card=(title,id)=>({textContent:title,children:[],closest:()=>null,
+    __vueParentComponent:{props:{draft:{title,draft_id:id}}}})
+  const cards=[card('不同文章','10'),card('同名','42'),card('同名')]
+  const location=new URL('https://juejin.cn/creator/content/article/drafts')
+  const document={querySelectorAll:()=>cards,body:{innerText:''}}
+  chrome.scripting.executeScript=async call=>{
+    if(call.args.length!==1)return original(call)
+    return [{result:runInNewContext('('+call.func.toString()+')(title)',{location,document,title:call.args[0]})}]
+  }
+  await assert.rejects(send(true),/列表尚未加载/)
+  cards.pop()
+  cards[1]=card('同名',Number.MAX_SAFE_INTEGER+1)
+  cards[1].children=[{textContent:'同'},{textContent:'名'}]
+  await assert.rejects(send(true),/列表尚未加载/)
+  cards[1].__vueParentComponent.props.draft.draft_id=7
+  batch.documents=new Map([['7','正文']])
+  assert.equal(await send(true),'https://juejin.cn/editor/drafts/7')
+  assert.equal(await send(true),'https://juejin.cn/editor/drafts/7')
+  assert.equal(batch.writes.length,1)
+  assert.equal(batch.fills,undefined)
 })
 
 test('Juejin respects explicit refusals without trying another write',async t=>{

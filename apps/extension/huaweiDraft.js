@@ -1,5 +1,6 @@
 import {editTab,withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
+import {imageDigest} from './uploadCache.js'
 
 const site='https://huaweicloud.atomgit.com'
 const writer=site+'/creator/post?type=article'
@@ -22,7 +23,7 @@ export async function huaweiEditor(action,payload) {
   async function wait(check,timeout,message) {
     const end=Date.now()+timeout
     do {
-      const result=check()
+      const result=await check()
       if (result) return result
       await sleep(120)
     } while(Date.now()<end)
@@ -33,10 +34,33 @@ export async function huaweiEditor(action,payload) {
     if (!isWriter()) throw new Error('华为云写作页未就绪')
     if (action==='verify') {
       if (draftId()!==payload.id) throw new Error('草稿编号不匹配')
-      await wait(()=>button() && title()?.value===payload.title && summary()?.value===payload.excerpt &&
-        normalized(editor()?.state.doc.toString()||'')===payload.markdown && coverUrl()===payload.cover,
-        30000,'未能确认已保存的标题、正文或封面')
-      return {verified:true}
+      // The summary can hydrate after the Markdown. Never lose a confirmed
+      // draft link just because its optional summary differs.
+      let stableSince,lastBody,lastCover,matched
+      const compact=value=>value.trim().replace(/\s+/g,' ')
+      return await wait(async()=>{
+        if(!isWriter()||draftId()!==payload.id)throw new Error('草稿编号不匹配')
+        const body=normalized(editor()?.state.doc.toString()||''),cover=coverUrl()
+        if(!button()||title()?.value!==payload.title||!body){
+          stableSince=undefined
+          return
+        }
+        if(payload.bodyDigest){
+          if(lastBody!==body||lastCover!==cover){
+            const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([payload.title,body,cover])))
+            if(!isWriter()||draftId()!==payload.id)throw new Error('草稿编号不匹配')
+            if(title()?.value!==payload.title||normalized(editor()?.state.doc.toString()||'')!==body||coverUrl()!==cover)return
+            lastBody=body
+            lastCover=cover
+            matched=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===payload.bodyDigest
+          }
+        }else matched=cover===payload.cover&&body===payload.markdown
+        if(!matched){stableSince=undefined;return}
+        const field=summary()
+        if(!payload.excerpt||field&&compact(field.value)===compact(payload.excerpt))return {verified:true}
+        stableSince??=Date.now()
+        if(Date.now()-stableSince>=1200)return {verified:true,excerptMismatch:true}
+      },30000,'未能确认已保存的标题、正文或封面')
     }
     if (draftId()) throw new Error('当前写作页已有草稿编号，已停止写入')
     await wait(()=>button() && title() && summary() && editor(),30000,'华为云写作页未就绪')
@@ -89,12 +113,17 @@ export async function huaweiEditor(action,payload) {
   }
 }
 
-export async function huaweiDraft(message,report) {
+export async function huaweiDraft(message,report,checkpoint) {
   const title=message.title.trim(),excerpt=(message.excerpt||'').trim()
   if (!title || title.length>60) throw new Error('华为云标题需为 1 至 60 个字符')
   if (excerpt.length>200) throw new Error('华为云摘要不能超过 200 个字符')
-  let markdown=message.markdown.replace(/\r\n?/g,'\n')
-  return withDraftTab(writer,async tab=>{
+  const {receiptId,verifyOnly,bodyDigest}=message
+  if((verifyOnly||message.requireDraftId||receiptId)&&(!verifyOnly||!/^[1-9]\d*$/.test(receiptId)||!/^[a-f0-9]{64}$/.test(bodyDigest)))
+    throw Error('华为云缺少原稿校验记录，请核对草稿箱')
+  let markdown=(message.markdown||'').replace(/\r\n?/g,'\n')
+  if(!verifyOnly&&!markdown.trim())throw Error('华为云正文为空')
+  const entry=verifyOnly?writer+'&id='+receiptId:writer
+  return withDraftTab(entry,async tab=>{
     async function loaded(expected) {
       for (let i=0;i<120;i++) {
         await pause(250)
@@ -112,6 +141,24 @@ export async function huaweiDraft(message,report) {
       if (!frame?.result) throw new Error(action==='save'?uncertain:'华为云编辑器未响应')
       return frame.result
     }
+    async function verify(id,digest){
+      const url=writer+'&id='+id
+      report(96,'重开并核对华为云草稿')
+      try {
+        if(!verifyOnly){
+          await editTab(()=>chrome.tabs.update(tab.id,{url:'about:blank'}))
+          await editTab(()=>chrome.tabs.update(tab.id,{url}))
+        }
+        await loaded(url)
+        const check=await run('verify',{title,id,bodyDigest:digest,excerpt})
+        if(!check.verified)throw new Error(uncertain)
+        return {url,...(message.cover?{coverPlacement:'native'}:{}),...(check.excerptMismatch?{excerptMismatch:true}:{})}
+      } catch(error) {
+        if(error.message===login)throw error
+        throw new Error(uncertain+'（草稿编号 '+id+'）')
+      }
+    }
+    if(verifyOnly)return verify(receiptId,bodyDigest)
     report(34,'检查华为云写作会话')
     await loaded(writer)
     try { await run('ready') } catch(error) {
@@ -133,15 +180,10 @@ export async function huaweiDraft(message,report) {
     if (message.cover && !cover) throw new Error('华为云未收到封面图片')
     report(88,'保存华为云草稿')
     const content={title,excerpt,markdown,cover}
+    const digest=await imageDigest(JSON.stringify([title,markdown,cover]))
     const {id}=await run('save',content)
-    const url=writer+'&id='+id
-    report(96,'重开并核对华为云草稿')
-    try {
-      await editTab(()=>chrome.tabs.update(tab.id,{url:'about:blank'}))
-      await editTab(()=>chrome.tabs.update(tab.id,{url}))
-      await loaded(url)
-      await run('verify',{...content,id})
-    } catch {throw new Error(uncertain+'（草稿编号 '+id+'）')}
-    return {url,...(cover?{coverPlacement:'native'}:{})}
+    if(!/^[1-9]\d*$/.test(id))throw new Error(uncertain)
+    await checkpoint?.(id,undefined,digest)
+    return verify(id,digest)
   })
 }
