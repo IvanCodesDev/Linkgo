@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import type {Variants} from './variants'
 
 export const platforms = [
   ['wechat','微信公众号','wechat.svg'],
@@ -14,6 +15,9 @@ export const platforms = [
   ['weibo','微博','weibo.png'],
   ['aliyun','阿里云开发者社区','aliyun.svg'],
   ['huawei','华为云开发者社区','huawei.png'],
+  ['huaweidev','华为开发者社区','huaweidev.ico'],
+  ['googledev','谷歌开发者社区','googledev.png'],
+  ['microsoft','微软开发者社区','microsoft.ico'],
   ['volcengine','火山引擎开发者社区','volcengine.png'],
   ['primebot','启元机器人开发者社区','primebot.png'],
   ['bilibili','哔哩哔哩','bilibili.svg'],
@@ -27,10 +31,10 @@ export const platforms = [
   ['notion','Notion','notion.svg'],
   ['obsidian','Obsidian','obsidian.svg']
 ] as const
-export type ArticleSource = {platform:'csdn'|'wechat',url:string}
+export type ArticleSource = {platform:'csdn'|'wechat'|'notion',url:string}
 export type DocumentPlatform='yuque'|'feishu'
 export type Destination={account:string,id:string,label:string,parent?:string}
-export type Draft = { destinations?:Partial<Record<DocumentPlatform,Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}, recovered?:boolean }
+export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian'}, recovered?:boolean }
 const bodyPolicy={ALLOWED_TAGS:['p','div','br','strong','b','em','i','u','ul','ol','li','blockquote','h1','h2','h3','h4','h5','h6','del','s','hr','pre','code','details','summary','table','thead','tbody','tr','th','td','a','img','span','video','audio','mark','sup','sub'], ALLOWED_ATTR:['href','src','alt','class','align','start','colspan','rowspan','data-local-image','controls','preload','download']}
 export const cleanBody = (value: string) => DOMPurify.sanitize(value,bodyPolicy)
 // Consumers that need to inspect or rewrite markup can use the sanitized,

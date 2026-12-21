@@ -1,5 +1,6 @@
 import {isLocalImage} from './articleFiles'
 import type {Draft} from './data'
+import {coversFor} from './variants'
 import {renderDraftBody} from './markdown'
 import {checkPictures,distributionCover,imageProblems,inspectBody} from './preflight'
 
@@ -38,12 +39,27 @@ export function createTaskPictureCheck(article:Draft,check=checkPictures){
     }
     return current
   }
-  return (signal:AbortSignal,targets=article.targets)=>request(signal,distributionCover(article.cover,targets))
+  return (signal:AbortSignal,targets=article.targets)=>{
+    if(!article.variants)return request(signal,distributionCover(article.cover,targets))
+    const covers=coversFor(article,targets)
+    if(covers.length<=1)return request(signal,covers[0])
+    return Promise.all(covers.map(cover=>request(signal,cover))).then(results=>({
+      failed:[...new Set(results.flatMap(r=>r.failed))],problems:[...new Set(results.flatMap(r=>r.problems))]
+    }))
+  }
 }
 
 // The permission to send applies to the requested subset, but the repair
 // panel belongs to the entire task. A skipped cover has not been repaired.
 export function pictureReport(article:Draft,targets:readonly string[]|undefined,next:TaskPictureResult,previous?:TaskPictureResult){
+  if(article.variants){
+    const checked=new Set(coversFor(article,targets??article.targets))
+    const skipped=coversFor(article,article.targets).filter(src=>!checked.has(src)&&previous?.failed.includes(src))
+    if(!skipped.length)return next
+    const pictures=inspectBody(renderDraftBody(article)).pictures
+    const retain=skipped.filter(src=>!pictures.includes(src))
+    return retain.length?{failed:[...next.failed,...retain],problems:[...new Set([...next.problems,'封面图片无法读取'])]}:next
+  }
   const cover=distributionCover(article.cover,article.targets)
   if(!cover||distributionCover(cover,targets)||!previous?.failed.includes(cover))return next
   const pictures=inspectBody(renderDraftBody(article)).pictures

@@ -153,6 +153,23 @@ test('imports observe prior edits and stale queued saves all report conflict',as
   for(const tab of [first,stale,reopened])tab.close()
 })
 
+test('Markdown imports across windows distinguish excerpt-only versions without duplicating identical files',async t=>{
+  reset(t)
+  const init=()=>({active:'a',drafts:[{...draft,source:{platform:'markdown'},markdown:'正文'}]})
+  const first=await openWorkspace(init,clean),second=await openWorkspace(init,clean)
+  const {signal}=new AbortController()
+  const version={...first.drafts[0],id:'b',excerpt:'来自文件'}
+  const [one,two]=await Promise.all([first.importDraft(version,signal),second.importDraft({...version,id:'c'},signal)])
+  assert.notEqual(one.id,'a')
+  assert.equal(one.id,two.id)
+  const changed=await first.importDraft({...version,id:'d',excerpt:'不同的简介'},signal)
+  assert.equal(changed.id,'d')
+  assert.equal((await second.importDraft({...version,id:'e',excerpt:''},signal)).id,'a')
+  const reopened=await openWorkspace(init,clean)
+  assert.deepEqual(reopened.drafts.map(row=>row.excerpt||'').sort(),['','不同的简介','来自文件'])
+  for(const tab of [first,second,reopened])tab.close()
+})
+
 test('concurrent windows edit different articles without overwriting the library',async t=>{
   reset(t)
   const open=()=>openWorkspace(()=>({drafts:[{...draft},{...draft,id:'b'}],active:'a'}),clean)
@@ -437,9 +454,96 @@ test('simultaneous distribution reserves one task across windows, including reor
   assert.ok((await reserveDelivery(draft,['x'],existing)).existing)
   assert.ok((await reserveDelivery(draft,['douyin'])).task)
   assert.equal((await readTasks()).length,2)
-  for(const update of [{cover:'new'},{title:'different'},{excerpt:'edited'},{body:'new'},{markdown:'indented'}]){
+  assert.deepEqual((await reserveDelivery({...draft,excerpt:'edited'},['x'])).existing,existing)
+  assert.ok((await reserveDelivery({...draft,excerpt:'edited'},['juejin'])).task)
+  for(const update of [{cover:'new'},{title:'different'},{body:'new'},{markdown:'indented'}]){
     assert.ok((await reserveDelivery({...draft,...update},['x'])).task)
   }
+})
+
+test('only destinations receiving different text need a new delivery, without loading modern snapshots',async t=>{
+  reset(t)
+  const prefix='🌱'.repeat(30)
+  const targets=['juejin','x','douyin','csdn','wechat','baijiahao']
+  const original={...draft,excerpt:prefix+'\n第一段'}
+  const {task}=await reserveDelivery(original,targets)
+  const get=IDBObjectStore.prototype.get
+  let reads=0
+  t.mock.method(IDBObjectStore.prototype,'get',function(key){
+    if(this.name==='articles')reads++
+    return get.call(this,key)
+  })
+  const copy={...draft,id:'copy',excerpt:prefix+' 第二段'}
+  const {existing}=await reserveDelivery(copy,targets)
+  assert.deepEqual(existing.map(e=>e.platform),['x','douyin','baijiahao'])
+  const normalized=await reserveDelivery({...copy,excerpt:prefix+' 第一段  '},targets)
+  assert.ok(normalized.existing.every(e=>e.id===task.id))
+  assert.equal(normalized.existing.length,targets.length)
+  assert.equal(reads,0)
+  assert.equal((await readTasks(task.id))[0].article.excerpt,original.excerpt)
+  assert.ok((await reserveDelivery(copy,['juejin','csdn','wechat'])).task)
+})
+
+test('document duplicate matching ignores the intro but still requires the same account, folder and parent',async t=>{
+  reset(t)
+  for(const platform of ['feishu','yuque']){
+    const send=(excerpt,location={})=>reserveDelivery({...draft,excerpt,destinations:{
+      [platform]:{id:'folder',account:'me',parent:'page',...location}
+    }},[platform])
+    const {task}=await send('第一版')
+    assert.equal((await send('第二版')).existing[0].id,task.id)
+    for(const key of ['account','parent','id'])assert.ok((await send('第二版',{[key]:'other'})).task)
+  }
+})
+
+test('Huawei deduplicates the transmitted prefix and still recognizes a full-length legacy summary',async t=>{
+  reset(t)
+  const prefix='🌿'.repeat(100)
+  const targets=['huawei','aliyun']
+  const {task}=await reserveDelivery({...draft,excerpt:prefix+'甲'},targets)
+  const next=await reserveDelivery({...draft,excerpt:prefix+'乙'},targets)
+  assert.deepEqual(next.existing.map(row=>row.platform),['huawei'])
+  assert.equal((await readTasks(task.id))[0].article.excerpt,prefix+'甲')
+  assert.ok((await reserveDelivery({...draft,excerpt:'新'+prefix},['huawei'])).task)
+  const other={...draft,id:'older',title:'旧任务',excerpt:'较短的简介'}
+  const old=(await reserveDelivery(other,['huawei'])).task
+  old.excerptHashes={full:old.excerptHashes['utf16-200']}
+  // Start from a database containing just the pre-upgrade fixture.
+  globalThis.indexedDB=new IDBFactory()
+  await saveTask(old)
+  const normalized=await reserveDelivery({...other,excerpt:'  较短的简介  '},['huawei'])
+  assert.equal(normalized.existing[0].id,old.id)
+  assert.ok((await reserveDelivery({...other,excerpt:'新简介'},['huawei'])).task)
+})
+
+test('concurrent normalized excerpts reserve only once and keep histories free of raw introductions',async t=>{
+  reset(t)
+  const runs=await Promise.all(['示例  ','示例',' 示例'].map(excerpt=>reserveDelivery({...draft,excerpt},['juejin'])))
+  assert.equal(runs.filter(r=>r.task).length,1)
+  const page=await readHistoryPage(1)
+  assert.equal(page.total,1)
+  assert.doesNotMatch(JSON.stringify(page.rows),/示例/)
+})
+
+test('v4 indexed drafts survive the content index upgrade without treating changed full introductions as identical',async t=>{
+  reset(t)
+  await new Promise((resolve,reject)=>{
+    const req=indexedDB.open('linkgo.studio.tasks',4)
+    req.onupgradeneeded=()=>{
+      const store=req.result.createObjectStore('tasks',{keyPath:'id'})
+      for(const key of ['snapshot','created','cancelledAt','baijiahaoSnapshot'])store.createIndex(key,key)
+      store.createIndex('article','article.id')
+      const article={...draft,excerpt:'旧简介',targets:['x','juejin']}
+      req.result.createObjectStore('articles').add(article,'v4')
+      store.add({id:'v4',created:1,snapshot:'legacy',article:{id:draft.id,title:draft.title,targets:article.targets},
+        x:{state:'created',mediaId:'x-v4'},juejin:{state:'created',url:'saved'}})
+    }
+    req.onsuccess=()=>{req.result.close();resolve()}
+    req.onerror=()=>reject(req.error)
+  })
+  assert.deepEqual((await reserveDelivery({...draft,excerpt:'新简介'},['x','juejin'])).existing,
+    [{id:'v4',platform:'x',state:'created'}])
+  assert.equal((await readTasks('v4'))[0].article.excerpt,'旧简介')
 })
 
 test('a v1 receipt survives upgrade and another draft needs fresh, single-use confirmation',async t=>{
@@ -1003,4 +1107,58 @@ test('task observers reread local state on restore and detach all fallback liste
   window.dispatchEvent(new Event('focus'))
   document.dispatchEvent(new Event('visibilitychange'))
   assert.deepEqual(calls,Array(3).fill({ids:[],receiptOnly:false}))
+})
+
+test('local versions cap history, preserve the live draft and reject stale windows',async t=>{
+  reset(t)
+  const ws=await openWorkspace(legacy,clean),other=await openWorkspace(legacy,clean)
+  t.after(()=>{ws.close();other.close()})
+  const [first]=await ws.versions('a',true)
+  assert.equal((await ws.versions('a',true)).length,1)
+  for(let i=1;i<=14;i++){
+    await ws.commit([{...draft,title:'标题'+i,modified:i,destinations:{yuque:{id:'private'}}}],'a')
+    await ws.versions('a',true)
+  }
+  const history=await ws.versions('a')
+  assert.equal(history.length,12)
+  await assert.rejects(other.versions('a',true),DraftConflict)
+  await assert.rejects(ws.readVersion('a',first.revision),DraftConflict)
+  const old=await ws.readVersion('a',history[1].revision)
+  assert.equal(old.title,'标题13')
+  assert.equal(old.destinations,undefined)
+  assert.equal(ws.drafts[0].title,'标题14')
+  await ws.commit([],'','a')
+  await assert.rejects(ws.readVersion('a',history[1].revision),DraftConflict)
+})
+
+test('duplicate reservations compare effective title, excerpt and cover per target across drafts',async t=>{
+  reset(t)
+  const article={...draft,excerpt:'原简介',variants:{juejin:{title:'独立标题',excerpt:'独立简介',cover:''}}}
+  const first=await reserveDelivery(article,['juejin','tencent'])
+  assert.ok(first.task)
+  const {existing}=await reserveDelivery({...article,variants:{juejin:{title:'新标题'}}},['juejin','tencent'])
+  assert.deepEqual(existing?.map(i=>i.platform),['tencent'])
+  const matching={...draft,id:'other',title:'独立标题',excerpt:'独立简介',cover:undefined}
+  assert.equal((await reserveDelivery(matching,['juejin'])).existing?.[0].id,first.task.id)
+  assert.ok((await reserveDelivery({...matching,excerpt:'不同'},['juejin'])).task)
+  assert.ok((await reserveDelivery({...matching,cover:draft.cover},['juejin'])).task)
+  const page=await readHistoryPage(1,{query:'独立标题'})
+  assert.ok(page.rows.some(r=>r.id===first.task.id))
+})
+
+test('platform group transfer contains only platform IDs and never replaces local selections',async t=>{
+  const {saveGroups,importGroups,exportGroups}=await import('../../studio/src/platformGroups.ts')
+  const old=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
+  let data
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:()=>data,setItem:(_,v)=>data=v}})
+  t.after(()=>{if(old)Object.defineProperty(globalThis,'localStorage',old);else delete globalThis.localStorage})
+  saveGroups([{name:'作者',ids:['juejin','obsolete','juejin'],secret:'private'},{name:'文档',ids:['yuque']}])
+  const json=exportGroups()
+  assert.doesNotMatch(json,/private|obsolete/)
+  saveGroups([{name:'作者',ids:['csdn']}])
+  const result=await importGroups(new File([json],'groups.json'))
+  assert.equal(result.count,1)
+  assert.deepEqual(result.groups,[{name:'作者',ids:['csdn']},{name:'文档',ids:['yuque']}])
+  await assert.rejects(importGroups(new File(['{}'],'invalid.json')))
+  assert.deepEqual(JSON.parse(exportGroups()).groups,result.groups)
 })

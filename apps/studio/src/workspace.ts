@@ -1,7 +1,32 @@
 import type {Draft} from './data'
 
 type WorkspaceData={drafts:Draft[],active:string}
-type StoredDraft={id:string,revision:string,draft:Draft}
+export type Version={revision:string,time:number,title:string,size:number}
+type StoredDraft={id:string,revision:string,draft:Draft,versions?:Version[]}
+const versionKey=(id:string,revision:string)=>['version',id,revision]
+function checkpoint(store:IDBObjectStore,row:StoredDraft,force=false){
+  const versions=row.versions??[]
+  const {draft,revision,id}=row
+  const time=Date.now()
+  if(versions[0]?.revision===revision||!force&&versions[0]&&time-versions[0].time<300000)return versions
+  if(!draft.body&&!draft.markdown&&!draft.title&&!draft.excerpt&&!draft.cover)return versions
+  const size=JSON.stringify(draft).length*2
+  if(size>24*1024*1024){
+    if(force)throw Error('当前稿件过大，请使用文章库备份')
+    return versions
+  }
+  const list=[{revision,time,title:draft.title,size},...versions]
+  let total=size
+  store.put({...draft,destinations:undefined},versionKey(id,revision))
+  for(let i=1;i<list.length;i++){
+    total+=list[i].size
+    if(i>=12||total>24*1024*1024){
+      for(const prior of list.splice(i))store.delete(versionKey(id,prior.revision))
+      break
+    }
+  }
+  return list
+}
 type Recovery={local:Draft,copy:Draft,original?:Draft}
 export class DraftConflict extends Error {}
 export type BackupSnapshot=(items:Draft[],all:boolean,signal:AbortSignal)=>Promise<Draft[]>
@@ -119,12 +144,13 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
         if(snapshot.drafts.some(d=>d.id===copy.id))redirects.delete(id)
       }
       if(remove&&redirects.has(remove))throw new DraftConflict()
-      const recovered=new Map<string,Recovery>()
       const edits=snapshot.drafts.filter(d=>redirects.has(d.id)||!deleted.has(d.id)&&stored.get(d.id)?.draft!==d)
       if(!autosave&&edits.some(d=>redirects.has(d.id)))throw new DraftConflict()
-      let activeId=redirects.get(next)?.copy.id??(deleted.has(next)?lastActive:next)
-      if(!edits.length&&activeId===lastActive&&!remove)return []
-      return new Promise<Recovery[]>((resolve,reject)=>{
+      const requested=redirects.get(next)?.copy.id??(deleted.has(next)?lastActive:next)
+      if(!edits.length&&requested===lastActive&&!remove)return []
+      const persist=(keepHistory:boolean)=>new Promise<Recovery[]>((resolve,reject)=>{
+        const recovered=new Map<string,Recovery>()
+        let activeId=requested
         const tx=db.transaction(['drafts','meta'],'readwrite')
         const store=tx.objectStore('drafts')
         const changes:StoredDraft[]=[]
@@ -169,10 +195,13 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
             }else if(draft){
               const value=prior?{...draft,id,recovered:true}:draft
               if(prior)recovered.set(sourceId,{...prior,local:draft,copy:value})
-              const row={draft:value,id,revision:crypto.randomUUID()}
+              const versions=keepHistory&&remote&&remote.draft.modified!==value.modified?
+                checkpoint(meta,remote):remote?.versions
+              const row={draft:value,id,revision:crypto.randomUUID(),versions}
               changes.push(row)
               store.put(row)
             }else{
+              for(const version of remote?.versions??[])meta.delete(versionKey(id,version.revision))
               store.delete(id)
             }
           }
@@ -180,6 +209,12 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
         for(const draft of edits)update(draft.id,draft)
         if(remove)update(remove)
         if(activeId!==lastActive)meta.put(activeId,'active')
+      })
+      // A failed transaction has written nothing. Give the live article
+      // priority over the optional automatic checkpoint if storage is full.
+      return persist(true).catch(error=>{
+        if(error?.name==='QuotaExceededError'&&edits.length)return persist(false)
+        throw error
       })
     })
     if(!remove)pending={snapshot,autosave,write}
@@ -260,7 +295,10 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
             const row:StoredDraft=entry.value
             const prior=row.draft
             if(prior.source?.platform!==source.platform||
-              (source.platform==='markdown'?prior.cover!==draft.cover:!('url' in prior.source)||prior.source.url!==source.url)||
+              (source.platform==='notion'&&(prior.cover!==draft.cover||(prior.excerpt||'')!==(draft.excerpt||'')))||
+              (source.platform==='markdown'||source.platform==='obsidian'
+                ?prior.cover!==draft.cover||(prior.excerpt||'')!==(draft.excerpt||'')
+                :!('url' in prior.source)||prior.source.url!==source.url)||
               prior.title!==draft.title||prior.markdown!==draft.markdown){
               entry.continue()
               return
@@ -406,5 +444,37 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
     announce(ids)
   }
   // Do not retain a second copy of the opening snapshot after a deletion or edit.
-  return {active,get drafts(){return Array.from(stored.values(),row=>row.draft)},commit,autosave,backupSnapshot,importDraft,restoreCopies,readAdded,watchAdded,close:()=>db.close()}
+  async function versions(id:string,pin=false){
+    await tail
+    return new Promise<Version[]>((resolve,reject)=>{
+      const tx=db.transaction(['drafts','meta'],pin?'readwrite':'readonly')
+      const store=tx.objectStore('drafts')
+      const read=store.get(id)
+      let list:Version[]=[]
+      read.onsuccess=()=>{
+        const row:StoredDraft|undefined=read.result
+        if(!row||row.revision!==stored.get(id)?.revision){reject(new DraftConflict());tx.abort();return}
+        if(pin){
+          try{row.versions=checkpoint(tx.objectStore('meta'),row,true)}
+          catch(error){reject(error);tx.abort();return}
+          store.put(row)
+        }
+        list=row.versions??[]
+      }
+      tx.oncomplete=()=>resolve(list)
+      tx.onabort=()=>reject(tx.error)
+    })
+  }
+  async function readVersion(id:string,revision:string){
+    return new Promise<Draft>((resolve,reject)=>{
+      const request=db.transaction('meta').objectStore('meta').get(versionKey(id,revision))
+      request.onsuccess=()=>{
+        const value:Draft|undefined=request.result
+        if(!value||value.id!==id)return reject(new DraftConflict())
+        resolve({...value,body:clean(value.body)})
+      }
+      request.onerror=()=>reject(request.error)
+    })
+  }
+  return {active,get drafts(){return Array.from(stored.values(),row=>row.draft)},commit,autosave,backupSnapshot,importDraft,restoreCopies,readAdded,watchAdded,versions,readVersion,close:()=>db.close()}
 }

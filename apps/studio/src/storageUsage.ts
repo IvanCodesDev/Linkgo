@@ -19,6 +19,10 @@ export function references(article:Draft){
   const paths=new Set<string>()
   const cover=filePath(article.cover)
   if(cover)paths.add(cover)
+  for(const variant of Object.values(article.variants??{})){
+    const path=filePath(variant.cover)
+    if(path)paths.add(path)
+  }
   function collect(body:string){
     if(!body.includes('/_linkgo/files/'))return
     const content=document.createElement('template')
@@ -39,7 +43,7 @@ export function references(article:Draft){
 
 // Read a bounded number of articles in each transaction. No getAll(), no
 // long-lived read lock in front of saves from a second window.
-async function visitArticles(db:IDBDatabase,store:'drafts'|'articles',signal:AbortSignal,
+async function visitArticles(db:IDBDatabase,store:'drafts'|'articles'|'meta',signal:AbortSignal,
   visit:(article:Draft,id:string)=>void){
   try{
     let after:IDBValidKey|undefined
@@ -58,7 +62,9 @@ async function visitArticles(db:IDBDatabase,store:'drafts'|'articles',signal:Abo
           const cursor=request.result
           if(!cursor)return
           try{
-            visit(store==='drafts'?cursor.value.draft:cursor.value,String(cursor.primaryKey))
+            if(store==='meta'){
+              if(Array.isArray(cursor.key)&&cursor.key[0]==='version')visit(cursor.value,String(cursor.key[1]))
+            }else visit(store==='drafts'?cursor.value.draft:cursor.value,String(cursor.primaryKey))
             if(++count===32)after=cursor.key
             else cursor.continue()
           }catch(error){reject(error);tx.abort()}
@@ -110,6 +116,7 @@ export async function inspectStorage(signal:AbortSignal,verify?:(index:number,to
   }
   signal.throwIfAborted()
   await visitArticles(await openWorkspaceDatabase(),'drafts',signal,scan(library,'content'))
+  await visitArticles(await openWorkspaceDatabase(),'meta',signal,scan(library,'editor'))
   signal.throwIfAborted()
   await visitArticles(await openTasks(),'articles',signal,scan(history,'task'))
   signal.throwIfAborted()
