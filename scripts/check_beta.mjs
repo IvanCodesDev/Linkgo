@@ -1,0 +1,57 @@
+// Exercise the extracted archive on ephemeral loopback ports. No live accounts.
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {once} from 'node:events'
+import {resolve,sep} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {createHash} from 'node:crypto'
+
+const root=pathToFileURL(resolve(process.argv[2])+sep)
+const {loadAssets,localServer}=await import(new URL('scripts/serve-beta.mjs',root))
+const manifest=JSON.parse(readFileSync(new URL('assets.json',root),'utf8'))
+const extension=JSON.parse(readFileSync(new URL('apps/extension/manifest.json',root),'utf8'))
+assert.equal(manifest.version,extension.version)
+let checked=0
+for(const app of ['studio','website']){
+  const base=new URL('apps/'+app+'/dist/',root)
+  const assets=loadAssets(base,manifest[app])
+  assert.throws(()=>loadAssets(base,{'index.html':'bad'}),/校验失败/)
+  assert.throws(()=>loadAssets(base,{'missing-test.js':'bad'}),/完整解压/)
+  assert.throws(()=>loadAssets(base,{'../index.html':'bad'}),/路径无效/)
+  const server=localServer(assets,app==='studio',{})
+  server.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  const origin='http://127.0.0.1:'+server.address().port
+  const get=(path,options)=>fetch(origin+path,options)
+  try{
+    for(const [name,digest] of Object.entries(manifest[app])){
+      const response=await get('/'+name.replace(/index\.html$/,''))
+      assert.equal(response.status,200,name)
+      assert.equal(createHash('sha256').update(new Uint8Array(await response.arrayBuffer())).digest('hex'),digest,name)
+      checked++
+    }
+    const html=await (await get('/?from=beta')).text()
+    for(const [,url] of html.matchAll(/(?:src|href)="(\/[^"#?]*)"/g)){
+      assert.equal((await get(url,{method:'HEAD'})).status,200,url)
+    }
+    for(const name of ['/.env','/scripts/serve-beta.mjs','/assets.json','/complex-check.html','/%2e%2e%2fpackage.json'])
+      assert.equal((await get(name)).status,404,name)
+    assert.equal((await get('/',{method:'POST'})).status,405)
+    if(app==='studio'){
+      for(const route of ['article-image','notion-image']){
+        const request={method:'POST',headers:{'content-type':'application/json'},body:'{}'}
+        assert.equal((await get('/_linkgo/'+route,request)).status,403)
+        request.headers.origin=origin
+        assert.equal((await get('/_linkgo/'+route,request)).status,400)
+      }
+      assert.equal((await get('/_linkgo/feishu/session')).status,403)
+    }else{
+      assert.equal((await get('/install',{redirect:'manual'})).status,308)
+      assert.equal((await get('/_linkgo/feishu/session')).status,404)
+    }
+  }finally{
+    server.close()
+    server.closeAllConnections()
+  }
+}
+console.log('Beta smoke OK |',manifest.version,'|',checked,'HTTP resources')
