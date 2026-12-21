@@ -1,17 +1,18 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import {DocumentDestinations} from './DocumentDestinations'
+import {deferredView} from './deferredView'
 import {X} from 'lucide-react'
-import {canRestoreImage} from './articleFiles'
+import {canRestoreImage,filePath} from './articleFiles'
 import type {Draft} from './data'
 import type {ExistingTarget} from './tasks'
 import {isTarget,targets} from './deliveryTargets'
 import type {BodyInfo,Preflight} from './preflight'
 
+const DocumentDestinations=deferredView('保存位置',async()=>(await import('./DocumentDestinations')).DocumentDestinations)
 const previousStatus:Record<ExistingTarget['state'],string>={
   created:'已建稿',waitingEditor:'等待平台恢复',error:'需要处理',sending:'分发待确认'
 }
 
-export function useDistribution(current:Draft,preview?:{info:BodyInfo,recheck:()=>void},blocked=false){
+export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFailure:(failed:string[])=>void},blocked=false,onTask?:(id:string)=>void){
   const checking=useRef<AbortController|null>(null)
   const [locationRequest,setLocationRequest]=useState<Draft>()
   const [busy,setBusy]=useState(false)
@@ -42,12 +43,14 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,recheck:()
     }
     let loading=true
     try{
-      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle},{sendDraft},{canCreateAnother}]=
-        await Promise.all([import('./preflight'),import('./sendDraft'),import('./tasks')])
+      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle},{sendDraft},{canCreateAnother},notion]=
+        await Promise.all([import('./preflight'),import('./sendDraft'),import('./tasks'),
+          article.source?.platform==='notion'?import('./notionParagraphs'):undefined])
       // The user may have changed articles while the first click loaded the writers.
       if(controller.signal.aborted||location.hash!==path)return
       loading=false
-      const checked=article.body===current.body&&article.cover===current.cover?preview:undefined
+      if(notion)article=notion.readableNotionDraft(article)
+      const checked=article.body===current.body&&article.markdown===current.markdown&&article.cover===current.cover&&article.variants===current.variants?preview:undefined
       const plan=inspectArticle(article,article.targets.filter(isTarget),checked?.info)
       if(!plan.allowed.length&&plan.blocked.length){
         setReview({article,report:plan})
@@ -56,22 +59,25 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,recheck:()
       const {failed,report}=await checkDistributionPictures(plan,article.cover,!!checked,controller.signal)
       if(controller.signal.aborted||location.hash!==path)return
       if(failed.length){
-        if(checked)return checked.recheck()
+        if(checked)return checked.reportFailure(failed)
         const blocked=imageProblems(report.pictures,distributionCover(article.cover,plan.allowed),failed).map(message=>({message}))
-        setReview({article,canRestore:failed.some(canRestoreImage),report:{...report,blocked,changes:[],allowed:[]}})
+        setReview({article,canRestore:failed.some(src=>canRestoreImage(filePath(src)??src)),report:{...report,blocked,changes:[],allowed:[]}})
         return
       }
       if(report.blocked.length||(!approved&&report.changes.length)){
         setReview({article,report})
         return
       }
-      if(article.targets.some(id=>(id==='yuque'||id==='feishu')&&(!locationApproved||!article.destinations?.[id]))){
+      if(article.targets.some(id=>(id==='yuque'||id==='feishu'||id==='microsoft')&&(!locationApproved||!article.destinations?.[id]))){
         setLocationRequest(article)
         return
       }
       const existing=await sendDraft(article,id=>{
         release()
-        if(!controller.signal.aborted&&location.hash===path)location.hash='task/'+id
+        if(!controller.signal.aborted&&location.hash===path){
+          onTask?.(id)
+          location.hash='task/'+id
+        }
       },another,controller.signal)
       if(existing&&location.hash===path&&!controller.signal.aborted){
         setDuplicate({article,existing,canRepeat:existing.every(canCreateAnother)})

@@ -1,11 +1,14 @@
+import {articleExcerpt} from './articleExcerpt'
+import {articleLines} from './articleLines'
+import {forTarget} from './variants'
 import type {Draft} from './data'
 import type {Target} from './tasks'
-import {isLocalImage,openFileCache} from './articleFiles'
+import {canRestoreImage,digest,filePath,isLocalImage,openFileCache} from './articleFiles'
 import {assetMarker,coverMarkdown,distributionMarkdown,renderDraftBody,startsWithCover} from './markdown'
 import {hasFormula} from './formulaSyntax'
 
 type Issue={platform?:Target,message:string}
-export type Preflight={blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[]}
+export type Preflight={blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],covers?:Partial<Record<Target,string>>}
 
 export function distributionCover(cover:string|undefined,targets:readonly string[]=[]){
   return targets.length&&targets.every(id=>id==='baijiahao')?undefined:cover
@@ -14,8 +17,26 @@ export function distributionCover(cover:string|undefined,targets:readonly string
 // Mirror only limits enforced by our writers. Account-dependent constraints
 // are still checked in the destination editor at the time of the write.
 const titleRules:Partial<Record<Target,[number,number,'字'|'字符']>>={
-  douyin:[1,30,'字'],toutiao:[2,30,'字'],primebot:[1,80,'字'],volcengine:[1,50,'字符'],huawei:[1,60,'字符']
+  douyin:[1,30,'字'],toutiao:[2,30,'字'],primebot:[1,80,'字'],volcengine:[1,50,'字符'],huawei:[1,60,'字符'],huaweidev:[1,120,'字符']
 }
+
+// Shared by the preview and the final handoff. The latter may be resuming
+// an old saved snapshot, so this must not alter the nodes sent to the writer.
+export function missingImageMarkers(doc:DocumentFragment,text=doc.textContent??''){
+  if(!text.includes('图片未导入'))return {missingNotion:0,missingClipboard:0}
+  // A marker can span bold or link runs, but never a paragraph boundary,
+  // an image or an intervening code sample. Avoid cloning the entire article.
+  let missingNotion=0,missingClipboard=0
+  for(const line of articleLines(doc,true)){
+    missingNotion+=line.match(/〔Notion 图片未导入[：〕]/g)?.length??0
+    missingClipboard+=line.match(/〔图片未导入[：〕]/g)?.length??0
+  }
+  return {missingNotion,missingClipboard}
+}
+
+// Some imported paragraphs contain only caret placeholders or direction
+// marks. Ignore those for presence checks without changing any stored text.
+export const visibleText=(value:string)=>/[^\s\p{Default_Ignorable_Code_Point}]/u.test(value)
 
 export function inspectBody(body:string){
   const template=document.createElement('template')
@@ -25,12 +46,7 @@ export function inspectBody(body:string){
   const pictures=images.map(image=>image.src)
   const files=doc.querySelectorAll('video,audio,a[download],a[href^="/_linkgo/files/"]').length
   const text=doc.textContent??''
-  let missingNotion=0
-  if(text.includes('〔Notion 图片未导入')){
-    doc.querySelectorAll('pre,code').forEach(node=>node.remove())
-    missingNotion=doc.textContent?.match(/〔Notion 图片未导入[：〕]/g)?.length??0
-  }
-  return {images,pictures,files,count:pictures.length,hasText:!!text.trim(),hasTable:!!doc.querySelector('table'),missingNotion}
+  return {images,pictures,files,count:pictures.length,hasText:visibleText(text),hasTable:!!doc.querySelector('table'),...missingImageMarkers(doc,text)}
 }
 export type BodyInfo=ReturnType<typeof inspectBody>
 
@@ -60,40 +76,50 @@ function checkDouyinLength(render:()=>string,blocked:Issue[],changes:Issue[]){
   }else blocked.push({platform:'douyin',message:'正文最多 20000 字，当前 '+size+' 字'})
 }
 
-export function inspectArticle(article:Draft,selected:Target[],info=inspectBody(article.body)):Preflight{
+export function inspectArticle(article:Draft,selected:Target[],info?:BodyInfo,rendered?:string):Preflight{
+  // Markdown is authoritative for delivery. A restored draft may still
+  // have an older HTML preview with different images or missing markers.
+  const render=()=>rendered??=renderDraftBody(article)
+  info??=inspectBody(render())
   const {pictures,hasText}=info
-  const title=article.title.trim()
+  const hasTitle=visibleText(article.title)
   const blocked:Issue[]=[],changes:Issue[]=[]
-  if(!title)blocked.push({message:'请填写文章标题'})
+  if(!hasTitle)blocked.push({message:'请填写文章标题'})
   if(!hasText&&!pictures.length)blocked.push({message:'请填写文章正文'})
-  if(info.missingNotion)blocked.push({message:'有 '+info.missingNotion+' 张 Notion 图片未导入。请补上图片并删除对应占位文字。'})
+  if(info.missingNotion)blocked.push({message:'有 '+info.missingNotion+' 张 Notion 图片未导入。请回到编辑器，在「管理文件」中补选原图。'})
+  if(info.missingClipboard)blocked.push({message:'有 '+info.missingClipboard+' 处粘贴的图片未导入。请回到编辑器，在「管理文件」中补选原图。'})
   if(info.files){
     blocked.push({message:'稿件包含本地音视频或附件，目标平台无法读取。请改为公开链接或移除。'})
   }
-  const excerpt=article.excerpt?.trim()||''
-  let rendered:string|undefined
-  const render=()=>rendered??=renderDraftBody(article)
   for(const platform of selected){
+    const outgoing=forTarget(article,platform)
+    const title=outgoing.title.trim()
+    if(!visibleText(title)&&hasTitle)blocked.push({platform,message:'请填写平台标题或使用原文标题'})
     const rule=titleRules[platform]
     if(title&&rule){
       const [min,max,unit]=rule
       const size=unit==='字'?Array.from(title).length:title.length
       if(size<min||size>max)blocked.push({platform,message:'标题需为 '+min+' 至 '+max+' 个'+unit+'，当前 '+size+' 个'+unit})
     }
-    if(platform==='huawei'&&excerpt.length>200)blocked.push({platform,message:'摘要最多 200 个字符，当前 '+excerpt.length+' 个字符'})
+    const {value:excerpt,truncated}=articleExcerpt(platform,outgoing.excerpt)
+    if(truncated)changes.push({platform,message:excerpt?'简介将保留前 '+Array.from(excerpt).length+' 个字':'首个字符超过平台限制，将不发送简介'})
     if(platform==='volcengine'){
-      const length=volcengineLength(article,render)
-      if(length>100000)blocked.push({platform,message:'Markdown 正文最多 100000 个字符，当前 '+length+' 个字符'})
+      try{
+        const length=volcengineLength(outgoing,render)
+        if(length>100000)blocked.push({platform,message:'Markdown 正文最多 100000 个字符，当前 '+length+' 个字符'})
+      }catch{
+        blocked.push({platform,message:'无法完整转换为 Markdown，请检查原稿中的公式和排版'})
+      }
     }
     if(platform==='douyin')checkDouyinLength(render,blocked,changes)
     if(platform==='x'||platform==='douyin'){
       if(!hasText&&pictures.length)blocked.push({platform,message:'长文需要正文文字'})
       if(info.hasTable)changes.push({platform,message:'表格将按行转成文字，列之间用竖线分隔'})
-      if(platform==='douyin'&&Array.from(excerpt).length>30)changes.push({platform,message:'摘要仅保留前 30 个字'})
     }
   }
   const allowed=selected.filter(id=>!blocked.some(item=>!item.platform||item.platform===id))
-  return {blocked,changes:changes.filter(item=>item.platform&&allowed.includes(item.platform)),allowed,pictures}
+  const covers=article.variants?Object.fromEntries(allowed.map(id=>[id,id==='baijiahao'?'':forTarget(article,id).cover||''])):undefined
+  return {blocked,changes:changes.filter(item=>item.platform&&allowed.includes(item.platform)),allowed,pictures,...(covers?{covers}:{})}
 }
 
 export function imageProblems(pictures:string[],cover:string|undefined,failed:string[]){
@@ -143,9 +169,18 @@ function pictureLoader(metadata?:Map<string,PictureInfo>){
         const cache=await local
         if(signal.aborted)return false
         const stored=await cache.match(src)
-        if(!stored)return false
+        if(!stored?.ok||stored.status===206||stored.headers.get('content-length')==='0')return false
         type=stored.headers.get('content-type')?.split(';')[0]||''
         bytes=Number(stored.headers.get('content-length'))||undefined
+        // Preview, first submission and retry must agree about repairs.
+        // Legacy URLs without a content hash still use the decoder below.
+        const path=filePath(src)
+        if(path&&canRestoreImage(path)){
+          const blob=await stored.blob()
+          signal.throwIfAborted()
+          if(!blob.size||!blob.type.startsWith('image/')||!path.endsWith('/'+await digest(blob,signal)))return false
+          bytes=blob.size
+        }
       }catch{return false}
     }else if(metadata){
       const prefix=/^data:(image\/[\w.+-]+);base64,/i.exec(src)
@@ -173,7 +208,7 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
     const groups=new Map<string,{blocked:boolean,cover:boolean,body:number[]}>()
     for(const [src,{bytes,type,width,height}] of metadata){
       const body=positions.get(src)||[]
-      const isCover=platform!=='baijiahao'&&src===cover
+      const isCover=platform!=='baijiahao'&&src===(plan.covers?.[platform]??cover)
       if(!body.length&&!isCover)continue
       function note(message:string,blocked=false,onlyCover=false){
         const group=groups.get(message)??{blocked,cover:false,body:[]}
@@ -182,6 +217,10 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
         groups.set(message,group)
       }
       const gif=type==='image/gif'
+      if(platform==='huaweidev'&&gif){
+        if(isCover)note('为 GIF，华为开发者社区封面只支持 JPG 或 PNG',true,true)
+        if(body.length&&bytes&&bytes>=5*1024*1024)note('为 GIF，请更换为小于 5 MB 的图片以保留动画',true)
+      }
       if(platform==='douyin'&&width&&height&&Math.min(width,height)<110){
         if(gif)note('为 GIF，短边不足 110 像素，请更换图片以保留动画',true)
         else if(!type)note('短边不足 110 像素，静态图将补白，GIF 需要更换')
@@ -189,7 +228,7 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
       }
       const coverOnly=platform==='primebot'&&isCover
       const column=platform==='weibo'||platform==='bilibili'
-      const limit=column?8:platform==='tencent'||coverOnly?3:['oschina','volcengine','x','douyin'].includes(platform)?5:0
+      const limit=column?8:platform==='tencent'||coverOnly?3:['oschina','volcengine','huaweidev','x','douyin'].includes(platform)?5:0
       if(limit&&bytes&&bytes>limit*1024*1024){
         if(!gif)note('超过 '+limit+' MB，将压缩为 JPEG，透明区域会变白',false,coverOnly)
         else if(coverOnly)note('为 GIF，超过 3 MB，请更换封面',true,true)
@@ -208,7 +247,8 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
 
 export async function checkDistributionPictures(plan:Preflight,cover:string|undefined,previewed:boolean,signal:AbortSignal){
   cover=distributionCover(cover,plan.allowed)
-  const sources=cover?[...plan.pictures,cover]:plan.pictures
+  const covers=plan.covers?Object.values(plan.covers).filter(Boolean):cover?[cover]:[]
+  const sources=[...plan.pictures,...covers]
   const metadata=new Map<string,PictureInfo>()
   // An already previewed remote image needs no additional download. Douyin
   // requires the dimensions even for remote images.
@@ -216,6 +256,16 @@ export async function checkDistributionPictures(plan:Preflight,cover:string|unde
     ?sources.filter(src=>isLocalImage(src)||src.startsWith('data:')):sources
   const failed=await checkPictures(required,signal,pictureLoader(metadata))
   const report=inspectPictureChanges(plan,cover,metadata)
+  if(plan.covers){
+    const missing=new Set(failed)
+    const bodyFailed=failed.filter(src=>plan.pictures.includes(src))
+    for(const platform of report.allowed){
+      if(missing.has(plan.covers[platform]??''))report.blocked.push({platform,message:'封面图片无法读取，请在平台设置中更换'})
+    }
+    report.allowed=report.allowed.filter(id=>!report.blocked.some(issue=>issue.platform===id))
+    report.changes=report.changes.filter(issue=>!issue.platform||report.allowed.includes(issue.platform))
+    return {failed:bodyFailed,report}
+  }
   // A missing cover must not block a body-only destination. If the author
   // also embedded it in the article, the regular missing-image rule applies.
   if(cover&&failed.length===1&&failed[0]===cover&&!plan.pictures.includes(cover)&&report.allowed.includes('baijiahao')){
@@ -249,7 +299,7 @@ export async function checkPictures(sources:string[],signal:AbortSignal,load=pic
 // restart every download, and a failed or cancelled check must never count.
 export function createPictureCheck(load?:typeof loadImage){
   const verified=new Map<string,number>()
-  return (sources:string[],signal:AbortSignal)=>{
+  function check(sources:string[],signal:AbortSignal){
     const active=new Set(sources)
     const now=Date.now()
     for(const [src,expires] of verified){
@@ -262,4 +312,8 @@ export function createPictureCheck(load?:typeof loadImage){
       return ok
     })
   }
+  // A later delivery probe (e.g. Douyin's dimension check) can fail
+  // before a successful preview expires. Retry only the affected URLs.
+  check.invalidate=(sources:string[])=>{for(const src of sources)verified.delete(src)}
+  return check
 }

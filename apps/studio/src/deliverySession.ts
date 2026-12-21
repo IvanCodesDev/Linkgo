@@ -1,5 +1,6 @@
 import type {DeliveryProgress} from './deliveryProgress'
 import type {Target} from './tasks'
+import {isTarget} from './deliveryTargets'
 
 type Tick={platform:Target,attempt:string,progress:DeliveryProgress}
 const name=(id:string)=>'linkgo-progress/'+id
@@ -64,14 +65,17 @@ export function watchDeliverySession(id:string,receive:(tick:Tick,ended:boolean)
   const {signal}=controller
   const watching=new Set<string>()
   channel.onmessage=({data})=>{
-    if(signal.aborted||typeof data?.attempt!=='string'||typeof data.platform!=='string'||
-      !Number.isFinite(data.progress?.percent)||typeof data.progress.label!=='string')return
-    const tick:Tick=data
+    if(signal.aborted||typeof data?.attempt!=='string'||!/^[\w-]{1,80}$/.test(data.attempt)||
+      typeof data.platform!=='string'||!isTarget(data.platform)||!Number.isFinite(data.progress?.percent)||
+      data.progress.percent<0||data.progress.percent>100||typeof data.progress.label!=='string')return
+    const {platform,attempt,progress:{percent,label}}=data
+    const tick:Tick={platform,attempt,progress:{percent,label}}
+    const key=platform+'/'+attempt
     receive(tick,false)
-    if(watching.has(tick.attempt))return
-    watching.add(tick.attempt)
+    if(watching.has(key))return
+    watching.add(key)
     const clear=()=>{
-      watching.delete(tick.attempt)
+      watching.delete(key)
       if(!signal.aborted)receive(tick,true)
     }
     try{void locks.request(lockName(id,tick.platform),{mode:'shared',signal},clear).catch(clear)}
@@ -79,5 +83,19 @@ export function watchDeliverySession(id:string,receive:(tick:Tick,ended:boolean)
   }
   try{channel.postMessage('snapshot')}
   catch{controller.abort();channel.close();return}
-  return ()=>{controller.abort();channel.close()}
+  // A restored tab may have missed every progress broadcast while frozen.
+  // Only request a snapshot; never restart a delivery on page restore.
+  const refresh=()=>{
+    if(signal.aborted||document.visibilityState==='hidden')return
+    try{channel.postMessage('snapshot')}catch{ /* Receipt polling remains available. */ }
+  }
+  const restored=(event:PageTransitionEvent)=>{if(event.persisted)refresh()}
+  document.addEventListener('visibilitychange',refresh)
+  window.addEventListener('pageshow',restored)
+  return ()=>{
+    document.removeEventListener('visibilitychange',refresh)
+    window.removeEventListener('pageshow',restored)
+    controller.abort()
+    channel.close()
+  }
 }

@@ -73,8 +73,10 @@ export function createBroker({env=process.env,request=fetch,now=Date.now}={}){
       setCookie('')
       return finish(200,{ok:true})
     }
-    if(path!==root+'/session')return finish(404,'找不到该操作')
     const session=sessions.get(id)
+    // An account check must not refresh credentials or return them to Studio.
+    if(path===root+'/status')return finish(200,{status:!session?'out':session.expires>now()?'in':'expired'})
+    if(path!==root+'/session')return finish(404,'找不到该操作')
     if(session&&session.expires<now()+120000&&session.refresh){
       try{
         session.pending??=exchange({grant_type:'refresh_token',refresh_token:session.refresh})

@@ -41,6 +41,7 @@ export async function readJobStatus(taskId:string,platform:Target,signal?:AbortS
       result.canResumeYuque!==undefined&&(platform!=='yuque'||result.canResumeYuque!==true||!result.hasDraftId)||
       result.candidateId!==undefined&&(platform!=='baijiahao'||!result.error||result.hasDraftId||!baijiahaoEditor(result.candidateId))||
       (result.error||result.waitForEditor)&&(result.url||result.mediaId)||
+      result.excerptMismatch!==undefined&&(result.excerptMismatch!==true||!(result.url||result.mediaId))||
       result.coverPlacement!==undefined&&!['native','firstImage'].includes(result.coverPlacement)||
       result.verificationWarning!==undefined&&typeof result.verificationWarning!=='string')throw new PendingReceipt(invalidStatus)
     if(!result.error&&!result.waitForEditor){
@@ -57,10 +58,11 @@ export async function readJobStatus(taskId:string,platform:Target,signal?:AbortS
 }
 
 export function fallbackCover(platform:Target){
-  return ['weibo','wechat','juejin','primebot','huawei','toutiao','douyin','x'].includes(platform)?'native':'firstImage'
+  return ['weibo','wechat','juejin','primebot','huawei','huaweidev','toutiao','douyin','x'].includes(platform)?'native':'firstImage'
 }
 
 export function savedDraft(reply:Reply,platform:Target,taskId:string):Extract<DeliveryResult,{state:'created'}>{
+  const intro=reply.excerptMismatch===true?{excerptMismatch:true}:{}
   if(platform==='douyin'||platform==='x'||platform==='wechat'||platform==='xiaohongshu'){
     const id=reply.mediaId
     // Local creator receipts are keys into this task's private editor state.
@@ -71,15 +73,15 @@ export function savedDraft(reply:Reply,platform:Target,taskId:string):Extract<De
       platform==='xiaohongshu'&&id.startsWith('local-')&&id!=='local-'+taskId){
       throw new Error('未收到草稿编号，请核对平台草稿箱')
     }
-    return {state:'created',mediaId:id}
+    return {state:'created',mediaId:id,...intro}
   }
   if(reply.url){
     if(platform==='yuque'||platform==='feishu')return {state:'created',url:checkedDocumentLink(platform,reply.url),...(platform==='yuque'&&reply.cataloged?{cataloged:true}:{})}
     if(platform==='weibo'||platform==='bilibili'){
-      return {state:'created',url:columnLink(platform,columnId(platform,reply.url))}
+      return {state:'created',url:columnLink(platform,columnId(platform,reply.url)),...intro}
     }
     const {url}=draftLink(platform,reply.url)
-    return {state:'created',url,...(platform==='baijiahao'?{verificationWarning:reply.verificationWarning}:{})}
+    return {state:'created',url,...intro,...(platform==='baijiahao'?{verificationWarning:reply.verificationWarning}:{})}
   }
   throw new Error('未收到草稿编号，请核对平台草稿箱')
 }
@@ -159,7 +161,7 @@ export async function saveDetachedResult(task:LocalTask|TaskSummary,platform:Tar
     else if(platform==='baijiahao'&&baijiahaoEditor(receipt.candidateId))result.candidateId=receipt.candidateId
   }else{
     result=savedDraft(receipt,platform,task.id)
-    if(platform!=='baijiahao'&&('hasCover' in task?task.hasCover:task.article.cover))result.coverPlacement=receipt.coverPlacement??fallbackCover(platform)
+    if(platform!=='baijiahao'&&('hasCover' in task?task.coverTargets?.includes(platform)??task.hasCover:task.article.variants?.[platform]?.cover??task.article.cover))result.coverPlacement=receipt.coverPlacement??fallbackCover(platform)
   }
   if(await saveTaskResult({...task,[platform]:result},platform,pending))return result
 }
@@ -180,7 +182,7 @@ export async function syncWaitingCto(task:LocalTask|TaskSummary,signal?:AbortSig
   let result:DeliveryResult
   if(status.result?.url){
     result=savedDraft(status.result,'51cto',task.id)
-    if('hasCover' in task?task.hasCover:task.article.cover)result.coverPlacement='firstImage'
+    if('hasCover' in task?task.coverTargets?.includes('51cto')??task.hasCover:task.article.variants?.['51cto']?.cover??task.article.cover)result.coverPlacement='firstImage'
   }else if(status.result?.error)result={state:'error',message:status.result.error}
   else result={state:'error',reason:'receipt',receiptAttempt:waiting.attempt,message:missingResult}
   await saveTaskResult({...task,'51cto':result},'51cto',waiting)

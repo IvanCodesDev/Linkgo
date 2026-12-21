@@ -3,6 +3,8 @@ import {Check,ChevronRight,Folder as FolderIcon,X} from 'lucide-react'
 import type {Destination,DocumentPlatform,Draft} from './data'
 import {documentAccess,listFolders,type Folder} from './documentAccess'
 import {isTarget,targets} from './deliveryTargets'
+import {microsoftBoard} from '../../extension/draftLinks.mjs'
+import {sendExtensionMessage} from './extensionClient'
 
 const key=(platform:DocumentPlatform,account:string)=>'linkgo.location.'+platform+'.'+account
 
@@ -104,13 +106,49 @@ function LocationPicker({platform,choose}:{platform:DocumentPlatform,choose:(val
   </section>
 }
 
+const boardKey='linkgo.location.microsoft'
+function BoardPicker({select}:{select:(value?:Destination)=>void}){
+  const [url,setUrl]=useState('')
+  const [boards,setBoards]=useState<string[]>([])
+  function choose(value:string){
+    setUrl(value)
+    const id=microsoftBoard(value)
+    select(id?{id,label:id.split('/').at(-1)!,account:''}:undefined)
+  }
+  async function load(){
+    const reply=await sendExtensionMessage({type:'microsoftBoards'},'扩展未连接',
+      {timeoutMs:4000,timeoutMessage:'未能获取版块'}).catch(()=>undefined)
+    const items=reply?.boards
+    setBoards(Array.isArray(items)?items.filter(item=>microsoftBoard(item)===item):[])
+  }
+  useEffect(()=>{
+    try{const saved=microsoftBoard(localStorage.getItem(boardKey));if(saved)choose(saved)}catch{/* Optional preference. */}
+    void load()
+  },[])
+  return <section className="doc-place">
+    <div className="doc-name"><strong>微软开发者社区</strong>
+      <a href="https://techcommunity.microsoft.com/" target="_blank" rel="noreferrer">浏览社区</a>
+      <button onClick={load}>刷新</button>
+    </div>
+    <p>选择已打开的讨论版块，或粘贴版块主页链接。</p>
+    <div className="doc-folders">{boards.map(item=><button key={item} onClick={()=>choose(item)}>
+      <span>{item.split('/').slice(-3).filter(s=>s!=='discussions').join(' / ')}</span>
+      {microsoftBoard(url)===item&&<Check size={15}/>}
+    </button>)}</div>
+    <input className="board-url" aria-label="微软讨论版块链接" value={url} placeholder="https://techcommunity.microsoft.com/category/…/discussions/…"
+      onChange={e=>choose(e.target.value)}/>
+    {url&&!microsoftBoard(url)&&<p role="alert">请使用版块主页链接，具体帖子链接无法创建讨论。</p>}
+  </section>
+}
+
 export function DocumentDestinations({article,close,confirm}:{article:Draft,close:()=>void,confirm:(article:Draft)=>void}){
   const modal=useRef<HTMLDialogElement>(null)
   const platforms=article.targets.filter((id):id is DocumentPlatform=>id==='yuque'||id==='feishu')
   const [selected,setSelected]=useState<NonNullable<Draft['destinations']>>({})
   useEffect(()=>{modal.current?.showModal()},[])
-  const ready=platforms.every(id=>selected[id])
-  const remaining=article.targets.filter(isTarget).filter(id=>(id!=='yuque'&&id!=='feishu')||!!selected[id])
+  const microsoft=article.targets.includes('microsoft')
+  const ready=platforms.every(id=>selected[id])&&(!microsoft||!!selected.microsoft)
+  const remaining=article.targets.filter(isTarget).filter(id=>(id!=='yuque'&&id!=='feishu'&&id!=='microsoft')||!!selected[id])
   function submit(){
     const destinations:NonNullable<Draft['destinations']>={}
     for(const platform of platforms){
@@ -119,11 +157,16 @@ export function DocumentDestinations({article,close,confirm}:{article:Draft,clos
       destinations[platform]=value
       try{localStorage.setItem(key(platform,value.account),JSON.stringify(value))}catch{/* Preferences are optional. */}
     }
+    if(microsoft&&selected.microsoft){
+      destinations.microsoft=selected.microsoft
+      try{localStorage.setItem(boardKey,selected.microsoft.id)}catch{/* Optional preference. */}
+    }
     confirm({...article,targets:remaining,destinations})
   }
   return <dialog ref={modal} className="duplicate doc-locations" onCancel={close} aria-labelledby="doc-heading">
     <div className="modal-head"><h2 id="doc-heading">保存位置</h2><button aria-label="关闭" onClick={close}><X size={18}/></button></div>
     <p className="muted">{platforms.includes('yuque')&&'选择语雀个人私密知识库，或展开选择分组。'}{platforms.includes('feishu')&&'飞书文档沿用所选文件夹的访问权限。'}</p>
+    {microsoft&&<BoardPicker select={value=>setSelected(current=>({...current,microsoft:value}))}/>}
     {platforms.map(platform=><LocationPicker key={platform} platform={platform} choose={value=>setSelected(current=>({...current,[platform]:value}))}/>)}
     <button className="primary" disabled={!ready} onClick={submit}>确认并继续</button>
     {!ready&&remaining.length>0&&<button className="text-action" onClick={submit}>

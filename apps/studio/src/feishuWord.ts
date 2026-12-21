@@ -1,5 +1,6 @@
-import {Document,ExternalHyperlink,HeadingLevel,ImageRun,Packer,Paragraph,Table,TableCell,TableRow,TextRun,WidthType,type IRunOptions,type ParagraphChild} from 'docx'
+import {Bookmark,Document,ExternalHyperlink,HeadingLevel,ImageRun,InternalHyperlink,Packer,Paragraph,Table,TableCell,TableRow,TextRun,WidthType,type IRunOptions,type ParagraphChild} from 'docx'
 import {fetchSourceImage} from './sourceArticle'
+import {articleAnchorId} from './articleAnchors'
 
 const headings=[HeadingLevel.HEADING_1,HeadingLevel.HEADING_2,HeadingLevel.HEADING_3,HeadingLevel.HEADING_4,HeadingLevel.HEADING_5,HeadingLevel.HEADING_6]
 type Picture={data:Uint8Array,type:'jpg'|'png'|'gif',width:number,height:number}
@@ -34,23 +35,28 @@ async function picture(source:string):Promise<Picture>{
   const bitmap=await createImageBitmap(blob)
   try{
     const {width,height}=bitmap
-    if(!width||!height||width*height>48000000)throw Error('图片尺寸不适合导入飞书')
+    if(!width||!height||width*height>48000000)throw Error('图片尺寸不适合文档导入')
     if(['image/jpeg','image/png','image/gif'].includes(blob.type)){
       const type=blob.type==='image/jpeg'?'jpg':blob.type==='image/gif'?'gif':'png'
       return {type,width,height,data:new Uint8Array(await blob.arrayBuffer())}
     }
     const canvas=new OffscreenCanvas(width,height)
     const ctx=canvas.getContext('2d')
-    if(!ctx)throw Error('无法转换飞书配图')
+    if(!ctx)throw Error('无法转换文档配图')
     ctx.drawImage(bitmap,0,0)
     return {type:'png',width,height,data:new Uint8Array(await (await canvas.convertToBlob({type:'image/png'})).arrayBuffer())}
   }finally{bitmap.close()}
 }
 
-// Feishu's web importer only receives this in-memory file. Never use linked
+// The Feishu and NetEase importers only receive this in-memory file. Never use linked
 // images, local blob URLs or a public image host for the private document.
 export async function feishuWord(root:DocumentFragment,images:{source:string,marker:string}[],load=picture){
   const media=new Map<string,Picture>()
+  const bookmarks=new Map<string,string>()
+  for(const marker of root.querySelectorAll('span[data-lg-anchor]')){
+    const id=marker.getAttribute('data-lg-anchor')!
+    if(articleAnchorId.test(id))bookmarks.set('#'+id,'LinkGo_'+(bookmarks.size+1))
+  }
   for(const {marker,source} of images)media.set(marker,await load(source))
   function inline(node:Node,style:IRunOptions={}):ParagraphChild[]{
     if(node.nodeType===3)return [new TextRun({...style,text:node.textContent??''})]
@@ -60,7 +66,7 @@ export async function feishuWord(root:DocumentFragment,images:{source:string,mar
     if(tag==='BR')return [new TextRun({break:1})]
     if(tag==='IMG'){
       const image=media.get(el.getAttribute('src')||'')
-      if(!image)throw Error('飞书配图位置丢失')
+      if(!image)throw Error('文档配图位置丢失')
       const width=Math.min(590,Number(el.getAttribute('width'))||image.width)
       const height=Math.max(1,Math.round(image.height*width/image.width))
       const name=el.getAttribute('alt')||'配图'
@@ -80,13 +86,23 @@ export async function feishuWord(root:DocumentFragment,images:{source:string,mar
     const children=Array.from(el.childNodes).flatMap(child=>inline(child,props))
     const link=el.getAttribute('href')||''
     if(tag==='A'&&/^https?:\/\//i.test(link))return [new ExternalHyperlink({link,children})]
+    if(tag==='A'&&bookmarks.has(link))return [new InternalHyperlink({anchor:bookmarks.get(link)!,children})]
+    if(tag==='SPAN'&&el.dataset.lgAnchor){
+      const id=bookmarks.get('#'+el.dataset.lgAnchor)
+      if(id)return [new Bookmark({id,children})]
+    }
     return children
   }
   function blocks(parent:ParentNode,level=0,list?:{number?:number}):(Paragraph|Table)[]{
     const out:(Paragraph|Table)[]=[]
+    const cell=parent.nodeType===1?(parent as Element).closest('td,th'):null
+    const header=cell?.tagName==='TH'
+    const align=cell?.getAttribute('align')?.toLowerCase()
+    const alignment=align==='left'||align==='right'||align==='center'?align:header?'center':undefined
+    const textStyle=header?{bold:true}:undefined
     let run:ParagraphChild[]=[]
     function paragraph(children:ParagraphChild[],heading?:typeof headings[number]){
-      if(!list){out.push(new Paragraph({children,heading}));return}
+      if(!list){out.push(new Paragraph({children,heading,alignment}));return}
       const first=!out.length
       const bullet=first&&list.number===undefined
       if(first&&!bullet)children.unshift(new TextRun(String(list.number)+'. '))
@@ -98,7 +114,7 @@ export async function feishuWord(root:DocumentFragment,images:{source:string,mar
       const el=node as HTMLElement
       const tag=el.tagName||''
       if(!/^(H[1-6]|P|PRE|BLOCKQUOTE|UL|OL|TABLE|HR|DIV|SECTION|FIGURE|FIGCAPTION|DETAILS|SUMMARY)$/.test(tag)){
-        run.push(...inline(node))
+        run.push(...inline(node,textStyle))
         continue
       }
       flush()
@@ -119,14 +135,14 @@ export async function feishuWord(root:DocumentFragment,images:{source:string,mar
           spacing:{before:100,after:100,line:288},indent:{left:180+(list?360*(level+1):0),right:180}}))
       }else if(tag==='HR')out.push(new Paragraph({thematicBreak:true}))
       else if(['DIV','SECTION','BLOCKQUOTE','FIGURE','DETAILS'].includes(tag))out.push(...blocks(el,level))
-      else paragraph(inline(el),headings[Number(tag[1])-1])
+      else paragraph(inline(el,textStyle),headings[Number(tag[1])-1])
     }
     flush()
     return out
   }
   const children=blocks(root)
-  if(!children.length)throw Error('飞书文档正文为空')
+  if(!children.length)throw Error('导入文档正文为空')
   const file=await Packer.toBase64String(new Document({sections:[{children}]}))
-  if(file.length>48*1024*1024)throw Error('飞书图文过大，请压缩配图后重试')
+  if(file.length>48*1024*1024)throw Error('导入图文过大，请压缩配图后重试')
   return file
 }
