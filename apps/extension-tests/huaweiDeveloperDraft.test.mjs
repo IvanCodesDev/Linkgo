@@ -1,0 +1,189 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {allianceEditor,huaweiDeveloperDraft} from '../extension/huaweiDeveloperDraft.js'
+import {draftLink} from '../extension/draftLinks.mjs'
+import {startDelivery,deliveryStatus} from '../extension/deliveryJobs.js'
+
+const base='https://developer.huawei.com/consumer/cn/blog/'
+const writer=base+'create?editorType=2'
+const id='03591609533670113',url=base+'edit?did='+id+'&editorType=2'
+const content={title:'图文记录',excerpt:'样例简介',markdown:'## 采样\n\n![位置](PHOTO)\n\n    x = 1',
+  html:'<h2>采样</h2><img src="PHOTO"><pre>    x = 1</pre>',cover:'COVER',
+  images:[{marker:'PHOTO',source:'data:image/png;base64,YQ=='},{marker:'COVER',source:'data:image/jpeg;base64,Yg=='}]}
+const host='https://communityfile-drcn.op.hicloud.com/FileServer/'
+const reply=data=>({subscribe(next){queueMicrotask(()=>next(data));return {unsubscribe(){}}}})
+function setup(t){
+  const state={records:{},downloads:[],saves:[],uploads:[],tabs:[],reads:[],closed:[],signedIn:true,change:d=>d}
+  const fetchSource=globalThis.fetch
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url.startsWith('data:'))return fetchSource(url,options)
+    state.downloads.push(url)
+    assert.ok(url.startsWith(host))
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.redirect,'error')
+    return new Response(url.includes('linkgo-1.')?'a':'b',{headers:{'content-type':'image/png'}})
+  })
+  const service={
+    draftBlogDataAuth(params){
+      state.saves.push(params)
+      return reply({code:0,result:{blogId:id}})
+    },
+    getBlogInfoByIDAuth({blogId}){
+      state.reads.push(blogId)
+      const original=state.saves[0]
+      const data={...original,status:0,blogId:id,authorId:'author',uploadInfoList:original.pictureList}
+      return reply({code:0,result:state.change(data)})
+    }
+  }
+  const editor={forumHttpCallService:service,userInfo:{uid:'author'},authService:{isLogin:()=>state.signedIn},
+    blogDataForm:{value:{title:'用户旧稿'}},draftId:'123',markdownAuthService:{
+      placeholderToMarked(source,images){return source.replace('cid:pic_1',images[0]?.filePath)}
+    },
+    getSubmitData(){
+      const form=this.blogDataForm.value,photo=this.markdownContent.match(/\]\((https:[^)]+)\)/)?.[1]
+      return {title:form.title,editorType:this.editorType,summary:form.abstract,coverPic:this.coverImage?.fileDestUlr,
+        blogId:this.draftId,sectionId:form.tech_classification,pictureList:photo?[{filePath:photo,fileName:'pic_1'}]:[],
+        content:this.markdownHtml,mdContent:this.markdownContent.replace(photo,'cid:pic_1')}
+    }}
+  const upload={forumHttpCallService:service,coverImageUpload:{},fileupload(file,name,scene){
+    state.uploads.push({name,scene,type:file.type})
+    const fileDestUlr=(state.host||host)+name
+    return reply({body:{result:{resultCode:'0',UploadFileRsp:{fileInfoList:[{fileDestUlr}]}}}})
+  }}
+  const root=[[editor],[upload]]
+  root.push(root)
+  const module={injector:{get:()=>({components:[{hostView:{_lView:root}}]})}}
+  globalThis.window={webpackChunkcommunity_forum_portal:{push:entry=>entry[2](()=>({oH4:()=>()=>({_modules:[module]})}))}}
+  globalThis.document={querySelector:()=>true}
+  globalThis.location=new URL(writer)
+  globalThis.FileReader=class{async readAsDataURL(blob){
+    this.result='data:'+blob.type+';base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+    this.onload()
+  }}
+  globalThis.chrome={tabs:{
+    async create(tab){state.tabs.push(tab);return {id:state.tabs.length}},
+    async get(n){return state.tabs[n-1]},async remove(n){state.closed.push(n)}
+  },storage:{local:{
+    async get(k){return {[k]:state.records[k]}},async set(delta){Object.assign(state.records,structuredClone(delta))}
+  }},scripting:{executeScript:async({args,func,world})=>{
+    assert.equal(func,allianceEditor)
+    assert.equal(world,'MAIN')
+    return [{result:await func(...args)}]
+  }}}
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...a)=>timer(fn,[400,600].includes(ms)?1:ms,...a))
+  t.after(()=>{for(const k of ['chrome','FileReader','window','document','location'])delete globalThis[k]})
+  return {state,editor,send:(job=content)=>huaweiDeveloperDraft(job,()=>{},(...proof)=>{state.proof=proof})}
+}
+
+test('Alliance draft links retain leading zeros and cannot refer to cloud, published or ambiguous posts',()=>{
+  assert.deepEqual(draftLink('huaweidev',url+'&from=feed'),{id,url,direct:true})
+  for(const invalid of [url+'&bid=3',url+'&did=4',url+'&editorType=2',url.replace('did','bid'),
+    url.replace('=2','=1'),url.replace(id,'000'),url.replace(id,'-3'),url.replace('.com/','.com.evil/'),
+    'https://huaweicloud.atomgit.com/creator/post?type=article&id=8'])assert.throws(()=>draftLink('huaweidev',invalid))
+  assert.throws(()=>draftLink('huawei',url))
+})
+
+test('Alliance keeps the restored editor untouched and stores a separate cover, excerpt and body photo',async t=>{
+  const {send,state,editor}=setup(t)
+  assert.deepEqual(await send(),{url})
+  assert.equal(editor.blogDataForm.value.title,'用户旧稿')
+  assert.equal(editor.draftId,'123')
+  assert.equal(state.saves.length,1)
+  assert.equal(state.saves[0].blogId,undefined)
+  assert.equal(state.saves[0].sectionId,'')
+  assert.equal(state.saves[0].summary,content.excerpt)
+  assert.equal(state.saves[0].coverPic,host+'linkgo-2.jpeg')
+  assert.equal(state.saves[0].mdContent,content.markdown.replace('PHOTO','cid:pic_1'))
+  assert.equal(state.saves[0].content,content.html.replace('PHOTO',host+'linkgo-1.png'))
+  assert.equal(state.proof[0],id)
+  assert.match(state.proof[2],/^[a-f0-9]{64}$/)
+  assert.deepEqual(state.reads,[id])
+  assert.deepEqual(state.tabs,[{url:writer,active:false}])
+  assert.deepEqual(state.closed,[1])
+})
+
+test('Alliance verifies photo and cover bytes across renewed URLs and never reuploads on recovery',async t=>{
+  const {send,state}=setup(t)
+  state.change=data=>({...data,uploadInfoList:data.uploadInfoList.map(p=>({...p,filePath:p.filePath+'?renew=1'})),coverPic:data.coverPic+'?renew=2'})
+  assert.deepEqual(await send(),{url})
+  assert.deepEqual(state.downloads,[host+'linkgo-1.png?renew=1',host+'linkgo-2.jpeg?renew=2'])
+  assert.deepEqual(await send({title:content.title,excerpt:content.excerpt,verifyOnly:true,receiptId:id,
+    bodyDigest:state.proof[2],images:[{source:'invalid'}]}),{url})
+  assert.equal(state.saves.length,1)
+  assert.equal(state.uploads.length,2)
+  assert.deepEqual(state.reads,[id,id])
+})
+
+test('Alliance accepts a text-only article and does not invent a cover or summary',async t=>{
+  const {send,state}=setup(t)
+  assert.deepEqual(await send({title:'纯文字',markdown:'段落',html:'<p>段落</p>'}),{url})
+  assert.equal(state.saves[0].summary,'')
+  assert.equal(state.saves[0].coverPic,undefined)
+  assert.deepEqual(state.downloads,[])
+})
+
+test('Alliance detects a missing excerpt without resaving the article',async t=>{
+  const {send,state}=setup(t)
+  state.change=data=>({...data,summary:''})
+  assert.deepEqual(await send(),{url,excerptMismatch:true})
+  assert.equal(state.saves.length,1)
+})
+
+test('Alliance refuses an unrelated reply or a cover, picture or Markdown change on readback',async t=>{
+  const {send,state}=setup(t)
+  await send()
+  for(const changes of [{blogId:'99'},{authorId:'else'},{status:1},{title:'不同'},{editorType:1},{coverPic:''},
+    {mdContent:'## 采样'},{uploadInfoList:[]},{coverPic:host+'linkgo-1.png'},
+    {uploadInfoList:[{fileName:'pic_1',filePath:host+'linkgo-2.jpeg'}]},{coverPic:'https://unrelated.example/pic.png'}]){
+    state.change=data=>({...data,...changes})
+    await assert.rejects(send({...content,verifyOnly:true,receiptId:id,bodyDigest:state.proof[2]}),/核对草稿箱/)
+  }
+  assert.equal(state.saves.length,1)
+  assert.equal(state.uploads.length,2)
+  assert.ok(state.downloads.every(url=>url.startsWith(host)))
+})
+
+test('Alliance validates login and upload destination before submitting',async t=>{
+  const {send,state}=setup(t)
+  state.signedIn=false
+  await assert.rejects(send(),/请登录华为开发者社区/)
+  assert.equal(state.uploads.length,0)
+  state.signedIn=true
+  state.host='https://unrelated.example/'
+  await assert.rejects(send(),/未确认图片上传/)
+  await assert.rejects(send({...content,verifyOnly:true}),/校验记录/)
+  await assert.rejects(send({...content,title:'文'.repeat(121)}),/标题/)
+  await assert.rejects(send({...content,excerpt:'文'.repeat(201)}),/简介/)
+  await assert.rejects(send({...content,images:[],markdown:'文'.repeat(50001)}),/50000/)
+  assert.equal(state.saves.length,0)
+})
+
+test('Alliance refuses to retry under a different account before uploading any files',async t=>{
+  const {send,state,editor}=setup(t)
+  const job={...content,taskId:'alliance-account'}
+  state.host='https://unrelated.example/'
+  await assert.rejects(send(job),/未确认图片上传/)
+  editor.userInfo.uid='another'
+  await assert.rejects(send(job),/账号已切换/)
+  assert.equal(state.uploads.length,1)
+  assert.equal(state.saves.length,0)
+  assert.doesNotMatch(JSON.stringify(state.records),/author|another/)
+})
+
+test('Alliance resumes only its own saved ID and digest after a stalled readback, even on stale retry',async t=>{
+  const {state}=setup(t),origin='http://localhost:5176'
+  const job={...content,taskId:'alliance-resume',platform:'huaweidev'}
+  const run=async opts=>{
+    await startDelivery({...job,...opts},origin,huaweiDeveloperDraft,{waitForResult:true})
+    return (await deliveryStatus(job,origin)).result
+  }
+  state.change=data=>({...data,mdContent:'loading'})
+  assert.equal((await run({attempt:'first'})).hasDraftId,true)
+  state.change=data=>data
+  assert.deepEqual(await run({attempt:'second',confirmedNoDraft:true,receiptId:'123',images:[]}),{url})
+  assert.equal(state.saves.length,1)
+  assert.equal(state.uploads.length,2)
+  assert.ok(state.reads.every(value=>value===id))
+  assert.doesNotMatch(JSON.stringify(state.records),/用户旧稿|样例简介|采样|base64/)
+})
