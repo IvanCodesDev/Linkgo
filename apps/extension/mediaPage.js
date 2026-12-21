@@ -1,0 +1,186 @@
+// Executed in an isolated world on an extension-owned writer tab. No
+// navigation or publication controls are used to import an article.
+export async function mediaPage(action,input){
+  const sohu=input.platform==='sohu'
+  const origin=sohu?'https://mp.sohu.com':'https://mp.163.com'
+  const name=sohu?'搜狐号':'网易号'
+  const login='请登录'+name+'后继续分发'
+  if(location.origin!==origin)return {error:login}
+  const visible=el=>el.getClientRects().length&&!el.closest('[hidden],[aria-hidden=true]')
+  const all=selector=>[...document.querySelectorAll(selector)]
+  const norm=text=>String(text||'').replace(/[\s\u200b\ufeff]+/g,'')
+  const label=el=>norm(el.innerText||el.textContent||el.value)
+  const controls=()=>all('button,a,[role=button],input[type=button],.btn,.el-button,.ant-btn,.netease-btn').filter(el=>visible(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true')
+  const titles=all('input[placeholder*="标题"],textarea[placeholder*="标题"],textarea.netease-textarea,input[name=title],input#title,[contenteditable=true][data-placeholder*="标题"],.article-title [contenteditable=true]').filter(el=>visible(el)&&!/副标题|搜索|小标题|图片标题/.test(el.placeholder||''))
+  const title=titles[0]
+  const actualTitle=()=>String(title?.value??title?.textContent??'').trim()
+  const root=all('.public-DraftEditor-content[contenteditable=true],.ProseMirror[contenteditable=true],.ql-editor[contenteditable=true],.ck-editor__editable[contenteditable=true],[role=textbox][contenteditable=true],[contenteditable=true]').find(el=>visible(el)&&!titles.includes(el)&&!el.closest('[class*="title"],[class*="summary"],[class*="abstract"]'))||
+    all('iframe[id*="ueditor"],.edui-editor-iframeholder iframe,iframe[id$="_ifr"]').find(visible)?.contentDocument?.body
+  if(!title&&(/\/(?:login|passport|signin)(?:[/?#]|$)/i.test(location.href)||all('input[type=password],.login-box,.login-form').some(visible)||
+    /扫码登录|验证码登录|账号登录|登录网易号|登录搜狐号/.test(document.body.innerText)||controls().some(el=>/^登录$/.test(label(el)))))return {error:login}
+  if(!sohu&&!input.read&&location.href.split('?')[0]!==input.writer)return {waiting:true,detail:'未进入新建图文页'}
+  if(!sohu&&action==='import'&&/[?&](?:id|docId|articleId|draftId|postId)=/i.test(location.hash))
+    return {error:'网易号已打开其他稿件，已停止导入'}
+  if(action==='find'){
+    // The management page also lists published work. Never infer that a
+    // same-title publication or an unrelated edit link is the draft.
+    const matches=new Set()
+    for(const a of all('a[href]').filter(visible)){
+      if(!a.href.startsWith(input.writer+'?'))continue
+      const row=a.closest('tr,li,article,[class*="article-item"],[class*="content-item"],[class*="news-item"],[class*="list-item"]')
+      if(!row||!/(?:草稿|未发布)/.test(row.innerText)||/已发布|审核中|待发布/.test(row.innerText))continue
+      if([...row.querySelectorAll('a,h2,h3,h4,span,[title],[class*="title"]')].some(el=>[el.title,el.textContent].some(v=>v?.trim()===input.title)))
+        matches.add(a.href)
+    }
+    if(matches.size>1)return {error:name+'存在多篇同名草稿，请核对草稿箱'}
+    return {url:[...matches][0]}
+  }
+  function signature(node){
+    const tokens=[]
+    function walk(el){
+      if(el.nodeType===3){tokens.push(el.nodeValue);return}
+      if(el.nodeName==='PRE'&&sohu){
+        // Preserve indentation and line breaks in code even when the
+        // publisher adds highlighting spans around individual tokens.
+        const code=el.cloneNode(true)
+        for(const br of code.querySelectorAll('br'))br.replaceWith('\n')
+        const text=code.textContent.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').trimEnd()
+        tokens.push('\u0002'+encodeURIComponent(text)+'\u0003')
+        return
+      }
+      if(el.nodeName==='IMG'){tokens.push('\u0001');return}
+      if(el.nodeName==='BR')tokens.push('\n')
+      for(const child of el.childNodes)walk(child)
+      if(/^(P|DIV|LI|TR|H[1-6]|PRE)$/.test(el.nodeName))tokens.push('\n')
+    }
+    walk(node)
+    return norm(tokens.join(''))
+  }
+  if(action==='prepare'){
+    const fragment=document.createElement('template')
+    fragment.innerHTML=input.html
+    for(const el of fragment.content.querySelectorAll('*')){
+      if(!/^(P|DIV|BR|STRONG|B|EM|I|U|UL|OL|LI|BLOCKQUOTE|H[1-6]|DEL|S|HR|PRE|CODE|DETAILS|SUMMARY|TABLE|THEAD|TBODY|TR|TH|TD|A|IMG|SPAN|MARK|SUP|SUB)$/.test(el.tagName))return {error:name+'不支持稿件中的标签'}
+      for(const attr of el.getAttributeNames())if(!['src','alt','href','start','colspan','rowspan','width','height'].includes(attr))el.removeAttribute(attr)
+      if(el.hasAttribute('src')&&el.tagName!=='IMG')el.removeAttribute('src')
+      if(el.hasAttribute('href')&&(el.tagName!=='A'||!/^https?:\/\//i.test(el.getAttribute('href'))))el.removeAttribute('href')
+    }
+    const pictures=new Map(input.pictures||[])
+    for(const img of fragment.content.querySelectorAll('img')){
+      const key=img.getAttribute('src')
+      if(!key)return {error:'文章缺少图片地址'}
+      if(sohu&&!input.read){
+        const src=pictures.get(key)
+        if(!src||!/^https:\/\/(?:[\w-]+\.)*(?:itc\.cn|sohu\.com)\//i.test(src))return {error:'搜狐号图片上传结果不完整'}
+        img.src=src
+      }
+    }
+    // The Word generator numbers paragraphs explicitly, unlike an HTML OL.
+    if(!sohu)for(const list of fragment.content.querySelectorAll('ol')){
+      let n=Number(list.getAttribute('start')||1)
+      for(const li of list.children)if(li.tagName==='LI')li.prepend(String(n++)+'. ')
+    }
+    return {body:signature(fragment.content),html:sohu?fragment.innerHTML:undefined}
+  }
+  if(sohu&&['account','upload','save'].includes(action)){
+    if(location.pathname!=='/mpfe/v4/contentManagement/news/addarticle')return {waiting:true}
+    async function request(path,body){
+      const headers={Accept:'application/json','X-Requested-With':'XMLHttpRequest'}
+      if(typeof body==='string')headers['Content-Type']='application/json'
+      const response=await fetch(path,{method:body?'POST':'GET',headers,body,credentials:'same-origin',
+        redirect:'error',cache:'no-store',signal:AbortSignal.timeout(body?45000:15000)})
+      if(response.status===401)throw Error(login)
+      if(!response.ok)throw Error('搜狐号请求失败（HTTP '+response.status+'）')
+      const result=await response.json()
+      if(/请.*登录|登录失效|重新登录/.test(result?.msg||''))throw Error(login)
+      return result
+    }
+    try{
+      const accounts=async()=>{
+        const result=await request('/mpbp/bp/account/list?_='+Date.now())
+        const groups=result?.data?.data
+        if(!Array.isArray(groups))throw Error('搜狐号未返回可用的账号信息')
+        const ids=[...new Set(groups.flatMap(group=>group.accounts||[]).map(a=>String(a.id)).filter(id=>/^[1-9]\d*$/.test(id)&&Number.isSafeInteger(Number(id))))]
+        if(!ids.length)throw Error(login)
+        if(ids.length===1)return ids[0]
+        const current=new URL(location.href).searchParams.get('accountId')
+        if(current&&ids.includes(current))return current
+        throw Error('检测到多个搜狐号，无法确定当前写作账号，已停止分发')
+      }
+      if(action==='account')return {account:await accounts()}
+      if(input.read||!input.account||await accounts()!==input.account)return {error:'搜狐号账号已变化，已停止写入'}
+      if(action==='upload'){
+        const blob=await (await fetch(input.source)).blob()
+        const form=new FormData()
+        form.append('accountId',input.account)
+        form.append('file',blob,'figure-'+input.index+'.'+blob.type.split('/')[1])
+        const image=await request('/commons/front/outerUpload/image/file?accountId='+input.account,form)
+        const url=new URL(image.url||image.data?.url||'',location.href)
+        if(!/^https?:$/.test(url.protocol)||!/\.(itc\.cn|sohu\.com)$/i.test(url.hostname)||url.origin===origin||url.username||url.password||url.port)return {error:'搜狐号没有返回有效配图'}
+        url.protocol='https:'
+        return {url:url.href}
+      }
+      const payload={id:0,accountId:Number(input.account),title:input.title,content:input.html,brief:input.excerpt||'',
+        auto:true,categoryId:-1,channelId:24,userColumnId:0,topicIds:[],attrIds:[],columnNewsIds:[],
+        cover:'',userLabels:'[]',customTags:'',declareOriginal:false,reprint:false,isAd:0,businessCode:0,infoResource:0,sourceUrl:'',visibleToLoginedUsers:0}
+      const result=await request('/mpbp/bp/news/v4/news/draft/v2?accountId='+input.account,JSON.stringify(payload))
+      if(result.success===false)return {error:'搜狐号未接受草稿，请检查文章和账号写作权限'}
+      const id=result.data?.id??result.data
+      if(result.success!==true||typeof id==='number'&&!Number.isSafeInteger(id)||!/^[1-9]\d{0,24}$/.test(String(id)))return {error:'搜狐号未返回草稿编号，请核对草稿箱'}
+      return {id:String(id)}
+    }catch(error){return {error:/^(请登录|搜狐号|检测到多个)/.test(error.message)?error.message:'搜狐号请求未完成'}}
+  }
+  if(!title||!root)return {waiting:true}
+  const images=()=>[...root.querySelectorAll('img')].filter(img=>!img.closest('[contenteditable=false] button,.toolbar'))
+  const nonempty=()=>!!(actualTitle()||signature(root)||root.querySelector('video,iframe,table,figure'))
+  const occupied='网易号写作页已有内容，请先保存原稿'
+  if(action==='ready')return !input.read&&nonempty()?{error:occupied}:{ready:true}
+  if(action==='inspect'){
+    if(actualTitle()!==input.title||!signature(root))return {waiting:true,detail:'标题或正文未恢复'}
+    for(const img of images()){
+      img.loading='eager'
+      if(!/^https?:\/\//i.test(img.src)||!img.complete||!img.naturalWidth)return {waiting:true,detail:'配图尚未加载完成'}
+    }
+    return {body:signature(root)}
+  }
+  if(sohu||input.read)return {error:'只读核对不能写入'}
+  if(action==='import'){
+    if(nonempty())return {error:occupied}
+    if(title.maxLength>0&&input.title.length>title.maxLength)return {error:'网易号标题超过 '+title.maxLength+' 字符'}
+    const fields=all('input[type=file]').filter(el=>!el.disabled&&/\.docx?\b|wordprocessingml|msword/i.test(el.accept))
+    if(fields.length!==1)return {error:'网易号未找到唯一的 Word 导入入口，请确认账号具有图文导入权限'}
+    const bytes=Uint8Array.from(atob(input.word),ch=>ch.charCodeAt(0))
+    const transfer=new DataTransfer()
+    transfer.items.add(new File([bytes],input.title.replace(/[\\/:*?"<>|]/g,'_')+'.docx',
+      {type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}))
+    fields[0].files=transfer.files
+    fields[0].dispatchEvent(new Event('change',{bubbles:true}))
+    return {imported:true}
+  }
+  if(action==='finish'){
+    if(signature(root)!==input.body)return {waiting:true,detail:'导入正文或图片位置不符'}
+    if(images().some(img=>!/^https?:/.test(img.src)||!img.complete||!img.naturalWidth))return {waiting:true,detail:'图片仍在上传'}
+    const set=(el,value)=>{
+      if(el.matches('textarea,input')){
+        const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype
+        Object.getOwnPropertyDescriptor(proto,'value').set.call(el,value)
+      }else el.textContent=value
+      el.dispatchEvent(new Event('input',{bubbles:true}))
+      el.dispatchEvent(new Event('change',{bubbles:true}))
+      el.blur()
+    }
+    if(actualTitle()&&actualTitle()!==input.title&&actualTitle()!==input.title+'.docx')return {error:occupied}
+    set(title,input.title)
+    const summary=all('textarea,input[type=text]').find(el=>visible(el)&&!el.value&&!el.disabled&&/文章简介|文章摘要|请输入摘要|请输入简介/.test(el.placeholder))
+    if(input.excerpt&&summary)set(summary,summary.maxLength>0?input.excerpt.slice(0,summary.maxLength):input.excerpt)
+    return {filled:true}
+  }
+  if(action==='store'){
+    if(actualTitle()!==input.title||signature(root)!==input.body)return {error:'网易号导入后内容发生变化，请核对草稿箱'}
+    const save=controls().filter(el=>/^(保存草稿|存草稿|存为草稿|保存为草稿|保存至草稿箱|存入草稿箱)$/.test(label(el)))
+    if(save.length!==1)return {waiting:true,detail:'未找到唯一的存草稿按钮'}
+    save[0].click()
+    return {clicked:true}
+  }
+  return {error:'未知图文操作'}
+}
