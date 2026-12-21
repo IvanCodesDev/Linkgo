@@ -1,14 +1,32 @@
 import {desktopImageUrl, isNotionMedia} from '../../extension/notionAttachment.mjs'
 import {isArticleCdn} from '../../extension/articleCdn.mjs'
+import {isClipboardCdn} from './clipboardCdn.mjs'
 
 const limit = 24 * 1024 * 1024
+
+// Desktop attachment URLs redirect to short-lived media. Retry only the
+// current hop once, sharing a single deadline across the entire chain.
+async function requestNotionImage(url,signal){
+  const request=()=>fetch(url,{redirect:'manual',signal})
+  let response
+  try{
+    response=await request()
+    if(![408,500,502,503,504].includes(response.status))return response
+    await response.body?.cancel()
+  }catch(error){
+    if(signal.aborted||!['UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET','ECONNRESET','EAI_AGAIN','ETIMEDOUT'].includes(error.cause?.code))throw error
+  }
+  await new Promise(resolve=>setTimeout(resolve,300))
+  signal.throwIfAborted()
+  return request()
+}
 
 // Addresses come exclusively from the validated builders below. Never send
 // browser cookies or a referrer, and validate each redirect for that source.
 async function fetchImage(url, allowed, rasterOnly) {
   const signal = AbortSignal.timeout(18000)
   for (let hop = 0; hop < 4; hop++) {
-    const response = await fetch(url, {redirect:'manual', signal})
+    const response = rasterOnly ? await fetch(url, {redirect:'manual', signal}) : await requestNotionImage(url,signal)
     const location = response.headers.get('location')
     if (response.status >= 300 && response.status < 400 && location) {
       await response.body?.cancel()
@@ -17,6 +35,10 @@ async function fetchImage(url, allowed, rasterOnly) {
       continue
     }
     const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
+    if ([206,408,500,502,503,504].includes(response.status)) {
+      await response.body?.cancel()
+      throw new Error('Image source unavailable')
+    }
     if (!response.ok || !mime?.startsWith('image/') || rasterOnly && !/^image\/(?:png|jpeg|webp|gif|avif)$/.test(mime) || Number(response.headers.get('content-length')) > limit) {
       await response.body?.cancel()
       break
@@ -60,9 +82,10 @@ function install(server) {
     })
   }
   endpoint('/_linkgo/notion-image', p=>desktopImageUrl(p?.address,p?.blockId,p?.spaceId),isNotionMedia)
+  const allowed=url=>isArticleCdn(url)||isClipboardCdn(url)
   endpoint('/_linkgo/article-image', p=>{
-    try{const url=new URL(p?.address);return isArticleCdn(url)?url:null}catch{return null}
-  },isArticleCdn,true)
+    try{const url=new URL(p?.address);return allowed(url)?url:null}catch{return null}
+  },allowed,true)
 }
 
 export default {name:'linkgo-source-images', configureServer:install, configurePreviewServer:install}

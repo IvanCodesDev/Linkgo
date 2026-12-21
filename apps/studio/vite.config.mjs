@@ -1,9 +1,11 @@
 import {defineConfig} from 'vite'
+import {readFileSync} from 'node:fs'
 import mathjax from './scripts/mathjax.mjs'
 import sourceImages from './scripts/sourceImages.mjs'
 import feishuAuth from './scripts/feishuAuth.mjs'
 
 export default defineConfig({
+  define: {__LINKGO_VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL('../extension/manifest.json',import.meta.url),'utf8')).version)},
   plugins: [sourceImages,feishuAuth,mathjax()],
   optimizeDeps:{include:['docx']},
   // Cache stable dependencies across changes to studio views. Keep CodeMirror

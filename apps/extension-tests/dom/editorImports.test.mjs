@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import test from 'node:test'
-import {createEditorImports} from '../../studio/src/editorImports.ts'
+import {createEditorImports,separatePastedBlocks} from '../../studio/src/editorImports.ts'
 
 const {EditorState}=createRequire(new URL('../../studio/package.json',import.meta.url))('@codemirror/state')
+
+test('pasted blocks respect line neighbours after indentation, selections and CRLF conversions',()=>{
+  function paste(left,source,right){
+    const {doc}=EditorState.create({doc:left+'替换'+right})
+    return separatePastedBlocks(doc,{from:left.length,to:left.length+2},source)
+  }
+  for(const md of ['## 章节','1) 列表','~~~js\nfoo()\n~~~','$$x^2$$','a | b\n--- | ---\n1 | 2']){
+    assert.equal(paste('前文    ',md,'    后文'),'\n\n'+md+'\n\n')
+    assert.equal(paste('前文\n',md,'\n后文'),'\n'+md+'\n')
+    assert.equal(paste('前文\n\n',md,'\n\n后文'),md)
+  }
+  assert.equal(paste('前','\r\n## 标题\r\n\r\n','后'),'\n\n## 标题\n\n')
+  assert.equal(paste('    ','### 开始',''),'\n### 开始')
+  assert.equal(paste('前','**重点**','后'),'**重点**')
+})
 
 function editor(doc=''){
   let state=EditorState.create({doc})
@@ -16,6 +31,26 @@ function editor(doc=''){
   }
   return {queue,insert,statuses,errors,text:()=>state.doc.toString()}
 }
+
+test('ready Markdown inserts immediately when idle and keeps its place behind a slow image',async()=>{
+  const {queue,insert,statuses,text}=editor('前后')
+  const range={from:1,to:1}
+  queue.insertReady(range,'甲',insert)
+  assert.equal(text(),'前甲后')
+  assert.deepEqual(statuses,[])
+  const cursor={from:2,to:2}
+  const load=Promise.withResolvers()
+  const first=queue.enqueue(cursor,'图片',()=>load.promise,insert)
+  assert.equal(queue.busy,true)
+  const second=queue.insertReady(cursor,'丙',insert)
+  const third=queue.insertReady(cursor,'  丁',insert)
+  assert.equal(text(),'前甲后')
+  load.resolve('乙')
+  await Promise.all([first,second,third])
+  assert.equal(text(),'前甲乙丙  丁后')
+  assert.equal(queue.busy,false)
+  assert.equal(statuses.at(-1),'')
+})
 
 test('rapid file and Notion pastes insert in order without a false idle state',async()=>{
   const {queue,insert,statuses,text}=editor('前后')
