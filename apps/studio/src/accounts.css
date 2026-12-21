@@ -1,0 +1,28 @@
+.account-dialog.studio-options[open] { display:flex; flex-direction:column; width:min(530px,94vw); max-height:min(720px,88dvh); overflow:hidden }
+.account-dialog .modal-head { margin-bottom:12px }
+.account-filters,.account-foot { display:flex; align-items:center; gap:16px; flex-wrap:wrap }
+.account-filters { border-bottom:1px solid #e6edf4 }
+.studio-options .account-filters button { padding:8px 0 10px; border-bottom:2px solid transparent; color:#607489 }
+.studio-options .account-filters button[aria-pressed=true] { border-color:#00baff; color:#193652; font-weight:600 }
+.account-list { overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#c3d3e1 transparent; min-height:0; margin-right:-10px; padding-right:10px }
+.account-row { display:grid; grid-template-columns:18px minmax(0,1fr) 98px 62px; gap:10px; align-items:center; min-height:45px; padding:8px 0; font-size:14px }
+.account-row+.account-row { border-top:1px solid #eef3f7 }
+.account-row img {object-fit:contain}
+.account-state { display:flex; align-items:center; gap:7px; font-size:13px; color:#52677a }
+.account-state::before { content:""; width:7px; height:7px; border-radius:50%; background:#a3afbc }
+.account-state[data-state=in]::before {background:#25ae82}
+.account-state[data-state=out]::before {background:#e46a6b}
+.account-state[data-state=expired]::before {background:#eea141}
+.account-row>div {text-align:right}
+.account-dialog a {font-size:13px; color:#176698; text-decoration:none}
+.account-dialog .account-tip { margin-top:10px; color:#607489; font-size:12px }
+.account-foot { justify-content:space-between; margin-top:14px; font-size:12px; color:#587086 }
+.account-foot svg { width:14px; height:14px }
+.account-foot .account-review { margin-left:auto; color:#176698; font-size:13px }
+.account-error a { display:inline-block; margin-top:10px }
+@media(max-width:500px){
+  .account-dialog.studio-options[open] { padding:18px 15px }
+  .account-row {grid-template-columns:18px minmax(0,1fr) 80px 54px; gap:6px; font-size:13px}
+  .account-state {font-size:12px;gap:4px}
+  .account-filters {gap:12px}
+}
