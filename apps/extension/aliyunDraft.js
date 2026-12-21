@@ -65,7 +65,9 @@ export async function aliyunEditorRequest(action, payload) {
       abstractContent:payload.excerpt||'',content:payload.markdown,contentRender:'',productTags:[],freeTierVOS:[]})
     const id=String(draft?.aid??'')
     if (!/^[1-9]\d*$/.test(id)) throw new Error(unknownSave)
-    return {id}
+    const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
+    const mismatch=payload.excerpt&&draft.abstractContent!==undefined&&compact(draft.abstractContent)!==compact(payload.excerpt)
+    return {id,...(mismatch?{excerptMismatch:true}:{})}
   } catch (error) {
     // Network exceptions can contain signed URLs. A disconnected save may
     // already have committed and must not be retried automatically.
@@ -146,8 +148,8 @@ export async function aliyunDraft(message,report) {
     }
     if(account&&(await run('session')).account!==account)throw new Error('阿里云账号已切换，请确认后重试')
     report(92,'保存阿里云草稿')
-    const {id}=await run('save',{title:message.title,excerpt:message.excerpt||'',markdown})
+    const {id,excerptMismatch}=await run('save',{title:message.title,excerpt:message.excerpt||'',markdown})
     await cache.clear()
-    return {url:editor+'?edit='+id}
+    return {url:editor+'?edit='+id,...(excerptMismatch?{excerptMismatch:true}:{})}
   })
 }

@@ -56,7 +56,9 @@ export async function primebotEditor(action, payload) {
       }
       if (!!data.coverUrl!==!!payload.cover || (!payload.recovery && payload.cover && new URL(data.coverUrl,location.origin).href!==payload.cover))
         throw new Error('封面未完整保存')
-      return {verified:true}
+      const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
+      const mismatch=payload.excerpt&&data.summary!==undefined&&compact(data.summary)!==compact(payload.excerpt)
+      return {verified:true,...(mismatch?{excerptMismatch:true}:{})}
     }
     if (action==='upload') {
       if (!payload.data.startsWith('data:image/')) throw new Error('启元图片格式无效')
@@ -85,7 +87,7 @@ export async function primebotEditor(action, payload) {
     writing=true
     const created=await request(collection,{method:'POST',body:{
       type:'article',publishStatus:'draft',title:payload.title,body:payload.html,
-      coverUrl:cover?.url||'',coverWidth:cover?.width,coverHeight:cover?.height,
+      ...(payload.excerpt?{summary:payload.excerpt}:{}),coverUrl:cover?.url||'',coverWidth:cover?.width,coverHeight:cover?.height,
       tagSlugs:[],robotModel:'通用'
     }})
     const id=String(created.data?.contentId??'')
@@ -135,14 +137,15 @@ export async function primebotDraft(message,report,checkpoint) {
     if (message.cover && !cover && !message.verifyOnly) throw new Error('启元未收到文章封面')
     if(!message.verifyOnly&&ready.account&&(await run('session')).account!==ready.account)throw new Error('启元账号已切换，请确认后重试')
     report(92,message.verifyOnly?'核对启元学堂草稿':'保存启元学堂草稿')
-    const id=message.verifyOnly?message.receiptId:(await run('save',{title,html,cover:cover||null})).id
+    const id=message.verifyOnly?message.receiptId:(await run('save',{title,html,excerpt:message.excerpt,cover:cover||null})).id
     if(!message.verifyOnly)await checkpoint?.(id)
     await cache.clear().catch(()=>{})
+    let check
     try {
-      await run('verify',{title,html,id,cover:cover?.url||message.cover||'',recovery:!!message.verifyOnly})
+      check=await run('verify',{title,html,id,excerpt:message.excerpt,cover:cover?.url||message.cover||'',recovery:!!message.verifyOnly})
     } catch(error) {
       throw Object.assign(new Error(uncertain+'。草稿编号 '+id+'。'+error.message),{receiptId:id})
     }
-    return {url:writer+'&edit='+id,...(message.cover?{coverPlacement:'native'}:{})}
+    return {url:writer+'&edit='+id,...(check?.excerptMismatch?{excerptMismatch:true}:{}),...(message.cover?{coverPlacement:'native'}:{})}
   })
 }

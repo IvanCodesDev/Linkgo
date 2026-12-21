@@ -149,7 +149,7 @@ async function prepareImages(tab,message,key,saved,report){
   return {body,uploaded,startedAt}
 }
 
-async function verify(tab,{id,expected,version},title,report,original){
+async function verify(tab,{id,expected,version},title,report,original,excerpt){
   if(!validId(id)||!expected)throw new Error(uncertain)
   report(95,'核对火山引擎草稿')
   let reason
@@ -167,7 +167,9 @@ async function verify(tab,{id,expected,version},title,report,original){
     else if(!content||typeof content!=='string')reason='尚未读取到正文'
     else if(await digest(volcengineBody(content))===expected||
       (!version&&volcengineBody(content,true)===volcengineBody(original,true))){
-      return {url:site+'/articles/draft/'+id}
+      const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
+      const mismatch=excerpt&&draft.summary!==undefined&&compact(draft.summary)!==compact(excerpt)
+      return {url:site+'/articles/draft/'+id,...(mismatch?{excerptMismatch:true}:{})}
     }else{
       const lines=volcengineBody(content,true).split('\n')
       const before=volcengineBody(original,true).split('\n')
@@ -206,7 +208,7 @@ async function distribute(tab,message,title,report){
   await bindDraftAccount('volcengine',message.taskId,user,message.verifyOnly)
   const key='volcengine-draft:'+user+':'+message.taskId
   const saved=(await chrome.storage.local.get(key))[key]
-  if(saved?.id)return verify(tab,saved,title,report,message.markdown)
+  if(saved?.id)return verify(tab,saved,title,report,message.markdown,message.excerpt)
   if(message.verifyOnly||saved?.pending&&!message.confirmedNoDraft)throw new Error(uncertain)
   const {body:content,uploaded,startedAt}=await prepareImages(tab,message,key,saved,report)
   if(content.length>100000)throw new Error('火山引擎正文含图片链接超过 100000 个字符')
@@ -216,7 +218,7 @@ async function distribute(tab,message,title,report){
   await chrome.storage.local.set({[key]:{pending:true,expected,uploaded,startedAt}})
   let created
   try{
-    created=await api(tab,'保存草稿','/proxy_tech_api/v1/draft/publish',{article_info:{title,content,en_title:'',en_content:''}})
+    created=await api(tab,'保存草稿','/proxy_tech_api/v1/draft/publish',{article_info:{title,content,...(message.excerpt?{summary:message.excerpt}:{}),en_title:'',en_content:''}})
   }catch(error){
     if(error.message!==uncertain)await chrome.storage.local.set({[key]:{uploaded,startedAt}})
     throw error
@@ -225,5 +227,5 @@ async function distribute(tab,message,title,report){
   if(!validId(id))throw new Error(uncertain)
   const receipt={id,expected,version:2}
   await chrome.storage.local.set({[key]:receipt}).catch(()=>{throw new Error(uncertain)})
-  return verify(tab,receipt,title,report,message.markdown)
+  return verify(tab,receipt,title,report,message.markdown,message.excerpt)
 }

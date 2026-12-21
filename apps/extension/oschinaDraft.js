@@ -1,3 +1,4 @@
+import {checkExcerpt} from './draftExcerpt.js'
 import {withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {uploadCache} from './uploadCache.js'
@@ -30,7 +31,7 @@ export async function oscRequest(action,payload){
     options.method='POST'
     options.headers={'Content-Type':'application/json'}
     options.body=JSON.stringify({user:Number(payload.user),title:payload.title,content:payload.content,contentType:1,
-      catalog:0,originUrl:'',privacy:true,disableComment:false})
+      ...(payload.excerpt?{summary:payload.excerpt}:{}),catalog:0,originUrl:'',privacy:true,disableComment:false})
   }else return {wrongPage:true}
   const response=await fetch(api+path,options)
   if(!response.ok)return {status:response.status}
@@ -98,7 +99,7 @@ async function request(tab,action,payload=null){
   return result
 }
 
-async function verify(receipt,title,report){
+async function verify(receipt,title,report,excerpt){
   if(!valid(receipt.user)||!valid(receipt.id)||!receipt.expected)throw new Error(pending)
   const url=editUrl(receipt)
   report(94,'重开开源中国草稿并核对 Markdown')
@@ -106,7 +107,7 @@ async function verify(receipt,title,report){
     await ready(tab)
     const result=await onPage(tab,checkOscDraft,[new URL(url).pathname,title,receipt.expected]).catch(()=>null)
     if(!result?.ok)throw new Error(pending+'。草稿编号 '+receipt.id+'，'+(result?.detail||'编辑器尚未载入'))
-    return {url}
+    return {url,...await checkExcerpt(tab,url,title,excerpt)}
   })
 }
 
@@ -116,7 +117,7 @@ export async function oschinaDraft(article,report){
   if(!/^[\w-]{1,80}$/.test(article.taskId))throw new Error('开源中国任务编号无效')
   const key='osc-draft:'+article.taskId
   const stored=(await chrome.storage.local.get(key))[key]
-  if(stored?.id)return verify(stored,title,report)
+  if(stored?.id)return verify(stored,title,report,article.excerpt)
   if(article.verifyOnly||stored?.pending&&!article.confirmedNoDraft)throw new Error(pending)
   report(33,'检查开源中国登录状态')
   const receipt=await withDraftTab(home,async tab=>{
@@ -151,7 +152,7 @@ export async function oschinaDraft(article,report){
     report(87,'保存开源中国草稿')
     await chrome.storage.local.set({[key]:{pending:true,user,expected}})
     let response
-    try{response=await request(tab,'save',{user,title,content})}
+    try{response=await request(tab,'save',{user,title,content,excerpt:article.excerpt})}
     catch(error){
       if(error.message!==pending)await chrome.storage.local.remove(key)
       throw error
@@ -162,5 +163,5 @@ export async function oschinaDraft(article,report){
     await cache.clear()
     return record
   })
-  return verify(receipt,title,report)
+  return verify(receipt,title,report,article.excerpt)
 }

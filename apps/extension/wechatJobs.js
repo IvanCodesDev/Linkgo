@@ -20,12 +20,16 @@ export function startWechatJob(message,origin){
     let submitting=false
     try{
       const report=(percent,label)=>{job.progress={percent,label}}
-      const result=await enqueueDelivery('wechat',report,()=>wechatDraft(message,report,async()=>{
+      await enqueueDelivery('wechat',report,()=>wechatDraft(message,report,async()=>{
         await chrome.storage.local.set({[key]:{...attempt,uncertain:true,error:uncertain}})
         submitting=true
-      },async()=>{submitting=false}))
-      await saveConfirmed(key,{...attempt,...result})
+      },async()=>{submitting=false},async result=>{
+        await saveConfirmed(key,{...attempt,...result})
+        job.result=result
+        delete job.progress
+      }))
     }catch(error){
+      if(job.result)return
       await chrome.storage.local.set({[key]:{...attempt,...(submitting?{uncertain:true,error:uncertain}:{error:error.message})}})
     }
   }
@@ -34,6 +38,7 @@ export function startWechatJob(message,origin){
 export async function wechatJobStatus(taskId,origin){
   const key=receiptKey(origin,taskId)
   const job=active.get(key)
+  if(job?.result)return {...attemptOf(job),result:job.result}
   if(job)return {...attemptOf(job),...(job.progress?{progress:job.progress}:{result:{error:job.error}})}
   const saved=await readJobRecord(key)
   if(!saved)return {unknown:true}

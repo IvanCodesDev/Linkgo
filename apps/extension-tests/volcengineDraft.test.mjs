@@ -79,13 +79,33 @@ function setup(t){
       state.reads++
       assert.equal(JSON.parse(init.body).draft_id,id)
       const content=state.saved.content.replaceAll('sign=old','sign=fresh').replace(/!\[.*?\]/g,'![picture.image]')
-      return ok({title:article.title,draft_id:id,content:state.wrong?content.replace('######','###'):content})
+      return ok({title:article.title,draft_id:id,summary:state.summary,content:state.wrong?content.replace('######','###'):content})
     }
     assert.fail('Unexpected request '+u.pathname)
   })
   state.run=(changes={})=>volcengineDraft({...article,...changes},()=>{})
   return state
 }
+
+test('Volcengine accepts summary line wrapping without modifying the submitted text',async t=>{
+  const s=setup(t)
+  s.summary=' 图文 \n  记录 '
+  const result=await s.run({excerpt:'图文 记录'})
+  assert.equal(s.saved.summary,'图文 记录')
+  assert.equal(result.excerptMismatch,undefined)
+  assert.equal(result.url,url)
+  assert.equal(s.creates,1)
+})
+
+test('a different saved summary retains the verified Volcengine draft without another write',async t=>{
+  const s=setup(t)
+  s.summary='平台生成的摘要'
+  const result=await s.run({excerpt:'用户填写的简介'})
+  assert.equal(s.saved.summary,'用户填写的简介')
+  assert.equal(result.excerptMismatch,true)
+  assert.equal(result.url,url)
+  assert.equal(s.creates,1)
+})
 
 test('Volcengine identifies a delayed official sign-in redirect after a 500 without creating a draft',async t=>{
   const s=setup(t)

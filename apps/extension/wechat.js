@@ -93,11 +93,15 @@ async function saveArticle({title, html, excerpt, coverId, coverUrl}) {
     fileid0: coverId, cdn_url0: coverUrl, cdn_url_back0: coverUrl})
   const response = await fetch('/cgi-bin/operate_appmsg?' + query, {method: 'POST', body: form, credentials: 'same-origin', signal: AbortSignal.timeout(25000)})
   const data = await response.json().catch(() => null)
+  const digest=data?.digest0??data?.digest
+  const compact=value=>value.trim().replace(/\s+/g,' ')
+  const mismatch=excerpt&&typeof digest==='string'&&compact(digest)!==compact(excerpt)
   return {ok: response.ok, code: data?.base_resp?.ret, reason: data?.base_resp?.err_msg,
-    mediaId: data?.appMsgId ?? data?.appmsgid}
+    mediaId: data?.appMsgId ?? data?.appmsgid,...(mismatch?{excerptMismatch:true}:{})}
 }
 
-export async function wechatDraft({taskId, title, html, images, cover, excerpt}, report, beforeSubmit = async () => {}, onRejected = async () => {}) {
+export async function wechatDraft({taskId, title, html, images, cover, excerpt}, report,
+  beforeSubmit = async () => {}, onRejected = async () => {}, onConfirmed = async () => {}) {
   report(32, '检查公众号登录状态')
   return withAccountPage(async ({target, tabId, token}) => {
     let coverId = '', coverUrl = ''
@@ -145,15 +149,22 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
       await onRejected()
       throw refused('保存草稿', Number(result.code), result.reason)
     }
-    if (!result?.ok || ![0, '0'].includes(result.code) || !/^[1-9]\d*$/.test(String(result.mediaId))) throw new Error(uncertain)
-    await cache.clear()
-    return {mediaId: String(result.mediaId)}
+    if (!result?.ok || ![0, '0'].includes(result.code) ||
+      !(typeof result.mediaId==='string'||Number.isSafeInteger(result.mediaId)) ||
+      !/^[1-9]\d*$/.test(String(result.mediaId))) throw new Error(uncertain)
+    const receipt={mediaId: String(result.mediaId),...(excerpt&&result.excerptMismatch===true?{excerptMismatch:true}:{})}
+    // A blocked beforeunload prompt must never strand an accepted draft
+    // behind the pre-submit marker. Commit before any optional cleanup.
+    await onConfirmed(receipt)
+    await cache.clear().catch(()=>{})
+    return receipt
   })
 }
 
 function inspectEditor(mediaId, expectedTitle, token) {
   const current=new URL(location.href)
   if(current.origin!=='https://mp.weixin.qq.com'||current.pathname!=='/cgi-bin/appmsg'||
+     current.searchParams.getAll('token').length!==1||current.searchParams.getAll('appmsgid').length!==(mediaId?1:0)||
      current.searchParams.get('token')!==token||(current.searchParams.get('appmsgid')||'')!==mediaId)return false
   // A new draft is created by operate_appmsg. The blank writer does not
   // need to mount its rich-text iframe to accept the draft-only request.
@@ -189,11 +200,54 @@ async function loadEditor(tabId, token, mediaId = '', title = '') {
   throw new Error(mediaId ? '已打开草稿编辑页，但未能核实标题和正文，请查看微信页面' : '公众号新建图文编辑器未就绪，请确认当前账号可以创建图文')
 }
 
-export async function openWechatEditor(mediaId, title, windowId) {
+// Executed only in the editor document whose title and body were verified.
+// A missing or ambiguous digest control is inconclusive. Never write to it.
+export async function inspectWechatExcerpt(mediaId,expectedTitle,token,excerpt){
+  const compact=value=>value.trim().replace(/\s+/g,' ')
+  const expected=compact(excerpt)
+  if(!expected||!expectedTitle?.trim())return
+  function read(){
+    const url=new URL(location.href)
+    if(url.origin!=='https://mp.weixin.qq.com'||url.pathname!=='/cgi-bin/appmsg'||
+      url.searchParams.getAll('appmsgid').length!==1||url.searchParams.get('appmsgid')!==mediaId||
+      url.searchParams.getAll('token').length!==1||url.searchParams.get('token')!==token)return
+    const title=document.querySelector('#title textarea, #title input, #title [contenteditable=true]')||
+      document.querySelector('#title, [contenteditable=true][data-placeholder*="标题"], textarea[placeholder*="标题"], input[placeholder*="标题"]')
+    if((title?.value??title?.textContent??'').trim()!==expectedTitle.trim())return
+    const fields=Array.from(document.querySelectorAll('textarea,input[type=text],input:not([type]),[contenteditable=true]')).filter(el=>
+      el!==title&&!el.closest('#js_editor_insertarea,.ProseMirror,[hidden],[inert],[aria-hidden=true],[role=dialog],dialog')&&
+      (el.matches('#digest,#js_digest,#digest textarea,#js_digest textarea,#digest [contenteditable=true],#js_digest [contenteditable=true],[name=digest],[name=digest0]')||
+        [el.placeholder,el.getAttribute('data-placeholder'),el.getAttribute('aria-label')].some(label=>/^(?:请输入|填写)?(?:文章|图文)?摘要/.test(label)))&&
+      el.getClientRects().length&&getComputedStyle(el).visibility==='visible')
+    if(fields.length===1)return compact(fields[0].value??fields[0].textContent)
+  }
+  // WeChat may mount the metadata panel after rendering the body.
+  let previous
+  for(let i=0;i<5;i++){
+    const actual=read()
+    if(actual===expected)return true
+    if(i===4)return actual!==undefined&&actual===previous?false:undefined
+    previous=actual
+    await new Promise(resolve=>setTimeout(resolve,200))
+  }
+}
+
+export async function openWechatEditor(mediaId, title, windowId, excerpt) {
   if (typeof mediaId !== 'string' || !/^[1-9]\d*$/.test(mediaId)) throw new Error('缺少有效的微信图文草稿编号')
   return withAccountPage(async ({tabId, token, reveal}) => {
-    await loadEditor(tabId, token, mediaId, title)
+    const target=await loadEditor(tabId, token, mediaId, title)
     await reveal(windowId)
+    if(typeof excerpt==='string'&&excerpt.trim()&&title){
+      let timer
+      try{
+        const [frame]=await Promise.race([
+          chrome.scripting.executeScript({target,func:inspectWechatExcerpt,args:[mediaId,title,token,excerpt]}),
+          new Promise(resolve=>{timer=setTimeout(()=>resolve([]),2500)})
+        ])
+        if(typeof frame?.result==='boolean')return {opened:true,excerptMatches:frame.result}
+      }catch{/* The editor is already visible. Losing the readback must not reopen it. */}
+      finally{clearTimeout(timer)}
+    }
     return {opened: true}
   })
 }

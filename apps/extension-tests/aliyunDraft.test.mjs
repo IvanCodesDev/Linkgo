@@ -53,6 +53,14 @@ test('save preserves Markdown, requests a new draft and requires a positive ID',
   assert.match((await aliyunEditorRequest('save',payload)).error,/核对平台草稿箱/)
 })
 
+test('an Aliyun save keeps its ID when the returned abstract differs and ignores generated defaults',async t=>{
+  editor(t,async()=>Response.json({success:true,data:{aid:456,abstractContent:'第一行\n 第二行'}}))
+  const save=excerpt=>aliyunEditorRequest('save',{title:'标题',markdown:'正文',excerpt})
+  assert.deepEqual(await save('第一行 第二行'),{id:'456'})
+  assert.deepEqual(await save(''),{id:'456'})
+  assert.deepEqual(await save('原文简介'),{id:'456',excerptMismatch:true})
+})
+
 test('an interrupted draft save is marked uncertain',async t=>{
   editor(t,async()=>{throw new TypeError('network')})
   assert.match((await aliyunEditorRequest('save',{title:'测试',markdown:'正文'})).error,/核对平台草稿箱/)

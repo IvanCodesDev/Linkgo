@@ -2,6 +2,7 @@ import {withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
+import {checkExcerpt} from './draftExcerpt.js'
 
 const writer='https://mp.toutiao.com/profile_v4/graphic/publish'
 const login='请登录头条号后继续分发'
@@ -80,7 +81,7 @@ export async function toutiaoEditor(action,payload) {
         while (entries.some(entry=>entry.gid==='LOCAL'+now)) now++
         const gid='LOCAL'+now
         const record={gid,update_time:Math.round(now/1000),draft_type:2,title:payload.title,content:body.innerHTML,
-          abstract:body.content.textContent||'',extra:{form:{title:payload.title,coverType:cover?2:1,coverList:covers}},
+          abstract:payload.excerpt||body.content.textContent||'',extra:{form:{title:payload.title,...(payload.excerpt?{abstract:payload.excerpt}:{}),coverType:cover?2:1,coverList:covers}},
           cover_image:{image_uri:cover?.uri||'',image_url:cover?.url||''}}
         localStorage.setItem(key,JSON.stringify([record,...entries]))
         return gid
@@ -91,6 +92,7 @@ export async function toutiaoEditor(action,payload) {
       origin_debut_check_pgc_normal:'0',tree_plan_article:'0',title:payload.title,content:body.innerHTML,
       extra:JSON.stringify({content_source:100000000402}),timer_status:'0',entrance:'',
       pgc_feed_covers:JSON.stringify(covers),pgc_feed_cover:cover?'1':'0'})
+    if(payload.excerpt)form.set('abstract',payload.excerpt)
     writing=true
     const path='/mp/agw/article/publish?source=mp&type=article&aid=1231'
     const result=globalThis.Garr?.network?.post
@@ -181,7 +183,8 @@ export async function toutiaoDraft(message,report,checkpoint) {
       if (/\/auth\/page\/login/.test(tab.url||'')) throw new Error(login)
       if (tab.status==='complete' && tab.url) {
         const actual=new URL(tab.url), target=new URL(expected)
-        if (actual.origin===target.origin && actual.pathname===target.pathname && actual.searchParams.get('pgc_id')===target.searchParams.get('pgc_id')) return
+        if (actual.origin===target.origin && actual.pathname===target.pathname && actual.searchParams.getAll('pgc_id').length<=1 &&
+          actual.searchParams.get('pgc_id')===target.searchParams.get('pgc_id'))return actual.href
       }
     }
     throw new Error('头条号写作页未就绪')
@@ -209,7 +212,7 @@ export async function toutiaoDraft(message,report,checkpoint) {
     }
     if(account&&(await run('session')).account!==account)throw new Error('头条号账号已切换，请确认后重试')
     report(90,'保存头条号草稿')
-    const saved=await run('save',{title,html:await articleHtml(tab.id),assets:[...assets],cover:message.cover||null,localAuthor})
+    const saved=await run('save',{title,excerpt:message.excerpt,html:await articleHtml(tab.id),assets:[...assets],cover:message.cover||null,localAuthor})
     const uri=assets.get(message.cover)?.uri||''
     await checkpoint?.(saved.id,uri)
     await cache.clear().catch(()=>{})
@@ -219,13 +222,14 @@ export async function toutiaoDraft(message,report,checkpoint) {
   const url=writer+'?pgc_id='+id
   report(96,'重开并核对头条号草稿')
   try {
-    await withDraftTab(url,async tab=>{
-      await loaded(tab.id,url)
+    const review=await withDraftTab(url,async tab=>{
+      const address=await loaded(tab.id,url)
       if(message.verifyOnly)await verifyDraftAccount('toutiao',message.taskId,async()=>(await writerActions(tab)('session')).account)
       const html=await articleHtml(tab.id)
       const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:verifyInWriter,args:[{title,html,coverUri:coverUri||''}]})
       if (!frame?.result?.verified) throw new Error(frame?.result?.error||'未确认完整稿件')
+      return checkExcerpt(tab,address,title,message.excerpt)
     })
+    return {url,...review,...(message.cover?{coverPlacement:'native'}:{})}
   } catch (error) {throw Object.assign(new Error(uncertain+'。草稿编号 '+id+'。'+error.message),{receiptId:id,coverUri})}
-  return {url,...(message.cover?{coverPlacement:'native'}:{})}
 }

@@ -3,6 +3,29 @@ import test from 'node:test'
 import {toutiaoDraft,toutiaoEditor,verifyInWriter} from '../extension/toutiaoDraft.js'
 import {prepareToutiaoHtml} from '../extension/toutiaoHeadings.js'
 
+test('Toutiao recovery checks a visible excerpt only after verifying the article, without resaving',async t=>{
+  const url='https://mp.toutiao.com/profile_v4/graphic/publish?pgc_id=123'
+  const steps=[]
+  const title='校对测试',excerpt='测试简介'
+  globalThis.chrome={
+    storage:{local:{get:async()=>({})}},
+    tabs:{create:async options=>{assert.equal(options.url,url);assert.equal(options.active,false);return {id:1}},
+      get:async()=>({url,status:'complete'}),remove:async()=>{}},
+    scripting:{executeScript:async({func,args})=>{
+      steps.push(func.name)
+      if(func===prepareToutiaoHtml)return [{result:args[0]}]
+      if(func===verifyInWriter)return [{result:{verified:true}}]
+      assert.equal(func.name,'watchExcerpt')
+      assert.deepEqual(args,[url,title,excerpt,'verify'])
+      return [{result:{matches:false}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome})
+  const result=await toutiaoDraft({taskId:'read-only',receiptId:'123',title,excerpt,html:'<p>正文</p>',verifyOnly:true},()=>{})
+  assert.deepEqual(result,{url,excerptMismatch:true})
+  assert.deepEqual(steps,['prepareToutiaoHtml','verifyInWriter','watchExcerpt'])
+})
+
 function writer(t,fetcher) {
   globalThis.location=new URL('https://mp.toutiao.com/profile_v4/graphic/publish')
   globalThis.document={createElement:()=>({innerHTML:'',content:{querySelectorAll:()=>[]}})}
@@ -17,12 +40,35 @@ test('writes only a new draft, retains the exact 64-bit ID and sends the native 
     assert.equal(path.split('?')[0],'/mp/agw/article/publish')
     assert.equal(options.body.get('save'),'0')
     assert.equal(options.body.has('pgc_id'),false)
+    assert.equal(options.body.get('abstract'),'独立摘要')
     assert.equal(options.body.get('content'),payload.html)
     assert.equal(JSON.parse(options.body.get('pgc_feed_covers'))[0].uri,asset.uri)
     return new Response('{"data":{"pgc_id":7000000000000000001}}')
   })
-  assert.deepEqual(await toutiaoEditor('save',{...payload,cover:'cover',assets:[['cover',asset]]}),{id:'7000000000000000001'})
+  assert.deepEqual(await toutiaoEditor('save',{...payload,excerpt:'独立摘要',cover:'cover',assets:[['cover',asset]]}),{id:'7000000000000000001'})
 })
+test('Toutiao local drafts keep their article introduction independent of HTML and other drafts',async t=>{
+  writer(t,()=>assert.fail('local draft must not make a cloud request'))
+  const earlier={gid:'LOCAL1700000000000',abstract:'原有稿件'}
+  let rows=[earlier]
+  const storage=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+    getItem:()=>JSON.stringify(rows),setItem:(_,value)=>{rows=JSON.parse(value)}
+  }})
+  Object.defineProperty(navigator,'locks',{configurable:true,value:{request:(_,run)=>run()}})
+  t.after(()=>{
+    delete navigator.locks
+    if(storage)Object.defineProperty(globalThis,'localStorage',storage)
+    else delete globalThis.localStorage
+  })
+  const draft=await toutiaoEditor('save',{...payload,localAuthor:'123',excerpt:'逐段说明'})
+  assert.equal(draft.id,rows[0].gid)
+  assert.equal(rows[0].abstract,'逐段说明')
+  assert.equal(rows[0].extra.form.abstract,'逐段说明')
+  assert.equal(rows[0].content,payload.html)
+  assert.deepEqual(rows[1],earlier)
+})
+
 test('missing save receipt is uncertain and the write is not retried',async t=>{
   let attempts=0
   writer(t,async()=>{attempts++;return Response.json({data:{}})})
