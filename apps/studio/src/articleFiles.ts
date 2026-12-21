@@ -127,7 +127,7 @@ export function canRestoreImage(src:string){
   return /^\/_linkgo\/files\/image\/[0-9a-f]{64}$/.test(src)
 }
 export function isLocalImage(src:string){
-  return src.startsWith('/_linkgo/files/image/')
+  return src.startsWith('/_linkgo/files/image/')||!!filePath(src)?.startsWith('/_linkgo/files/image/')
 }
 export async function storeFile(file:File,signal?:AbortSignal){
   signal?.throwIfAborted()
@@ -199,8 +199,17 @@ export async function repairFiles(missing:string[],files:File[],signal:AbortSign
 export function restoreImages(missing:string[],files:File[],signal:AbortSignal,progress:(count:number)=>void){
   return repairFiles(missing.filter(canRestoreImage),files,signal,progress)
 }
+// Marked removes bracket escapes before parsing the contents of an image
+// label. Prevent nested links, footnotes or reference labels from changing
+// the literal caption. Keep simple brackets readable in Markdown.
+export function pictureLabel(value:string){
+  const nested=/\]\s*[(\[]|\[\^/.test(value)
+  return value.replace(/[\r\n]/g,' ').replace(/[\\[\]$*_\x60<>~&|]/g,c=>
+    nested&&(c==='['||c===']')?'&#'+c.charCodeAt(0)+';':'\\'+c)
+}
 export function fileLabel(label:string,kind:FileKind){
   const text=label.replace(/[\r\n]/g,' ').trim()||fileKinds[kind]
+  if(kind==='image')return pictureLabel(text)
   return text.replace(/[\\[\]*_`<>~&|]/g,'\\$&')
 }
 

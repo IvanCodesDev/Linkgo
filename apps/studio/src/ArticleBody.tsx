@@ -1,5 +1,6 @@
 import {memo,useEffect,useMemo,useState} from 'react'
 import {cleanBody} from './data'
+import {followArticleLink} from './articleAnchors'
 import {GlyphsRequired} from './formulaGlyphs'
 import {hasFormula} from './formulaSyntax'
 
@@ -47,5 +48,5 @@ export function useFormulaPreview(body:string,load:()=>Promise<Engine>=loadFormu
 
 export const ArticleBody=memo(function ArticleBody({body,className='',label}:{body:string,className?:string,label?:string}){
   const html=useFormulaPreview(body)
-  return <div className={'article-body '+className} aria-label={label} dangerouslySetInnerHTML={{__html:html}}/>
+  return <div className={'article-body '+className} aria-label={label} onClick={followArticleLink} dangerouslySetInnerHTML={{__html:html}}/>
 })

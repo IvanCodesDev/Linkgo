@@ -1,5 +1,12 @@
-import {mathToken,formulas,formulaPattern,isDisplay} from './formulaSyntax'
-import {Marked} from 'marked'
+import {mathToken,formulas,formulaPattern,hasFormula,isDisplay} from './formulaSyntax'
+import {normalizeClipboardMath} from './clipboardMath'
+import {articleLines} from './articleLines'
+import {checkDeliveryStructure} from './deliveryStructure'
+import {anchorToken,articleAnchorId,emptyAnchor,noteDefinition,noteReference,noteSyntax,restoreArticleAnchors,splitArticleCards} from './articleAnchors'
+import {normalizeClipboardTables,plainTableMarkdown} from './clipboardTables'
+import {normalizeClipboardTasks,normalizeListStarts,restoreClipboardLists} from './clipboardLists'
+export {normalizeClipboardTables} from './clipboardTables'
+import {Marked,type Token} from 'marked'
 import {parser as commonmark,GFM,Subscript,Superscript,Emoji} from '@lezer/markdown'
 import TurndownService from 'turndown'
 import hljs from 'highlight.js/lib/core'
@@ -11,9 +18,12 @@ import css from 'highlight.js/lib/languages/css'
 import xml from 'highlight.js/lib/languages/xml'
 import bash from 'highlight.js/lib/languages/bash'
 import {cleanBody,cleanBodyElement,type Draft} from './data'
+import {blockPictures,pictureTag} from './htmlPictures'
+import {pictureLabel} from './articleFiles'
+export {pictureLabel} from './articleFiles'
 
 // Match CodeMirror's Markdown dialect without loading the editor for imports or delivery.
-export const markdownParser=commonmark.configure([GFM,Subscript,Superscript,Emoji])
+export const markdownParser=commonmark.configure([GFM,Subscript,Superscript,Emoji,noteSyntax])
 type MarkdownNode=ReturnType<typeof markdownParser.parse>['topNode']
 // GFM can emit URL tokens inside the caption as well as the destination.
 // A reference-style link can even have a caption URL and no inline address.
@@ -27,13 +37,30 @@ const escapeHtml=(text:string)=>text.replace(/&/g,'&amp;').replace(/</g,'&lt;').
 function highlightCode(text:string,language:string){
   return hljs.getLanguage(language)?hljs.highlight(text,{language,ignoreIllegals:true}).value:escapeHtml(text)
 }
-const createParser=(highlight=highlightCode)=>new Marked({extensions:[mathToken],gfm:true,breaks:true,renderer:{
-  html({text}){return /^<mark class="notion-tone-(?:gray|brown|orange|yellow|green|blue|purple|pink|red)(?:_background)?">$/.test(text)||/^<(?:table|details|h[1-6])[\s>]/i.test(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del)>$/i.test(text)?text:escapeHtml(text)},
+// Marked calls extension renderers even in its plain-text alt renderer.
+// TeX in a caption is literal text, never a span inside an attribute.
+function literalCaption(tokens:Token[]){
+  for(const [index,token] of tokens.entries()){
+    if(token.type==='latex')tokens[index]={type:'text',raw:token.raw,text:token.raw}
+    else if('tokens' in token&&token.tokens)literalCaption(token.tokens)
+  }
+}
+const createParser=(highlight=highlightCode)=>new Marked({extensions:[mathToken,anchorToken,noteDefinition,noteReference],gfm:true,breaks:true,renderer:{
+  text(token){
+    // Keep a literal dollar in its own text node. Otherwise the later
+    // DOM formula pass can pair two Markdown escapes into a new formula.
+    return token.type==='escape'&&token.raw==='\\$'?'<span class="md-literal-dollar">$</span>':false
+  },
+  image(token){
+    if(token.tokens&&/[$\\]/.test(token.text))literalCaption(token.tokens)
+    return false
+  },
+  html({text}){return /^<mark class="notion-tone-(?:gray|brown|orange|yellow|green|blue|purple|pink|red)(?:_background)?">$/.test(text)||/^<(?:table|details|h[1-6])[\s>]/i.test(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del|strong|em)>$/i.test(text)?text:escapeHtml(text)},
   checkbox({checked}){return '<span class="md-check">'+(checked?'☑':'☐')+'</span> '},
   code({text,lang}){
     const language=lang?.split(/\s/)[0]||''
     const highlighted=highlight(text,language)
-    const classAttr=/^[\w+-]+$/.test(language)?' class="language-'+language+'"':''
+    const classAttr=/^[\w+#-]+$/.test(language)?' class="language-'+language+'"':''
     return '<pre><code'+classAttr+'>'+highlighted+'</code></pre>'
   }
 }})
@@ -49,87 +76,548 @@ export function createEditorRenderer(highlight=highlightCode){
     current.set(key,html)
     return html
   })
+  // Parse the entire document so a changed reference, list or fence still
+  // affects earlier blocks. Reuse only a previously sanitized identical
+  // prefix, with a plain final paragraph and unchanged image bindings.
+  let tailCache:{raw:string,safe:string,images:Map<string,string>}|undefined
   return (source:string,images:Map<string,string>)=>{
     current=new Map()
-    const html=renderMarkdown(source,images,engine)
+    const raw=engine.parse(source,{async:false})
     previous=current
+    const start=raw.length>=4096?raw.lastIndexOf('<p>'):-1
+    const tail=start>0?raw.slice(start):''
+    if(!/^<p>[\p{L}\p{N} \-，、。；：“”（）]+<\/p>\n$/u.test(tail)){
+      tailCache=undefined
+      return prepareMarkup(raw,images).innerHTML
+    }
+    const prefix=raw.slice(0,start)
+    const hit=tailCache
+    if(hit&&prefix===hit.raw&&images.size===hit.images.size&&
+      Array.from(images).every(([key,value])=>hit.images.get(key)===value)){
+      return hit.safe+tail
+    }
+    const body=prepareMarkup(raw,images)
+    const html=body.innerHTML
+    tailCache=body.lastElementChild?.localName==='p'&&html.endsWith(tail)
+      ?{raw:prefix,safe:html.slice(0,-tail.length),images:new Map(images)}:undefined
     return html
   }
 }
-const converter=new TurndownService({headingStyle:'atx',codeBlockStyle:'fenced',bulletListMarker:'-'})
+const converter=new TurndownService({headingStyle:'atx',codeBlockStyle:'fenced',bulletListMarker:'-',preformattedCode:true,
+  blankReplacement:(_,node)=>{
+    // A tab or space can itself be the sample in a technical article.
+    if(node.nodeName==='TABLE')return retainedBlock(node as HTMLTableElement)
+    if(node.nodeName==='CODE'&&node.textContent&&!node.textContent.includes('\n'))return '`'+node.textContent+'`'
+    if(node.nodeName==='PRE'){
+      const language=(node as Element).firstElementChild?.className.match(/^language-([\w+#-]+)$/)?.[1]||''
+      return '\n\n```'+language+'\n'+(node.textContent||'').replace(/\n$/,'')+'\n```\n\n'
+    }
+    return 'isBlock' in node&&node.isBlock?'\n\n':emptyAnchor(node as Element)
+  }})
 // A line break or inline formatting can split the number from its following
 // space. Escape literal paragraph numbers only; Turndown emits real list markers separately.
 const escapeText=converter.escape.bind(converter)
 converter.escape=text=>escapeText(text).replace(/^(\s*\d{1,9})([.)])(?=\s|$)/,'$1\\$2')
-converter.addRule('disclosure',{filter:'details',replacement:(_,node)=>
-  '\n\n'+(node as HTMLElement).outerHTML.replace(/\r?\n/g,'&#10;')+'\n\n'})
+// A closing fence can be indented by up to three spaces. Account for
+// example fences inside the copied code, even in lists and quotes.
+converter.addRule('exampleFence',{
+  filter:node=>node.nodeName==='PRE'&&node.firstElementChild?.nodeName==='CODE'&&/^ {1,3}`{3,}/m.test(node.textContent||''),
+  replacement:(_,node)=>{
+    const code=(node as Element).firstElementChild!
+    const value=code.textContent.replace(/\n$/,'')
+    const language=/^language-([\w+#-]+)$/.exec(code.className)?.[1]||''
+    let size=3
+    for(const match of value.matchAll(/^ {0,3}(`{3,})/gm))size=Math.max(size,match[1].length+1)
+    const fence='`'.repeat(size)
+    return '\n\n'+fence+language+'\n'+value+'\n'+fence+'\n\n'
+  }
+})
+// Markdown decodes character references in destinations. Preserve a
+// literal query string such as "&copy;=2" through exactly one decode.
+const entityAddress=/&(?=(?:[a-z]\w{1,31}|#\d{1,7}|#x[\da-f]{1,6});)/i
+function escapeAddress(value:string){
+  return value.replace(new RegExp(entityAddress,'gi'),'&amp;')
+}
+// Desktop editors sometimes use the absolute file path or the expiring
+// source URL as alt text. Never turn those values into readable draft text.
+export function missingPicture(alt:string){
+  const label=alt.trim().replace(/\s+/g,' ')
+  return label&&label.length<=160&&!/[〔〕]|(?:https?|blob|file|data|cid):|[/\\]|(?:token|signature|key)=/i.test(label)
+    ?'〔图片未导入：'+label+'〕':'〔图片未导入〕'
+}
+converter.addRule('literalLink',{
+  filter:node=>node.nodeName==='A'&&entityAddress.test(node.getAttribute('href')||''),
+  replacement:(content,node)=>{
+    const href=escapeAddress((node as Element).getAttribute('href')!).replace(/[<>()]/g,'\\$&')
+    return '['+content+']('+(/\s/.test(href)?'<'+href+'>':href)+')'
+  }
+})
+converter.addRule('literalCaption',{
+  filter:node=>node.nodeName==='IMG'&&(/[$~<>&|\[\]]/.test(node.getAttribute('alt')||'')||entityAddress.test(node.getAttribute('src')||'')),
+  replacement:(_,node)=>{
+    const image=node as HTMLImageElement
+    const alt=pictureLabel(image.alt)
+    const src=escapeAddress(image.getAttribute('src')||'').replace(/[()]/g,'\\$&')
+    return '!['+alt+']('+src+')'
+  }
+})
+// A literal blank line ends a Markdown HTML block, including when the
+// line belongs to a code example inside a table cell.
+function retainedBlock(node:HTMLElement){
+  const table=node.nodeName==='TABLE'?node as HTMLTableElement:undefined
+  const compact=table?.tHead?plainTableMarkdown(table):undefined
+  return '\n\n'+(compact??node.outerHTML.replace(/\r?\n/g,'&#10;'))+'\n\n'
+}
+converter.addRule('retainedBlocks',{filter:['details','table'],replacement:(_,node)=>retainedBlock(node as HTMLElement)})
+converter.addRule('literalDollar',{
+  filter:node=>node.matches('span.md-literal-dollar')&&!node.childElementCount&&node.textContent==='$',
+  replacement:()=>'\\$'
+})
 converter.addRule('notionHighlight',{filter:'mark',replacement:(content,node)=>{
   const tone=Array.from((node as HTMLElement).classList).find(cls=>/^notion-tone-(gray|brown|orange|yellow|green|blue|purple|pink|red)(_background)?$/.test(cls))
   return (tone?'<mark class="'+tone+'">':'<mark>')+content+'</mark>'
 }})
 converter.addRule('notionTask',{filter:node=>node.nodeName==='SPAN' && node.classList.contains('notion-task-marker'),
   replacement:(_,node)=>(node.textContent==='[x]'?'[x] ':'[ ] ')})
-converter.keep(['u','mark','sup','sub','del','table','details'])
+// Asterisks next to CJK punctuation or adjacent emphasis can become
+// literal text. Only use attribute-free tags when Markdown failed validation.
+converter.addRule('unambiguousEmphasis',{
+  filter:node=>/^(STRONG|B|EM|I)$/.test(node.nodeName)&&(node.hasAttribute('data-linkgo-emphasis')||
+    /LINKGOMATH[a-f0-9]{32}\d+Z/.test(node.textContent||'')),
+  replacement:(content,node)=>/^(STRONG|B)$/.test(node.nodeName)?'<strong>'+content+'</strong>':'<em>'+content+'</em>'
+})
+converter.keep(['u','mark','sup','sub','del'])
+// Retaining the outerHTML of a superscript would embed a raw A tag,
+// which the Markdown renderer (correctly) treats as literal input.
+converter.addRule('linkedInline',{
+  filter:node=>node.matches('sup,sub,u,del,mark')&&!!node.querySelector('a[href],img,code,[data-lg-anchor]')&&!node.matches('mark[class^="notion-tone-"]'),
+  replacement:(content,node)=>'<'+node.nodeName.toLowerCase()+'>'+content+'</'+node.nodeName.toLowerCase()+'>'
+})
 
-export function pastedMarkdown(html:string,sourceUrl?:string,plainText?:string){
+// Blank lines alone do not separate same-kind Markdown lists. Alternate
+// the marker on adjacent lists without touching indented children or code.
+const alternateLists=new WeakSet<Element>()
+converter.addRule('separateLists',{
+  filter:node=>{
+    if(!node.matches('ol,ul'))return false
+    let prev=node.previousSibling
+    while(prev&&(prev.nodeType===8||prev.nodeType===3&&!prev.textContent?.trim()))prev=prev.previousSibling
+    if(prev&&prev.nodeName===node.nodeName&&!alternateLists.has(prev as Element))alternateLists.add(node)
+    return true
+  },
+  replacement:(content,node)=>{
+    const rows=!alternateLists.has(node)?content:node.nodeName==='OL'?content.replace(/^(\d{1,9})\.(?= )/gm,'$1)'):content.replace(/^-(?= )/gm,'+')
+    // A nested ordered list starting above 1 cannot interrupt a paragraph.
+    // A trailing text node after a child list must return to its parent.
+    const tight=node.parentNode?.nodeName==='LI'&&node.parentNode.lastChild===node&&
+      (node.nodeName!=='OL'||(node as HTMLOListElement).start===1)
+    return tight?'\n'+rows:'\n\n'+rows+'\n\n'
+  }
+})
+
+// Highlighted code often arrives as rows of tokens. Flatten the code only
+// after restoring its line boundaries; a pre by itself is not a Turndown fence.
+function clipboardCode(pre:HTMLPreElement){
+  for(const ui of pre.querySelectorAll('button,script,style,.line-numbers-rows,.hljs-button,.copy-code-btn,.code-snippet__line-index,.code-snippet__line-number,.code-snippet__line-numbers,.hljs-ln-numbers,.linenumber,.line-number,.code-copy-btn'))ui.remove()
+  const codes=Array.from(pre.querySelectorAll(':scope > code'))
+  const language=[pre,...codes].map(el=>el.getAttribute('data-lang')||el.getAttribute('data-language')||
+    /(?:^|\s)(?:language-|lang-|code-snippet__)([\w+#-]+)(?:\s|$)/.exec(el.className)?.[1]).find(Boolean)
+  for(const br of pre.querySelectorAll('br'))br.replaceWith('\n')
+  // Resolve nested row wrappers inside out. A selection may begin or end
+  // halfway through a row, leaving real text outside the line elements.
+  const selector='div,p,ol,ol>li,tr,.line,.code-line,.hljs-ln-line,.token-line,.cm-line,.CodeMirror-line,.view-line'
+  const rows=new Set(pre.querySelectorAll(selector))
+  if(codes.length>1&&Array.from(pre.childNodes).every(n=>n.nodeName==='CODE'||!n.textContent?.trim())){
+    for(const code of codes)rows.add(code)
+  }
+  const parents=new Set<Element>(Array.from(rows,n=>n.parentElement!))
+  for(const parent of [pre,...pre.querySelectorAll('*')].reverse()){
+    if(!parents.has(parent))continue
+    const lines:string[]=[]
+    let run=''
+    const flush=()=>{
+      if(run.trim())lines.push(run.replace(/^\n|\n$/g,''))
+      run=''
+    }
+    for(const child of parent.childNodes){
+      if(rows.has(child as Element)){
+        flush()
+        lines.push(child.textContent?.replace(/\n$/,'')||'')
+      }else run+=child.textContent||''
+    }
+    flush()
+    parent.textContent=lines.join('\n')
+  }
+  const value=pre.textContent
+  const code=document.createElement('code')
+  if(language&&/^[\w+#-]{1,40}$/.test(language))code.className='language-'+language
+  code.textContent=value.replace(/\u00a0/g,' ')
+  pre.replaceChildren(code)
+}
+
+// Some editors copy the CODE element without its outer PRE. An inline
+// Markdown code span folds newlines into spaces, so restore standalone
+// examples as blocks and keep explicit breaks in the middle of prose.
+export function normalizeClipboardCode(root:DocumentFragment){
+  clipboardSamples(root)
+  clipboardStyles(root)
+  for(const pre of root.querySelectorAll('pre'))clipboardCode(pre)
+  for(const code of root.querySelectorAll('code')){
+    if(code.closest('pre')||code.parentElement?.closest('code')||code.querySelector('img,video,audio,a[href]'))continue
+    if(!code.textContent.includes('\n')&&!code.querySelector('br,div,p,.line,.code-line,.hljs-ln-line,.token-line,.cm-line,.CodeMirror-line,.view-line'))continue
+    const container=code.parentElement
+    const alone=container?.matches('p')&&container.children.length===1&&
+      Array.from(container.childNodes).every(n=>n===code||n.nodeType===8||!n.textContent?.trim())
+    const betweenBlocks=(!container||container.matches('div,section,article,li,blockquote,td,th,details'))&&
+      [code.previousSibling,code.nextSibling].every((neighbour,index)=>{
+        while(neighbour&&(neighbour.nodeType===8||neighbour.nodeType===3&&!neighbour.textContent?.trim())){
+          neighbour=index===0?neighbour.previousSibling:neighbour.nextSibling
+        }
+        return !neighbour||neighbour instanceof Element&&neighbour.matches('p,div,section,article,h1,h2,h3,h4,h5,h6,ol,ul,blockquote,pre,table,hr,figure')
+      })
+    const pre=root.ownerDocument.createElement('pre')
+    const block=alone||betweenBlocks
+    if(block)(alone?container!:code).replaceWith(pre)
+    pre.append(block?code:code.cloneNode(true))
+    clipboardCode(pre)
+    if(block)continue
+    const inline=root.ownerDocument.createDocumentFragment()
+    for(const [i,line] of pre.textContent.split('\n').entries()){
+      if(i)inline.append(root.ownerDocument.createElement('br'))
+      if(line){
+        const span=root.ownerDocument.createElement('code')
+        span.textContent=line
+        inline.append(span)
+      }
+    }
+    code.replaceWith(inline)
+  }
+}
+
+// Keep technical samples inside any surrounding emphasis or hyperlinks.
+// A code run wrapped around an anchor would turn the link syntax into text.
+function clipboardSamples(root:DocumentFragment){
+  // Some sites put links or formatting *inside* inline CODE. Markdown
+  // cannot parse links inside backticks. Move the code down to text runs
+  // while leaving genuine source blocks to the line-aware code importer.
+  for(const code of root.querySelectorAll('code')){
+    if(code.closest('pre')||code.parentElement?.closest('code')||
+      !code.querySelector('a[href],b,strong,em,i,del,u,sub,sup,mark')||
+      code.textContent.includes('\n')||code.querySelector('br,div,p,img,video,audio,.line,.code-line,.token-line'))continue
+    const sample=document.createElement('samp')
+    sample.append(...code.childNodes)
+    code.replaceWith(sample)
+  }
+  for(const sample of root.querySelectorAll<HTMLElement>('kbd,samp,tt,var,ins,span[style],span.inline-code')){
+    if(sample.closest('pre,code,.katex,mjx-container,.MathJax,math,[data-tex],[data-formula],[data-latex]'))continue
+    if(sample.matches('kbd')&&sample.querySelector('kbd')){
+      sample.replaceWith(...sample.childNodes)
+      continue
+    }
+    if(sample.tagName==='SPAN'&&!sample.classList.contains('inline-code')&&
+      !/(?:^|,)\s*["']?(?:monospace|ui-monospace|consolas|menlo|monaco|courier new|sfmono-regular)["']?\s*(?:,|$)/i.test(sample.style.fontFamily))continue
+    const tag=sample.tagName==='VAR'?'em':sample.tagName==='INS'?'u':'code'
+    if(tag==='code'&&sample.querySelector('img,video,audio,table,pre,div,p'))continue
+    if(tag==='code'&&sample.querySelector('a,em,i,strong,b,u,del,mark,sub,sup,kbd,samp,code')){
+      const walker=document.createTreeWalker(sample,NodeFilter.SHOW_TEXT)
+      const runs:Text[]=[]
+      while(walker.nextNode()){
+        const run=walker.currentNode as Text
+        if(run.data.trim()&&!run.parentElement?.closest('code,pre'))runs.push(run)
+      }
+      for(const run of runs){
+        const code=document.createElement('code')
+        run.replaceWith(code)
+        code.append(run)
+      }
+    }else{
+      const inner=document.createElement(tag)
+      inner.append(...sample.childNodes)
+      sample.append(inner)
+    }
+    if(sample.tagName!=='SPAN')sample.replaceWith(...sample.childNodes)
+  }
+}
+
+// Translate common desktop editor styles before sanitizing inline CSS.
+function clipboardStyles(root:DocumentFragment){
+  for(const span of root.querySelectorAll<HTMLElement>('span[style],td[style],th[style]')){
+    if(!span.textContent?.trim()||span.closest('pre,code,.katex,mjx-container,.MathJax,math,[data-tex],[data-formula],[data-latex]')||
+      span.querySelector('img,table,pre,div,p'))continue
+    const style=span.style
+    const decoration=style.textDecoration+' '+style.textDecorationLine
+    function wrap(tag:string,selector=tag){
+      if(span.closest(selector)||span.querySelector(selector))return
+      const inner=document.createElement(tag)
+      inner.append(...span.childNodes)
+      span.append(inner)
+    }
+    if(style.fontWeight==='bold'||Number(style.fontWeight)>=600)wrap('strong','strong,b')
+    if(style.fontStyle==='italic')wrap('em','em,i')
+    if(decoration.includes('line-through'))wrap('del','del,s')
+    if(decoration.includes('underline')&&!span.closest('a'))wrap('u')
+    if(span.tagName==='SPAN'&&style.verticalAlign==='super')wrap('sup','sup,sub')
+    if(span.tagName==='SPAN'&&style.verticalAlign==='sub')wrap('sub','sup,sub')
+  }
+  // Join adjacent syntax-highlight tokens before serializing backticks.
+  for(const code of root.querySelectorAll('code')){
+    if(code.closest('pre'))continue
+    let span=code.parentElement
+    while(span?.matches('span')&&span.childNodes.length===1&&!span.hasAttribute('data-lg-anchor')){
+      span.replaceWith(code)
+      span=code.parentElement
+    }
+    const prev=code.previousSibling
+    if(prev?.nodeName==='CODE'&&!code.childElementCount&&!(prev as Element).childElementCount&&
+      !code.textContent.includes('\n')&&!prev.textContent?.includes('\n')){
+      prev.appendChild(root.ownerDocument.createTextNode(code.textContent))
+      code.remove()
+    }
+  }
+}
+
+// The caller can pass an owned, inert template to avoid serializing and
+// reparsing a whole article after localizing the clipboard images.
+export function clipboardTemplate(html:string|HTMLTemplateElement){
+  if(typeof html!=='string')return html
   const fragment=document.createElement('template')
   fragment.innerHTML=html
+  return fragment
+}
+
+export function sourceEditorSelection(root:DocumentFragment){
+  // A rendered article may embed CodeMirror as one of its examples.
+  // Its text/plain fallback has no headings, links or original image data.
+  return !!root.querySelector('.cm-line,.CodeMirror-line,.view-lines .view-line,.cledit-section,.HyperMD-codeblock')&&
+    !root.querySelector('p,h1,h2,h3,h4,h5,h6,pre:not(.CodeMirror-line),table,ol,ul,blockquote,figure,img,picture,a[href],[role=heading],[data-block-type],[data-type="code-block"],.ql-code-block-container,ne-card')
+}
+
+export const clipboardImageFields=['data-original','data-actualsrc','data-original-src','data-origin-src','data-original-url','data-actual-src','data-src','data-lazy-src','data-lazyload','data-lazy','data-echo','data-url','src']
+// Commas inside a data URI or a CDN resize query belong to the URL.
+// Only a trailing comma or one following a descriptor ends a candidate.
+function responsiveUrls(set:string,largestFirst:boolean){
+  const ranked:{src:string,weight:number}[]=[]
+  let i=0
+  while(i<set.length){
+    while(i<set.length&&/[\s,]/.test(set[i]))i++
+    const start=i
+    while(i<set.length&&!/\s/.test(set[i]))i++
+    const token=set.slice(start,i)
+    if(!token)break
+    if(token.endsWith(',')){
+      ranked.push({src:token.replace(/,+$/,''),weight:1})
+      continue
+    }
+    const end=set.indexOf(',',i)
+    const descriptor=set.slice(i,end<0?set.length:end).trim()
+    if(!descriptor||/^(?:\d+w|(?:\d*\.)?\d+x)$/.test(descriptor)){
+      ranked.push({src:token,weight:parseFloat(descriptor)||1})
+    }
+    i=end<0?set.length:end+1
+  }
+  if(largestFirst)ranked.sort((a,b)=>b.weight-a.weight)
+  return ranked.map(item=>item.src)
+}
+
+// Only prefer the largest variant when the caller can actually download
+// it and try the others. Link-only imports keep the author's first choice.
+export function* responsiveSources(image:Element,largestFirst=false){
+  for(const el of [image,...(image.closest('picture')?.querySelectorAll('source')??[])]){
+    for(const field of ['data-srcset','srcset']){
+      const set=el.getAttribute(field)
+      if(set)yield* responsiveUrls(set,largestFirst)
+    }
+  }
+}
+
+export function clipboardImageSource(image:Element){
+  const candidates=clipboardImageFields.map(name=>image.getAttribute(name)?.trim()||'').filter(Boolean)
+  // Some web pages put only a one-pixel placeholder in src. Use an
+  // explicit HTTP candidate if the original is a desktop-only reference.
+  const first=candidates[0]||''
+  if(first&&!/^(?:file:|blob:|cid:|data:|about:|javascript:)/i.test(first))return first
+  for(const src of responsiveSources(image))candidates.push(src)
+  return candidates.find(url=>/^(?:https?:)?\/\//i.test(url))||
+    candidates.find(url=>/^data:image\//i.test(url))||candidates[0]||''
+}
+
+// Compare rendered content, not Markdown punctuation. A text-only comparison
+// would miss an image moved between paragraphs or a heading turned into prose.
+function pasteSignature(body:Element){
+  for(const box of body.querySelectorAll('.notion-task-marker'))box.textContent=box.textContent==='[x]'?'☑ ':'☐ '
+  const captions=Array.from(body.querySelectorAll('img'),image=>{
+    image.replaceWith('\ufffc'+image.getAttribute('src')+'\ufffc')
+    return image.alt.replace(/[\r\n]/g,' ')
+  })
+  const text=(node:Node)=>node.textContent?.replace(/\s+/g,'')
+  // Equal text alone misses "**甲：**乙**丙**" attaching the emphasis
+  // to 乙. Record spans by text offset, merging adjacent equivalent runs.
+  const emphasis:number[][]=[]
+  const anchors:[string,number][]=[]
+  const links=new Map<number,{end:number,href:string}>()
+  const hasAnchors=body.querySelector('span[data-lg-anchor]')
+  if(hasAnchors||body.querySelector('b,strong,i,em,a[href],code,del,u,sup,sub,mark')){
+    const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT|(hasAnchors?NodeFilter.SHOW_ELEMENT:0))
+    let pos=0
+    let lastLink:Element|null=null
+    let start=0
+    while(walker.nextNode()){
+      const node=walker.currentNode
+      if(node.nodeType===1){
+        const id=(node as Element).getAttribute('data-lg-anchor')
+        if(id)anchors.push([id,pos])
+        continue
+      }
+      const length=text(node)?.length??0
+      if(!length)continue
+      const parent=node.parentElement
+      const link=parent?.closest('a[href]')??null
+      if(link){
+        if(lastLink!==link)start=pos
+        links.set(start,{end:pos+length,href:link.getAttribute('href')!})
+      }
+      lastLink=link
+      const style=(parent?.closest('strong,b')?1:0)+(parent?.closest('em,i')?2:0)+(parent?.closest('code')?4:0)+
+        (parent?.closest('del')?8:0)+(parent?.closest('u')?16:0)+(parent?.closest('sup')?32:0)+
+        (parent?.closest('sub')?64:0)+(parent?.closest('mark')?128:0)
+      if(style&&!parent?.closest('pre')){
+        const prev=emphasis.at(-1)
+        if(prev&&prev[1]===pos&&prev[2]===style)prev[1]+=length
+        else emphasis.push([pos,pos+length,style])
+      }
+      pos+=length
+    }
+  }
+  const structure=JSON.stringify([articleLines(body),emphasis,anchors,captions,Array.from(body.querySelectorAll('h1,h2,h3,h4,h5,h6,table,tr,td,th,pre,blockquote,ol,ul,li'),el=>{
+    if(el.matches('ol,ul'))return [el.tagName,(el as HTMLOListElement).start,el.children.length]
+    if(el.matches('table,tr'))return [el.tagName,el.children.length]
+    if(el.matches('td,th')){
+      const cell=el as HTMLTableCellElement
+      return [el.tagName,cell.rowSpan,cell.colSpan,cell.getAttribute('align'),text(el)]
+    }
+    return [el.tagName,el.tagName==='PRE'?el.textContent.replace(/\n$/,''):text(el)]
+  })])
+  return {structure,links}
+}
+
+function verifiedMarkdown(clean:string,source:string){
+  const expected=pasteSignature(cleanBodyElement(clean))
+  const matches=(value:string)=>{
+    const actual=pasteSignature(renderMarkdownElement(value,new Map()))
+    if(actual.structure!==expected.structure)return false
+    // Allow GFM to linkify additional bare URLs, but don't let a repeated
+    // label hide a discarded destination or one attached to the wrong run.
+    for(const [start,link] of expected.links){
+      const found=actual.links.get(start)
+      if(found?.end!==link.end||found.href!==link.href)return false
+    }
+    return true
+  }
+  if(matches(source))return source
+  // Text such as a literal <tag>, ~~ or a pipe-separated line can be
+  // mistaken for markup. Escape punctuation in text runs only on retry.
+  const body=cleanBodyElement(clean)
+  const emphasis=body.querySelectorAll('strong,b,em,i')
+  if(emphasis.length){
+    for(const el of emphasis)if(!el.closest('table,details,u,del,sup,sub'))el.setAttribute('data-linkgo-emphasis','')
+    const formatted=converter.turndown(body.innerHTML)
+    if(matches(formatted))return formatted
+  }
+  const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT)
+  const prefix='LGCHAR'+crypto.randomUUID().replaceAll('-','')
+  while(walker.nextNode()){
+    const node=walker.currentNode as Text
+    if(!node.parentElement?.closest('pre,code,table,details,u,del,sup,sub'))
+      node.data=node.data.replace(/[!-/:-@[-\x60{-~]/g,x=>prefix+x.charCodeAt(0)+'Z')
+  }
+  const retry=converter.turndown(body.innerHTML).replace(new RegExp(prefix+'(\\d+)Z','g'),'&#$1;')
+  if(matches(retry))return retry
+  throw Error('粘贴内容的文字、排版、链接或图片位置未能完整还原，请分段粘贴或导入原文件。')
+}
+
+export function pastedMarkdown(html:string|HTMLTemplateElement,sourceUrl?:string,plainText?:string,verify=false){
+  const fragment=clipboardTemplate(html)
   for(const node of fragment.content.querySelectorAll('[role="heading"][aria-level]')){
     const level=node.getAttribute('aria-level')!
     if(!/^[1-6]$/.test(level))continue
     const heading=document.createElement('h'+level)
+    if(node.id)heading.id=node.id
     heading.append(...node.childNodes)
     node.replaceWith(heading)
   }
   // Some source editors copy highlighted spans as HTML, but put the actual Markdown in text/plain.
   const clipboard=fragment.content
-  const editorLines=clipboard.querySelector('.cm-line,.CodeMirror-line,.view-lines .view-line,.cledit-section')
-  if(plainText && (editorLines || !clipboard.querySelector('h1,h2,h3,h4,h5,h6,img,table,ol,ul,pre code'))
+  normalizeClipboardMath(clipboard)
+  // Authors sometimes leave an empty heading at the end of a section.
+  // Only drop empty shells, never an image, equation or named section.
+  for(const heading of clipboard.querySelectorAll('h1,h2,h3,h4,h5,h6')){
+    if(!heading.textContent?.replace(/[\s\u200b\ufeff]/g,'')&&!heading.querySelector('img,math,svg,[data-formula],[data-tex],[data-latex]'))heading.remove()
+  }
+  if(plainText && (sourceEditorSelection(clipboard) || !clipboard.querySelector('h1,h2,h3,h4,h5,h6,img,table,ol,ul,pre,a[href],blockquote,figure,picture,[data-block-type]'))
     && /^ {0,3}#{1,6}[ \t]+\S/m.test(plainText)){
     return plainText.replace(/\r\n?/g,'\n')
   }
   // Preserve block boundaries before sanitizing tags that have no styling in LinkGo.
+  normalizeClipboardTables(clipboard)
+  restoreClipboardLists(clipboard)
+  normalizeListStarts(clipboard)
+  const origin=fragment.content.querySelector('base[href]')?.getAttribute('href')||sourceUrl
+  const base=origin && /^https?:\/\//i.test(origin)?origin:undefined
+  restoreArticleAnchors(clipboard,base)
+  splitArticleCards(clipboard)
   for(const block of fragment.content.querySelectorAll('section,article,header,main,figure,figcaption')){
     const div=document.createElement('div')
     div.append(...block.childNodes)
     block.replaceWith(div)
   }
-  const origin=fragment.content.querySelector('base[href]')?.getAttribute('href')||sourceUrl
-  const base=origin && /^https?:\/\//i.test(origin)?origin:undefined
   for(const node of fragment.content.querySelectorAll('img,a[href]')){
     const image=node.tagName==='IMG'
     const attr=image?'src':'href'
-    const src=(image && (node.getAttribute('data-original')||node.getAttribute('data-src')||node.getAttribute('data-actualsrc'))) || node.getAttribute(attr)
-    if(!src || (image && /^\/_linkgo\/files\/image\/[\da-f-]+$/.test(src)))continue
+    const src=image?clipboardImageSource(node):node.getAttribute(attr)
+    if(!src)continue
+    if(!image&&src.startsWith('#')&&articleAnchorId.test(src.slice(1)))continue
+    if(image && /^\/_linkgo\/files\/image\/[\da-f-]+$/.test(src)){
+      node.setAttribute(attr,src)
+      continue
+    }
     try {
       const url=new URL(src.startsWith('//')?'https:'+src:src,base)
-      if(['https:','http:'].includes(url.protocol))node.setAttribute(attr,url.href)
+      if(url.username||url.password)node.removeAttribute(attr)
+      else if(['https:','http:'].includes(url.protocol))node.setAttribute(attr,url.href)
     } catch { /* Relative paths require a source URL from the clipboard. */ }
   }
-  for(const pre of fragment.content.querySelectorAll('pre')){
-    const lines=pre.querySelectorAll('ol > li')
-    if(lines.length){
-      const code=pre.querySelector('code')||document.createElement('code')
-      code.textContent=Array.from(lines,line=>line.textContent).join('\n')
-      pre.replaceChildren(code)
-    }
+  normalizeClipboardTasks(clipboard)
+  normalizeClipboardCode(clipboard)
+  for(const node of clipboard.querySelectorAll('s,strike')){
+    if(node.closest('pre,code'))continue
+    const del=document.createElement('del')
+    del.append(...node.childNodes)
+    node.replaceWith(del)
+  }
+  // WeChat frequently wraps a spacer in <strong><br></strong>. Emphasis
+  // around just a line break becomes literal asterisks in Markdown.
+  for(const run of clipboard.querySelectorAll('strong,b,em,i')){
+    if(!run.closest('pre,code')&&!run.textContent?.trim()&&run.querySelector('br')&&
+      !run.querySelector('img,math,svg,[data-tex],[data-formula],[data-latex]'))run.replaceWith(...run.childNodes)
   }
   // The clipboard may contain both the typeset view and the original TeX.
   // Restore each formula once before Turndown can escape its math syntax.
-  const protectedMath:string[]=[]
+  const protectedMath:{tex:string,html:boolean}[]=[]
   let prefix=''
-  function protect(tex:string){
+  function protect(tex:string,owner:Element|null){
     prefix||='LINKGOMATH'+crypto.randomUUID().replaceAll('-','')
-    return prefix+(protectedMath.push(tex)-1)+'Z'
+    const html=!!owner?.closest('table,details')
+    return prefix+(protectedMath.push({tex,html})-1)+'Z'
   }
-  function protectExpression(tex:string,display:boolean){
+  function protectExpression(tex:string,display:boolean,owner:Element){
     const wrapped=formulaPattern.exec(tex)
     if(wrapped&&wrapped[0]===tex){
       display||=isDisplay(tex)
       tex=wrapped.slice(1).find(Boolean)!.trim()
     }
-    const delimiter=display||tex.includes('\n')?'$$':'$'
-    return protect(delimiter+tex+delimiter)
+    if(display||tex.includes('\n'))return protect('$$'+tex+'$$',owner)
+    // A literal dollar inside TeX would terminate a dollar-delimited run.
+    return protect(tex.includes('$')?'\\('+tex+'\\)':'$'+tex+'$',owner)
   }
   for(const script of fragment.content.querySelectorAll<HTMLScriptElement>('script[type^="math/tex"]')){
     if(script.closest('pre,code'))continue
@@ -137,11 +625,11 @@ export function pastedMarkdown(html:string,sourceUrl?:string,plainText?:string){
     if(!tex)continue
     const display=/mode\s*=\s*display/i.test(script.type)
     const output=script.previousElementSibling
-    if(output?.matches('.MathJax,.MathJax_Display,.mjx-chtml')&&(script.previousSibling===output||!script.previousSibling?.textContent?.trim())){
+    if(output?.matches('.MathJax,.MathJax_Display,.mjx-chtml,mjx-container')&&(script.previousSibling===output||!script.previousSibling?.textContent?.trim())){
       if(output.previousElementSibling?.matches('.MathJax_Preview'))output.previousElementSibling.remove()
       output.remove()
     }
-    script.replaceWith(protectExpression(tex,display))
+    script.replaceWith(protectExpression(tex,display,script))
   }
   for(const formula of fragment.content.querySelectorAll('.katex,mjx-container,.MathJax,math,[data-formula],[data-latex],[data-tex]')){
     if(!fragment.content.contains(formula)||formula.closest('pre,code'))continue
@@ -149,16 +637,33 @@ export function pastedMarkdown(html:string,sourceUrl?:string,plainText?:string){
     const tex=(annotation?.textContent||formula.getAttribute('data-formula')||formula.getAttribute('data-latex')||formula.getAttribute('data-tex'))?.trim()
     if(!tex)continue
     const block='.katex-display,.MathJax_Display,[display="true"],[display="block"]'
-    formula.replaceWith(protectExpression(tex,!!(formula.closest(block)||annotation?.closest(block))))
+    formula.replaceWith(protectExpression(tex,!!(formula.closest(block)||annotation?.closest(block)),formula))
+  }
+  // The sanitizer drops MathML entirely. Do not report a successful paste
+  // when an expression has neither a usable representation nor a fallback.
+  for(const math of fragment.content.querySelectorAll('math')){
+    if(!math.closest('pre,code')&&(math.children.length||math.textContent.trim())){
+      throw Error('选区中有无法完整还原的数学公式，请复制该公式的 TeX 源码或图片。')
+    }
   }
   const walker=document.createTreeWalker(fragment.content,NodeFilter.SHOW_TEXT)
   while(walker.nextNode()){
     const node=walker.currentNode as Text
-    if(!node.parentElement?.closest('pre,code'))node.data=node.data.replace(formulas(),match=>protect(match))
+    if(!node.parentElement?.closest('pre,code'))node.data=node.data.replace(formulas(),match=>protect(match,node.parentElement))
   }
-  const source=converter.turndown(cleanBody(fragment.innerHTML))
+  const clean=cleanBody(fragment.innerHTML)
+  let source=converter.turndown(clean)
+  if(verify)source=verifiedMarkdown(clean,source)
   if(!prefix)return source
-  return source.replace(new RegExp(prefix+'(\\d+)Z','g'),(_,index)=>protectedMath[Number(index)])
+  return source.replace(new RegExp(prefix+'(\\d+)Z','g'),(token,index,offset)=>{
+    let {tex,html}=protectedMath[Number(index)]
+    // A dollar directly before a digit is a currency delimiter to the
+    // parser. Keep both surrounding words and the number unmodified.
+    if(tex.startsWith('$')&&!tex.startsWith('$$')&&/\d/.test(source.charAt(offset+token.length))){
+      tex='\\('+tex.slice(1,-1)+'\\)'
+    }
+    return html?escapeHtml(tex):tex
+  })
 }
 
 export function startsWithCover(root:DocumentFragment,cover:string){
@@ -175,50 +680,148 @@ export function startsWithCover(root:DocumentFragment,cover:string){
 export const coverMarkdown=(marker:string)=>'![文章封面]('+marker+')\n\n'
 export const assetMarker=(id=crypto.randomUUID().replaceAll('-',''))=>'linkgoasset'+id
 
-// Preserve authored whitespace and heading syntax. Only image destinations need to change in transit.
-export function distributionMarkdown(source:string|undefined,html:string){
-  if(source===undefined)return pastedMarkdown(html)
-  const fragment=document.createElement('template')
-  fragment.innerHTML=html
-  const images=Array.from(fragment.content.querySelectorAll('img'))
-  if(!images.length)return source
-  const edits:{from:number,to:number,insert:string}[]=[]
-  let imageIndex=0
+type Range={from:number,to:number}
+type PictureRange=Range&{address?:Range,html?:boolean,reference?:string,wrapper?:Range&{href:string}}
+
+// Markdown and the HTML retained for merged cells and disclosures can
+// coexist. Map them in one pass, in the same order as the rendered images.
+export function sourcePictures(source:string){
+  const pictures:PictureRange[]=[]
+  const definitions=new Map<string,Range&{address?:Range}>()
+  const linked=new Set<string>()
+  const key=(text:string)=>text.trim().replace(/\s+/g,' ').toLowerCase()
   markdownParser.parse(source).iterate({enter(node){
-    if(node.name!=='Image')return
-    const image=images[imageIndex++]
-    if(!image)return
-    const url=linkDestination(node.node)
-    if(url)edits.push({from:url.from,to:url.to,insert:image.getAttribute('src')!})
-    else{
-      const alt=image.alt.replace(/[\\\[\]]/g,'\\$&')
-      edits.push({from:node.from,to:node.to,insert:'!['+alt+']('+image.getAttribute('src')+')'})
+    const {name,from,to}=node
+    if(name==='HTMLBlock'){
+      for(const image of blockPictures(source,node))pictures.push({...image,html:true})
+      return false
     }
+    if(name!=='Image'&&name!=='Link'&&name!=='LinkReference')return
+    const label=node.node.getChild('LinkLabel')
+    const explicit=label&&source.slice(label.from+1,label.to-1)
+    if(name==='LinkReference'){
+      if(explicit&&!definitions.has(key(explicit)))definitions.set(key(explicit),{from,to,address:linkDestination(node.node)??undefined})
+      return false
+    }
+    const address=linkDestination(node.node)
+    const reference=address?undefined:key(explicit||source.slice(from+(name==='Image'?2:1),(label?.from??to)-1))
+    if(name==='Link'){
+      if(reference)linked.add(reference)
+      return
+    }
+    const parent=node.node.parent
+    const link=parent?.name==='Link'&&parent.from+1===from&&source[to]===']'?linkDestination(parent):undefined
+    const wrapper=parent&&link?{from:parent.from,to:parent.to,href:source.slice(link.from,link.to).replace(/^<(.+)>$/,'$1')}:undefined
+    pictures.push({from,to,address:address??undefined,reference,wrapper})
     return false
   }})
-  if(imageIndex!==images.length)return pastedMarkdown(html)
+  // Lezer also recognizes undefined shortcuts like literal "![example]".
+  const resolved=pictures.filter(item=>!item.reference||definitions.has(item.reference))
+  const used=new Set(resolved.map(item=>item.reference))
+  const obsolete:Range[]=Array.from(definitions,([id,range])=>used.has(id)&&!linked.has(id)?[range]:[]).flat()
+  return {pictures:resolved,obsolete,definitions}
+}
+
+export function replacePictures(source:string,plan:ReturnType<typeof sourcePictures>,images:readonly (HTMLImageElement|{missing:string})[]){
+  const edits=plan.obsolete.map(range=>({...range,insert:''}))
+  plan.pictures.forEach(({from,to,address,html},index)=>{
+    const image=images[index]
+    if('missing' in image){
+      const marker=missingPicture(image.missing)
+      edits.push({from,to,insert:html?escapeHtml(marker):pictureLabel(marker)})
+      return
+    }
+    const src=image.getAttribute('src')||''
+    if(html){
+      edits.push({from,to,insert:pictureTag(src,image.alt)})
+    }else{
+      const dest=escapeAddress(src).replaceAll('(','%28').replaceAll(')','%29')
+      if(address)edits.push({from:address.from,to:address.to,insert:dest})
+      else edits.push({from,to,insert:'!['+pictureLabel(image.alt)+']('+dest+')'})
+    }
+  })
   const parts:string[]=[]
   let cursor=0
-  for(const {from,to,insert} of edits){
+  for(const {from,to,insert} of edits.sort((a,b)=>a.from-b.from)){
     parts.push(source.slice(cursor,from),insert)
     cursor=to
   }
-  parts.push(source.slice(cursor))
-  return parts.join('')
+  return parts.join('')+source.slice(cursor)
+}
+
+// Preserve authored whitespace and heading syntax. Only image destinations need to change in transit.
+export function distributionMarkdown(source:string|undefined,html:string|HTMLTemplateElement){
+  // Delivery already has the sanitized, marked template. Read directly from
+  // it on the common path. Only the fallback converter needs a mutable copy.
+  const fallback=()=>pastedMarkdown(typeof html==='string'?html:html.innerHTML,undefined,undefined,true)
+  if(source===undefined)return fallback()
+  const fragment=clipboardTemplate(html)
+  const images=Array.from(fragment.content.querySelectorAll('img'))
+  if(!images.length)return source
+  const plan=sourcePictures(source)
+  if(plan.pictures.length!==images.length)return fallback()
+  return replacePictures(source,plan,images)
+}
+
+// Raw HTML has no Markdown math tokens. Find its exact position in the
+// original render before reading the corresponding converted block. A GFM
+// table or fenced HTML example earlier in the document must not shift it.
+function spliceHtmlMath(source:string,converted:DocumentFragment){
+  if(!/<(?:table|details|h[1-6])[\s>]/i.test(source))return source
+  const edits:Range[]=[]
+  markdownParser.parse(source).iterate({enter({name,from,to}){
+    if(name!=='HTMLBlock')return
+    const block=source.slice(from,to)
+    if(/^\s*<(?:table|details|h[1-6])[\s>]/i.test(block)&&hasFormula(block))edits.push({from,to})
+  }})
+  if(!edits.length)return source
+  const selector='table,details,h1,h2,h3,h4,h5,h6'
+  const before=renderMarkdownElement(source,new Map()).querySelectorAll(selector)
+  const after=converted.querySelectorAll(selector)
+  if(before.length!==after.length)return
+  const parts:string[]=[]
+  let cursor=0,index=0
+  for(const {from,to} of edits){
+    const block=cleanBodyElement(source.slice(from,to))
+    // Only rewrite complete blocks. If the parsers disagree about boundaries,
+    // the caller falls back to a verified conversion of the rendered document.
+    if(!block.children.length||Array.from(block.childNodes).some(n=>n.nodeType===3&&n.textContent?.trim()))return
+    const nodes:string[]=[]
+    for(const el of block.children){
+      if(!el.matches(selector))return
+      while(index<before.length&&!before[index].isEqualNode(el))index++
+      const result=after[index]
+      if(!result||result.tagName!==el.tagName||result.querySelector('.article-formula'))return
+      nodes.push(cleanBody(result.outerHTML).replace(/\r?\n/g,'&#10;'))
+      index+=1+el.querySelectorAll(selector).length
+    }
+    parts.push(source.slice(cursor,from),nodes.join(''))
+    cursor=to
+  }
+  return parts.join('')+source.slice(cursor)
 }
 
 // OSC's Markdown preview leaves TeX delimiters visible. Splice only the math
 // tokens that were rendered, retaining fenced code, tables and list syntax.
-export function renderedMathMarkdown(source:string|undefined,html:string){
-  if(source===undefined)return pastedMarkdown(html)
-  const template=document.createElement('template')
-  template.innerHTML=html
+export function renderedMathMarkdown(markdown:string|undefined,html:string){
+  if(markdown===undefined)return distributionMarkdown(undefined,html)
+  const template=clipboardTemplate(html)
+  const source=spliceHtmlMath(markdown,template.content)
+  if(source===undefined)return distributionMarkdown(undefined,html)
   const replacements=Array.from(template.content.querySelectorAll('span.article-formula'))
   if(!replacements.length)return distributionMarkdown(source,html)
   const protectedRanges:{from:number,to:number}[]=[]
   markdownParser.parse(source).iterate({enter(node){
+    // Marked unescapes square brackets in a link label before tokenizing
+    // its contents. A citation like [\[1\]](#note) is not display math.
+    let linkBracket=false
+    if(node.name==='Escape'&&/[\[\]]/.test(source[node.from+1])){
+      for(let parent=node.node.parent;parent;parent=parent.parent){
+        if(parent.name==='Link'){linkBracket=true;break}
+      }
+    }
     if(['FencedCode','CodeBlock','InlineCode','URL','LinkTitle','Image','LinkReference','HTMLBlock','CommentBlock'].includes(node.name)||
-      node.name==='Escape'&&source[node.from+1]==='$'){
+      linkBracket){
       protectedRanges.push({from:node.from,to:node.to})
       return false
     }
@@ -238,12 +841,15 @@ export function renderedMathMarkdown(source:string|undefined,html:string){
     }
   }
   let cursor=0,index=0
-  for(const {start,length} of expressions(source)){
+  // Keep offsets while masking escaped dollars. Splitting a range at a
+  // currency sign inside \text{...} would split the formula itself.
+  const searchable=source.includes('\\$')?source.replace(/\\[\\$]/g,s=>s==='\\$'?'..':s):source
+  for(const {start,length} of expressions(searchable)){
     let unescaped=start
     while(unescaped>0&&source[unescaped-1]==='\\')unescaped--
     if((start-unescaped)%2)continue
     const span=replacements[index++]
-    if(!span)return pastedMarkdown(html)
+    if(!span)return pastedMarkdown(html,undefined,undefined,true)
     const image=span.querySelector('img')
     const text=image?'![数学公式]('+image.getAttribute('src')+')':Array.from(span.childNodes,node=>{
       // Only keep script tags generated by the formula renderer.
@@ -254,7 +860,7 @@ export function renderedMathMarkdown(source:string|undefined,html:string){
     parts.push(source.slice(cursor,start),text)
     cursor=start+length
   }
-  if(index!==replacements.length)return pastedMarkdown(html)
+  if(index!==replacements.length)return pastedMarkdown(html,undefined,undefined,true)
   parts.push(source.slice(cursor))
   return distributionMarkdown(parts.join(''),html)
 }
@@ -274,7 +880,10 @@ export function openMarkdown(draft:Draft){
   return {source:draft.markdown??pastedMarkdown(content.innerHTML),images}
 }
 export function renderMarkdownElement(source:string,images:Map<string,string>,engine=parser){
-  const body=cleanBodyElement(engine.parse(source,{async:false}))
+  return prepareMarkup(engine.parse(source,{async:false}),images)
+}
+function prepareMarkup(raw:string,images:Map<string,string>){
+  const body=cleanBodyElement(raw)
   if(images.size)for(const image of body.querySelectorAll('img')){
     const ref=image.getAttribute('src')||''
     const local=images.get(ref)
@@ -311,11 +920,35 @@ export function renderDraftBody(article:Draft){
   return article.markdown===undefined?cleanBody(article.body):renderMarkdown(article.markdown,openMarkdown(article).images)
 }
 
-// Check the converted payload against the rendered article, including repeated titles in document order.
-export function checkHeadingStructure(expected:DocumentFragment,markdown:string){
+// Compare logical rows, ignoring whether an editor emitted an explicit
+// THEAD. An image moved to another cell keeps its URL and global order.
+function tableContents(table:HTMLTableElement){
+  return JSON.stringify(Array.from(table.rows,row=>Array.from(row.cells,cell=>{
+    const content=cell.querySelector('img')?cell.cloneNode(true) as Element:cell
+    if(content!==cell)for(const image of content.querySelectorAll('img'))image.replaceWith('\ufffc')
+    return [cell.tagName,cell.rowSpan,cell.colSpan,cell.getAttribute('align')?.toLowerCase(),articleLines(content)]
+  })))
+}
+
+// Check all transformed blocks with one render. The comparison is positional:
+// sets and counts miss repeated headings, code snippets and reordered assets.
+export function checkConvertedMarkdown(expected:DocumentFragment,markdown:string,checkContent=true){
   const selector='h1,h2,h3,h4,h5,h6'
-  if(!expected.querySelector(selector))return
+  if(!checkContent&&!expected.querySelector(selector))return
   const rendered=renderMarkdownElement(markdown,new Map())
+  if(checkContent){
+    const code=(node?:HTMLElement)=>node?.textContent.replace(/\r\n?/g,'\n').replace(/\n$/,'')
+    const originalCode=expected.querySelectorAll('pre'),sentCode=rendered.querySelectorAll('pre')
+    for(let i=0;i<Math.max(originalCode.length,sentCode.length);i++){
+      if(code(originalCode[i])!==code(sentCode[i]))
+        throw new Error('转换后第 '+(i+1)+' 个代码块的内容或缩进发生变化，请检查该处代码。')
+    }
+    const originalTables=expected.querySelectorAll('table'),sentTables=rendered.querySelectorAll('table')
+    for(let i=0;i<Math.max(originalTables.length,sentTables.length);i++){
+      if(!originalTables[i]||!sentTables[i]||tableContents(originalTables[i])!==tableContents(sentTables[i]))
+        throw new Error('转换后第 '+(i+1)+' 张表格的内容或布局发生变化，请检查该处表格。')
+    }
+  }
   function headings(fragment:ParentNode){
     return Array.from(fragment.querySelectorAll(selector),node=>{
       const copy=node.cloneNode(true) as HTMLElement
@@ -325,7 +958,14 @@ export function checkHeadingStructure(expected:DocumentFragment,markdown:string)
   }
   const before=headings(expected)
   const after=headings(rendered)
-  if(before.length!==after.length||before.some((heading,i)=>after[i]!==heading)){
-    throw new Error('转换后的标题层级或内容与原稿不一致，已停止发送')
+  for(let i=0;i<Math.max(before.length,after.length);i++){
+    if(before[i]!==after[i])throw new Error('转换后第 '+(i+1)+' 个标题的层级或内容与原稿不一致，请检查该处标题格式。')
   }
+  if(checkContent)checkDeliveryStructure(expected,rendered)
+}
+
+// Standalone diagnostic pages compare a source document with a marked-up
+// payload; the image URLs there are intentionally different.
+export function checkHeadingStructure(expected:DocumentFragment,markdown:string){
+  checkConvertedMarkdown(expected,markdown,false)
 }

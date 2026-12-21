@@ -26,7 +26,7 @@ function sizeExportFormula(image:HTMLImageElement,svg:ReturnType<typeof adaptor.
   image.style.margin=display?'0.8em auto':'0'
   if(!display)image.style.verticalAlign=(parseFloat(adaptor.getStyle(svg,'vertical-align'))||0)*texXHeight+'em'
 }
-type FormulaTarget='oschina'|'feishu'|'weibo'|'bilibili'|'wechat'|'primebot'|'toutiao'|'baijiahao'|'infoq'|'xiaohongshu'|'douyin'|'x'
+type FormulaTarget='netease'|'sohu'|'googledev'|'microsoft'|'huaweidev'|'oschina'|'feishu'|'weibo'|'bilibili'|'wechat'|'primebot'|'toutiao'|'baijiahao'|'infoq'|'xiaohongshu'|'douyin'|'x'
 type Output={node:Node,cost:number}
 
 function convert(tex:string,display:boolean,target?:FormulaTarget):Output|undefined{

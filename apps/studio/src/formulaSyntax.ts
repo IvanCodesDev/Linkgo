@@ -1,6 +1,8 @@
 import type {TokenizerAndRendererExtension} from 'marked'
 
-export const formulaPattern=/^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n]+?)\\\)|\$(?!\s)([^\n$]+?)(?<!\s)\$(?!\d))/
+// Inside inline TeX a backslash consumes the next character. In particular
+// the currency sign in $\text{cost \$5}$ is not a closing delimiter.
+export const formulaPattern=/^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n]+?)\\\)|\$(?!\s)((?:[^\\\n$]|\\[^\n])+?)(?<!\s)\$(?!\d))/
 export const formulas=()=>new RegExp(formulaPattern.source.slice(1),'g')
 export function isDisplay(raw:string){return raw.startsWith('$$')||raw.startsWith('\\[')}
 
