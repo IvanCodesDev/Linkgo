@@ -1,4 +1,6 @@
+import {accountPlatforms,accountStatus,checkIdentity,loginChecks,openAccountStates,reviewAccount,reviewPlatforms} from './accountStatus.js'
 import {startDelivery,deliveryStatus} from './deliveryJobs.js'
+import {usesBodyDigest,microsoftBoard} from './draftLinks.mjs'
 import {importNotionImage} from './notionImage.js'
 import {openLinkedDraft} from './openLinkedDraft.js'
 import {wechatDraft,openWechatEditor} from './wechat.js'
@@ -13,6 +15,10 @@ import {baijiahaoDraft} from './baijiahaoDraft.js'
 import {toutiaoDraft} from './toutiaoDraft.js'
 import {volcengineDraft} from './volcengineDraft.js'
 import {primebotDraft} from './primebotDraft.js'
+import {mediaDraft} from './mediaDraft.js'
+import {googleForumDraft} from './googleForum.js'
+import {microsoftForumDraft} from './microsoftForum.js'
+import {huaweiDeveloperDraft} from './huaweiDeveloperDraft.js'
 import {huaweiDraft} from './huaweiDraft.js'
 import {yuqueDraft,yuqueFolders,addYuqueEntry} from './yuque.js'
 import {personalDraft,personalFolders} from './feishuWeb.js'
@@ -23,10 +29,48 @@ import {creatorDraft,openCreatorDraft} from './creatorDraft.js'
 import {enqueueDelivery} from './deliveryQueue.js'
 import {pruneUploadCache} from './uploadCache.js'
 import {discardSource,importMessage,pruneSources} from './sourceTransfer.js'
+import {notionRequest,connectNotion} from './notionBridge.js'
 pruneUploadCache().catch(()=>{})
 pruneSources().catch(()=>{})
 chrome.tabs.onRemoved.addListener(id=>{discardSource(id).catch(()=>{})})
+chrome.tabs.onRemoved.addListener(id=>{chrome.storage.session.remove('notion-link:'+id).catch(()=>{})})
 const studio = new Set(['http://127.0.0.1:5176', 'http://localhost:5176'])
+
+// Only a session flag is needed for editors that are already open. Keep it
+// through service worker restarts without storing the title or excerpt.
+function reviewKey(origin,taskId,platform){
+  if(!studio.has(origin)||typeof taskId!=='string'||!/^[\w-]{1,80}$/.test(taskId)||
+    typeof platform!=='string'||!/^[a-z0-9]{1,30}$/.test(platform))return
+  return 'excerpt-reviewed:'+origin+':'+platform+':'+taskId
+}
+
+chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+  if(message?.type==='notion'&&sender.id===chrome.runtime.id&&sender.frameId===0&&sender.tab){
+    notionRequest(message,sender).then(reply,error=>reply({error:error.message}))
+    return true
+  }
+  if(message?.type!=='canFillExcerpt'||sender.id!==chrome.runtime.id||sender.frameId!==0||!sender.tab)return
+  const key=message.review
+  if(typeof key!=='string'||!key.startsWith('excerpt-reviewed:'))return
+  chrome.storage.session.get(key).then(row=>reply(!row[key]),()=>reply(false))
+  return true
+})
+
+// A still-open legacy Studio tab may send the same task via a progress
+// port or a one-shot message. Use the same receipt and queue as deliveryStart.
+async function deliverLegacy(message,origin,notify=()=>{}){
+  if(!usesBodyDigest(message.platform))return deliverArticle(message,notify)
+  if(message.verifyOnly||message.receiptId||message.bodyDigest||message.requireDraftId||message.repair)
+    throw Error('请从原任务核对草稿')
+  await startDelivery(message,origin,(payload,report,checkpoint)=>
+    deliverArticle(payload,(percent,label)=>{
+      report(percent,label)
+      notify(percent,label)
+    },checkpoint),{waitForResult:true})
+  const status=await deliveryStatus(message,origin)
+  if(!status.result)throw Error('该任务正在处理，请先核对分发结果')
+  return status.result
+}
 
 function deliverArticle(message,report=()=>{},checkpoint){
   if(message.repair&&message.type!=='deliveryStart')return Promise.reject(new Error('请从原任务修复草稿'))
@@ -48,16 +92,22 @@ async function runArticle(message,report,checkpoint){
     case 'xiaohongshu':return socialDraft(message,report)
     case 'tencent':return communityDraft(message,report,undefined,checkpoint)
     case '51cto':return communityDraft(message,report)
-    case 'csdn':return csdnDraft(message,report)
+    case 'csdn':return csdnDraft(message,report,checkpoint)
     case 'aliyun':return aliyunDraft(message,report)
     case 'baijiahao':return baijiahaoDraft(message,report,checkpoint)
     case 'toutiao':return toutiaoDraft(message,report,checkpoint)
     case 'volcengine':return volcengineDraft(message,report)
     case 'primebot':return primebotDraft(message,report,checkpoint)
-    case 'huawei':return huaweiDraft(message,report)
+    case 'sohu':
+    case 'netease':return mediaDraft(message,report,checkpoint)
+    case 'googledev':return googleForumDraft(message,report,checkpoint)
+    case 'microsoft':return microsoftForumDraft(message,report,checkpoint)
+    case 'huaweidev':return huaweiDeveloperDraft(message,report,checkpoint)
+    case 'huawei':return huaweiDraft(message,report,checkpoint)
     case 'juejin':{
       const result={}
-      result.url=await distributeJuejin(message,report,checkpoint,()=>{result.coverPlacement='firstImage'})
+      result.url=await distributeJuejin(message,report,checkpoint,
+        ()=>{result.coverPlacement='firstImage'},()=>{result.excerptMismatch=true})
       return result
     }
     default:throw new Error('该平台尚未接入')
@@ -71,23 +121,54 @@ chrome.tabs.onUpdated.addListener((_id,change,tab)=>{
 chrome.windows.onRemoved.addListener(windowId=>{clearCtoWindow(windowId).catch(()=>{})})
 
 chrome.runtime.onConnectExternal.addListener(port=>{
+  if(port.name.startsWith('linkgo-notion:')&&studio.has(port.sender?.origin)&&port.sender?.frameId===0){
+    connectNotion(port)
+    return
+  }
   if(port.name!=='linkgo-delivery'||!studio.has(port.sender?.origin)||port.sender?.frameId!==0){
     port.disconnect()
     return
   }
   let connected=true
   port.onDisconnect.addListener(()=>{connected=false})
-  const send=message=>{if(connected)port.postMessage(message)}
+  const send=message=>{
+    if(!connected)return
+    try{port.postMessage(message)}catch{connected=false}
+  }
   const start=message=>{
     port.onMessage.removeListener(start)
     if(message.type!=='distribute'){port.disconnect();return}
-    deliverArticle(message,(percent,label)=>send({progress:{percent,label}}))
+    deliverLegacy(message,port.sender.origin,(percent,label)=>send({progress:{percent,label}}))
       .then(result=>send({result}),error=>send({result:{error:error.message}}))
   }
   port.onMessage.addListener(start)
 })
 chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
   if (!studio.has(sender.origin) || sender.frameId!==0) return
+  if(message.type==='openAccountStates'){
+    openAccountStates(message.platforms).then(states=>reply({states}),()=>reply({states:{}}))
+    return true
+  }
+  if(message.type==='accountStatus'){
+    accountStatus(message.platform).then(status=>reply(status==='verification'
+      ?{status:'unknown',reason:'verification'}:{status}),()=>reply({status:'unknown'}))
+    return true
+  }
+  if(message.type==='reviewAccount'){
+    reviewAccount(message.platform,sender.tab?.windowId).then(reply,()=>reply({status:'unknown'}))
+    return true
+  }
+  if(message.type==='checkLogin'){
+    if(!loginChecks.includes(message.platform)){reply({loginRequired:false});return}
+    checkIdentity(message.platform).then(state=>reply({loginRequired:state==='out'||state==='expired'}))
+    return true
+  }
+  if(message.type==='reviewExcerpt'){
+    const key=reviewKey(sender.origin,message.taskId,message.platform)
+    if(!key){reply({error:'无效的简介核对记录'});return}
+    chrome.storage.session.set({[key]:true}).then(()=>reply({ok:true}),()=>reply({error:'未能通知已打开的编辑页'}))
+    return true
+  }
   if(message.type==='studioReady'){
     chrome.storage.local.set({studioOrigin:sender.origin}).then(()=>reply({ok:true}),()=>reply({ok:false}))
     return true
@@ -104,12 +185,17 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
     }).then(reply,error=>reply({error:error.message}))
     return true
   }
+  if(message.type==='microsoftBoards'){
+    chrome.tabs.query({url:'https://techcommunity.microsoft.com/category/*/discussions/*',windowId:sender.tab?.windowId})
+      .then(tabs=>reply({boards:[...new Set(tabs.map(tab=>microsoftBoard(tab.url?.replace(/\/create\/?(?:[?#].*)?$/i,''))).filter(Boolean))]}),()=>reply({boards:[]}))
+    return true
+  }
   if(message.type==='documentFolders'&&['yuque','feishu'].includes(message.platform)){
     const list=message.platform==='yuque'?yuqueFolders(message.parent):message.personal?personalFolders():feishuFolders(message.access,message.parent)
     list.then(reply,error=>reply({error:error.message}))
     return true
   }
-  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,platforms:['yuque','feishu','weibo','bilibili','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','volcengine','primebot','toutiao','baijiahao'],baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
+  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,loginChecks:[...loginChecks],accountPlatforms:[...accountPlatforms],reviewPlatforms:[...reviewPlatforms],platforms:['yuque','feishu','weibo','bilibili','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'],articleExcerpt:true,baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
   if(message.type==='ctoCancelWait'&&message.platform==='51cto'){
     startDelivery(message,sender.origin,deliverArticle,{cancelWait:true})
       .then(()=>reply({cancelled:true}),error=>reply({error:error.message}))
@@ -133,19 +219,22 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
     return true
   }
   if(message.type==='openLinkedDraft'){
-    openLinkedDraft(message.platform,message.url,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
+    openLinkedDraft(message.platform,message.url,sender.tab?.windowId,message.title,message.excerpt,
+      reviewKey(sender.origin,message.taskId,message.platform)).then(reply,error=>reply({error:error.message}))
     return true
   }
   if(message.type==='openCreatorDraft'){
-    openCreatorDraft(message.platform,message.mediaId,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
+    openCreatorDraft(message.platform,message.mediaId,sender.tab?.windowId,message.excerpt,
+      reviewKey(sender.origin,message.taskId,message.platform)).then(reply,error=>reply({error:error.message}))
     return true
   }
   if(message.type==='openRedDraft'){
-    openRedDraft(message.mediaId,message.title,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
+    openRedDraft(message.mediaId,message.title,sender.tab?.windowId,message.excerpt,
+      reviewKey(sender.origin,message.taskId,'xiaohongshu')).then(reply,error=>reply({error:error.message}))
     return true
   }
   if(message.type==='wechatOpenEditor'){
-    openWechatEditor(message.mediaId,message.title,sender.tab?.windowId).then(reply,error=>reply({error:error.message}))
+    openWechatEditor(message.mediaId,message.title,sender.tab?.windowId,message.excerpt).then(reply,error=>reply({error:error.message}))
     return true
   }
   if(message.type==='wechatStart'){
@@ -158,7 +247,7 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
     return true
   }
   if(message.type!=='distribute')return
-  deliverArticle(message).then(reply,err=>reply({error:err.message}))
+  deliverLegacy(message,sender.origin).then(reply,err=>reply({error:err.message}))
 
   return true
 })

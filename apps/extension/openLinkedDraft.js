@@ -3,9 +3,13 @@ import {editTab,withDraftTab} from './draftTabs.js'
 import {checkedDocumentLink} from './documentLinks.mjs'
 import {columnId,columnLink} from './columnLinks.mjs'
 import {readCtoBlock} from './ctoAccess.mjs'
+import {onEditorOpen} from './draftExcerpt.js'
+import {openMediaDraft} from './mediaDraft.js'
+import {openGoogleForum} from './googleForum.js'
+import {openMicrosoftForum} from './microsoftForum.js'
 import {draftLink} from './draftLinks.mjs'
 
-export async function openLinkedDraft(platform, address, windowId) {
+export async function openLinkedDraft(platform, address, windowId, title, excerpt, review) {
   if(platform==='yuque'||platform==='feishu'){
     const url=checkedDocumentLink(platform,address)
     await editTab(()=>chrome.tabs.create({windowId,url,active:true}))
@@ -13,14 +17,17 @@ export async function openLinkedDraft(platform, address, windowId) {
   }
   if(platform==='weibo'||platform==='bilibili'){
     const url=columnLink(platform,columnId(platform,address))
-    await editTab(()=>chrome.tabs.create({windowId,url,active:true}))
-    return {opened:true}
+    const tab=await editTab(()=>chrome.tabs.create({windowId,url,active:true}))
+    return onEditorOpen(tab,url,title,excerpt,platform,review)
   }
   const expected=draftLink(platform,address)
+  if(platform==='sohu'||platform==='netease')return openMediaDraft(platform,expected,windowId,title,excerpt,review)
+  if(platform==='googledev')return openGoogleForum(expected.id,windowId)
+  if(platform==='microsoft')return openMicrosoftForum(expected,windowId)
   // A foreground editor belongs to the user even if initialization is slow.
   if(expected.direct){
-    await editTab(()=>chrome.tabs.create({windowId,url:expected.url,active:true}))
-    return {opened:true}
+    const tab=await editTab(()=>chrome.tabs.create({windowId,url:expected.url,active:true}))
+    return onEditorOpen(tab,expected.url,title,excerpt,platform,review)
   }
   return withDraftTab(expected.url, async (tab, reveal) => {
     for (let i=0; i<80; i++) {
@@ -40,6 +47,8 @@ export async function openLinkedDraft(platform, address, windowId) {
       })
       if (snapshot?.result) {
         await reveal(windowId)
+        if(['infoq','zhihu','toutiao','aliyun','huawei'].includes(platform))
+          return onEditorOpen(page,page.url,title,excerpt,platform,review)
         return {opened:true}
       }
     }

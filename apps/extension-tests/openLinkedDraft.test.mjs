@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import {openCreatorDraft} from '../extension/creatorDraft.js'
+import {openRedDraft} from '../extension/socialDraft.js'
 import {openLinkedDraft} from '../extension/openLinkedDraft.js'
 import {draftLink} from '../extension/draftLinks.mjs'
 
@@ -48,6 +50,68 @@ test('Primebot opens one permanent foreground tab without waiting for editor ini
     await assert.rejects(openLinkedDraft('primebot',invalid,12),/编辑地址/)
   }
   assert.equal(tabs.length,1)
+})
+
+test('summary results travel through all linked, column and local openers after the editor is visible',async t=>{
+  const addresses={
+    csdn:'https://editor.csdn.net/md/?articleId=123',
+    tencent:'https://cloud.tencent.com/developer/article/write-new?draftId=abc',
+    juejin:'https://juejin.cn/editor/drafts/123',
+    primebot:'https://dev.primebot.com/submit/article?source=learn&edit=a_1',
+    oschina:'https://my.oschina.net/u/23/blog/ai-write/draft/4',
+    volcengine:'https://developer.volcengine.com/articles/draft/123',
+    weibo:'https://card.weibo.com/article/v5/editor#/draft/123',
+    bilibili:'https://member.bilibili.com/platform/upload/text/edit?aid=123',
+    toutiao:'https://mp.toutiao.com/profile_v4/graphic/publish?pgc_id=123',
+    huawei:'https://huaweicloud.atomgit.com/creator/post?type=article&id=123',
+    aliyun:'https://developer.aliyun.com/article/new?edit=123',
+    infoq:'https://xie.infoq.cn/draft/123',
+    zhihu:'https://zhuanlan.zhihu.com/p/123/edit',
+    douyin:'https://creator.douyin.com/creator-micro/content/post/article?creation_id=abc',
+    xiaohongshu:'https://creator.xiaohongshu.com/publish/publish?from=menu&target=article'
+  }
+  const title='多平台核对',excerpt='测试简介'
+  const tabs=[],checks=[],removed=[]
+  globalThis.chrome={
+    storage:{local:{get:async key=>({[key]:{verified:true,title,url:addresses.douyin}})}},
+    tabs:{
+      create:async opts=>{
+        const tab={id:tabs.length+1,windowId:5,status:'complete',...opts}
+        tabs.push(tab)
+        return tab
+      },
+      query:async()=>[],get:async id=>tabs[id-1],
+      update:async(id,opts)=>Object.assign(tabs[id-1],opts),
+      remove:async id=>removed.push(id)
+    },
+    scripting:{executeScript:async({func,target,args})=>{
+      const tab=tabs[target.tabId-1]
+      if(func.name==='watchExcerpt'){
+        checks.push([tab.active,tab.url,...args])
+        return [{result:{matches:false}}]
+      }
+      if(func.name==='editRich'){
+        assert.equal(args[1],'open')
+        return [{result:{opened:true}}]
+      }
+      assert.match(func.toString(),/document.querySelector/)
+      return [{result:true}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome})
+  await Promise.all(Object.entries(addresses).map(async([platform,url])=>{
+    const result=platform==='douyin'?await openCreatorDraft(platform,'douyin-123',5,excerpt,'review'):
+      platform==='xiaohongshu'?await openRedDraft('local-123',title,5,excerpt,'review'):
+      await openLinkedDraft(platform,url,5,title,excerpt,'review')
+    assert.equal(result.opened,true,platform)
+    assert.equal(result.excerptMatches,false,platform)
+  }))
+  assert.deepEqual(removed,[])
+  assert.equal(tabs.length,Object.keys(addresses).length)
+  assert.equal(checks.length,tabs.length)
+  for(const url of Object.values(addresses)){
+    assert.deepEqual(checks.find(row=>row[1]===url),[true,url,url,title,excerpt,false,'review'])
+  }
 })
 
 test('saved community drafts open directly and never inherit untrusted extra parameters',async t=>{
