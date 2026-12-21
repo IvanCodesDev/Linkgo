@@ -14,6 +14,7 @@ const marker='linkgoasset'+'a'.repeat(32)
 const source='data:image/png;base64,iVBORw0KGgo='
 const draft={title:'晨间路线',images:[{marker,source}],markdown:'## 起点\n\n![公园]('+marker+')\n\n终点',html:'<h2>起点</h2><p><img/></p><p>终点</p>'}
 const noop=()=>{}
+const blankYuque=()=>({book_id:11,id:123,title:draft.title,status:0,public:0,draft_version:0,body_asl_draft:''})
 function setup(t,stub){
   const dom=new JSDOM('',{url:'https://www.yuque.com/dashboard'})
   t.after(()=>dom.window.close())
@@ -69,7 +70,7 @@ test('Yuque lists private personal books only and checkpoints before uploading a
       body=p.body_asl
       return {id:123}
     }
-    if(path==='/api/docs/123')return {book_id:11,id:123,title:draft.title,body_asl_draft:body}
+    if(path==='/api/docs/123')return {...blankYuque(),body_asl_draft:body??''}
     if(path==='/api/catalog_nodes')return []
     assert.fail(path)
   })
@@ -107,7 +108,7 @@ test('Yuque recovers a gateway timeout only on matching body readback without re
   setup(t,path=>{
     if(path==='/api/docs/convert')return ++conversions===1?new Response('',{status:503}):{content:draft.html}
     if(path==='/api/docs/123/content'){writes++;return new Response('',{status:502})}
-    if(path==='/api/docs/123')return {book_id:11,id:123,title:draft.title,body_asl_draft:++reads===1||missing?'':draft.html}
+    if(path==='/api/docs/123')return !writes||missing?blankYuque():{...blankYuque(),body_asl_draft:++reads===1?'':draft.html}
     assert.fail(path)
   })
   t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
@@ -309,6 +310,89 @@ test('Yuque 502 at image six: read-only checks, one private doc, resume confirme
   assert.doesNotMatch(JSON.stringify(store),/cdn.nlark.com|uploadHash/)
 })
 
+test('Yuque resumes on the same private document after conversion outages but locks after a lost PUT',async t=>{
+  const store={},doc={id:123,book_id:11,status:0,public:0,draft_version:0,title:draft.title,body_asl_draft:'<p></p>'}
+  let attempts=0,creates=0,uploads=0,converts=0,writes=0
+  setup(t,path=>{
+    if(path==='/api/mine')return {id:1}
+    if(path==='/api/books')return [{id:11,name:'私密',user_id:1,public:0}]
+    if(path==='/api/docs'){creates++;return doc}
+    if(path==='/api/docs/123')return doc
+    if(path==='/api/upload/attach'){uploads++;return {url:'https://cdn.nlark.com/one.png'}}
+    if(path==='/api/docs/convert')return ++converts<=6?new Response('',{status:504}):{content:draft.html}
+    if(path==='/api/docs/123/content'){writes++;return new Response('',{status:504})}
+    assert.fail(path)
+  })
+  const pause=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>pause(fn,ms>300?1:ms,...args))
+  chrome.storage={local:{
+    async get(k){return {[k]:structuredClone(store[k])}},
+    async set(v){Object.assign(store,structuredClone(v))},
+    async remove(k){delete store[k]}
+  }}
+  const origin='http://localhost:5176'
+  const {account}=await yuqueFolders()
+  const job={...draft,platform:'yuque',taskId:'resume-conversion',destination:{id:'11',account}}
+  const run=async options=>{
+    await startDelivery({...job,attempt:String(++attempts),...options},origin,yuqueDraft)
+    return t.waitFor(async()=>{
+      const {result}=await deliveryStatus(job,origin)
+      assert.ok(result)
+      return result
+    },{interval:5,timeout:4000})
+  }
+  const resume={repair:true,requireDraftId:true}
+  for(const options of [{},resume]){
+    const pending=await run(options)
+    assert.match(pending.error,/转换正文失败.*504/)
+    assert.equal(pending.canResumeYuque,true)
+    assert.equal(writes,0)
+  }
+  const saved=await run(resume)
+  assert.match(saved.error,/保存正文失败.*504/)
+  assert.equal(saved.canResumeYuque,undefined)
+  await assert.rejects(run(resume),/没有可续传/)
+  doc.body_asl_draft=draft.html
+  assert.equal((await run({verifyOnly:true})).url,'https://www.yuque.com/go/doc/123/edit')
+  assert.deepEqual({creates,uploads,converts,writes},{creates:1,uploads:1,converts:7,writes:1})
+})
+
+test('Yuque first submission stops on a changed document and only reopens the cursor on transport failure before PUT',async t=>{
+  let doc=blankYuque(),writes=0
+  setup(t,path=>{
+    if(path==='/api/docs/convert')return {content:draft.html}
+    if(path==='/api/docs/123')return doc??new Response('',{status:502})
+    writes++
+  })
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  const save=()=>yuquePage('save',{...draft,id:'123',book:'11',imageCount:1})
+  for(const change of [{public:1},{draft_version:1},{body_html:'<p>保留编辑</p>'},{title:'另一个标题'}]){
+    doc={...blankYuque(),...change}
+    const result=await save()
+    assert.ok(result.error)
+    assert.equal(result.conversionInterrupted,undefined)
+  }
+  doc=null
+  const result=await save()
+  assert.match(result.error,/读取.*502/)
+  assert.equal(result.conversionInterrupted,true)
+  assert.equal(writes,0)
+})
+
+test('Yuque keeps exact large book identifiers and rejects rounded document numbers',async t=>{
+  const book='8765432109876543210'
+  const bodies=[]
+  setup(t,(path,p)=>{
+    bodies.push(p)
+    return {id:Number(book)}
+  })
+  assert.match((await yuquePage('create',{book,title:draft.title})).error,/文档编号/)
+  await yuquePage('group',{book,id:'123',node:'abc',parent:'def'})
+  assert.equal(bodies[0].book_id,book)
+  assert.equal(bodies[1].book_id,book)
+  assert.equal(bodies[1].target_book_id,book)
+})
+
 test('Yuque refuses a document changed during conversion, including cards and unpublished edits',async t=>{
   const doc={id:123,book_id:11,title:draft.title,public:0,status:0,draft_version:0,body_draft:''}
   let writes=0
@@ -338,7 +422,7 @@ test('Yuque waits for the saved body after acknowledgement and never repeats a w
   setup(t,(path,p)=>{
     if(path==='/api/docs/convert')return {content:draft.html}
     if(path==='/api/docs/123/content'){writes++;return {id:123}}
-    if(path==='/api/docs/123')return {book_id:11,id:123,title:draft.title,body_asl_draft:++reads===1?'':draft.html}
+    if(path==='/api/docs/123')return !writes?blankYuque():{...blankYuque(),body_asl_draft:++reads===1?'':draft.html}
     assert.fail(path)
   })
   assert.deepEqual(await yuquePage('save',{...draft,book:'11',id:'123',imageCount:1}),{saved:true})
@@ -373,7 +457,7 @@ test('Yuque compares converted Lake content with the original before the only bo
   setup(t,(path,p)=>{
     if(path==='/api/docs/convert')return {content}
     if(path==='/api/docs/123/content'){writes++;return {id:123}}
-    if(path==='/api/docs/123')return {book_id:11,id:123,title:draft.title,body_asl_draft:content}
+    if(path==='/api/docs/123')return !writes?blankYuque():{...blankYuque(),body_asl_draft:content}
     assert.fail(path)
   })
   const save=()=>yuquePage('save',{...draft,book:'11',id:'123',html,imageCount:1})
@@ -517,7 +601,7 @@ test('Feishu local OAuth binds callback to browser and origin, shares one refres
     return Response.json({access_token:'refreshed',expires_in:3600})
   }})
   async function run(path,cookie='',headers={}){
-    const req={method:/session|disconnect/.test(path)?'POST':'GET',url:'/_linkgo/feishu/'+path,
+    const req={method:/session|disconnect|status/.test(path)?'POST':'GET',url:'/_linkgo/feishu/'+path,
       headers:{host,cookie,origin,'sec-fetch-site':'same-origin','x-linkgo-document':'feishu',...headers}}
     const res={setHeader(k,v){this[k]=v},writeHead(code,fields){Object.assign(this,fields)},end(value){this.body=value}}
     await broker(req,res)
@@ -534,10 +618,79 @@ test('Feishu local OAuth binds callback to browser and origin, shares one refres
   assert.equal((await run(callback,auth['Set-Cookie'])).statusCode,400)
   assert.equal((await run('session',cookie,{origin:'https://example.com'})).statusCode,403)
   assert.equal((await run('session',cookie)).body,'{"access":"short"}')
-  now+=3599000
+  assert.equal((await run('status',cookie,{origin:'https://example.com'})).statusCode,403)
+  assert.equal((await run('status',cookie)).body,'{"status":"in"}')
+  now+=3601000
+  assert.equal((await run('status',cookie)).body,'{"status":"expired"}')
+  assert.equal(refreshes,0)
   const pages=await Promise.all([run('session',cookie),run('session',cookie)])
   assert.equal(refreshes,1)
   for(const result of pages)assert.equal(result.body,'{"access":"refreshed"}')
   await run('disconnect',cookie)
+  assert.equal((await run('status',cookie)).body,'{"status":"out"}')
   assert.equal((await run('session',cookie)).statusCode,401)
+})
+
+test('Yuque checks the TeX carried by Lake cards and keeps checkbox labels outside code',async t=>{
+  let written,preview
+  const html='<p>令 $x$</p><p>☑ 已核对</p><p>☐ 待核对</p>'
+  const markdown='令 $x$\n- [x] 已核对\n- [ ] 待核对\n~~~js\n- [x] 原样\n~~~'
+  setup(t,(path,p)=>{
+    if(path==='/api/docs/convert'){
+      preview=p.content
+      return {content:html.replace('$x$','<card name="math" value="data:'+encodeURIComponent(JSON.stringify({code:'x'}))+'"></card>')}
+    }
+    if(path==='/api/docs/123/content'){written=p.body_asl;return {id:123}}
+    if(path==='/api/docs/123')return {...blankYuque(),body_asl_draft:written||''}
+    assert.fail(path)
+  })
+  assert.equal((await yuquePage('save',{...draft,id:'123',book:'11',imageCount:0,html,markdown})).saved,true)
+  assert.equal(preview,'令 $x$\n- ☑ 已核对\n- ☐ 待核对\n~~~js\n- [x] 原样\n~~~')
+  assert.equal((await yuquePage('verify',{...draft,id:'123',book:'11',html:html.replace('$x$','$y$')})).ok,false)
+})
+
+test('Yuque compares private full exports when only the first part of the reader has mounted',async t=>{
+  const path='/author/private/doc'
+  const html='<p>原稿<em>斜体</em>后文</p><table><tr><td>A | B</td></tr></table><pre>_斜体_\n    x()</pre><p><img></p>'
+  const markdown='原稿_斜体_后文\n| A | B |\n~~~\n_斜体_\n    x()\n~~~'
+  let returned=html,reads=0
+  setup(t,(url,body,options,query)=>{
+    if(url===path+'/markdown'){
+      assert.equal(options.method??'GET','GET')
+      assert.equal(options.redirect,'error')
+      assert.equal(query.get('latexcode'),'true')
+      reads++
+      return new Response(markdown,{'headers':{'content-type':'text/markdown'}})
+    }
+    assert.equal(url,'/api/docs/convert')
+    assert.equal(body.content,'原稿斜体后文\n| A \\| B |\n~~~\n_斜体_\n    x()\n~~~')
+    return {content:returned}
+  })
+  document.defaultView.history.replaceState({},'',path)
+  document.body.innerHTML='<h1 id="article-title">'+draft.title+'</h1><div class="ne-viewer-body"><ne-p>原稿</ne-p><ne-hole></ne-hole></div>'
+  const check=()=>yuquePage('readPage',{id:'123',book:'11',title:draft.title,path,html,passive:true})
+  assert.equal((await check()).ok,true)
+  returned=html.replace('    x','  x')
+  assert.match((await check()).reason,/代码/)
+  returned=html.replace('A | B','A')
+  assert.match((await check()).reason,/正文/)
+  returned=html
+  document.querySelector('h1').textContent='另一篇'
+  assert.match((await check()).error,/信息不符/)
+  document.defaultView.history.replaceState({},'','/another')
+  assert.match((await check()).error,/路径已变化/)
+  assert.equal(reads,3)
+})
+
+test('Yuque reader uses CodeMirror lines, never gutter numbers or hidden virtual sections',async t=>{
+  setup(t,()=>new Response('',{status:403}))
+  const path='/author/private/doc'
+  document.defaultView.history.replaceState({},'',path)
+  document.body.innerHTML='<h1 id="article-title">'+draft.title+'</h1><div class="ne-viewer-body"><ne-h2>标题</ne-h2><ne-card data-card-name="image"></ne-card>'+
+    '<ne-card data-card-name="codeblock"><div class="cm-gutters">12</div><div class="cm-content"><div class="cm-line">a</div><div class="cm-line">  b</div></div></ne-card></div>'
+  const html='<h2>标题</h2><img><pre>a\n  b</pre>'
+  const check=()=>yuquePage('readPage',{id:'123',book:'11',title:draft.title,path,html,passive:true})
+  assert.equal((await check()).ok,true)
+  document.querySelector('.cm-content').remove()
+  assert.equal((await check()).ok,false)
 })

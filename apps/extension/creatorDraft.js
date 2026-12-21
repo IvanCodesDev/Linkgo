@@ -1,5 +1,6 @@
 import {editTab,withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
+import {checkExcerpt,onEditorOpen,prepareExcerpt} from './draftExcerpt.js'
 import {creatorPage} from './creatorPage.js'
 
 const sites={
@@ -49,7 +50,7 @@ async function call(tab,platform,mode,data){
   throw new Error(site.name+' 写作页未就绪')
 }
 
-async function recover(platform,receipt,windowId,verifyOnly=false){
+async function recover(platform,receipt,windowId,verifyOnly=false,excerpt,review){
   const site=sites[platform]
   const url=creatorAddress(platform,receipt.url)
   if(!receipt.hash||!receipt.title)throw new Error(site.name+' 未收到完整回执，请核对草稿箱')
@@ -63,16 +64,35 @@ async function recover(platform,receipt,windowId,verifyOnly=false){
       return {url}
     }
   }
-  return withDraftTab(url||site.list,async(tab,reveal)=>{
+  const read=()=>withDraftTab(url||site.list,async(tab,reveal)=>{
     if(!url)await call(tab,platform,'locate',{title:receipt.title})
     const result=await call(tab,platform,'verify',receipt)
     if(!result.ok)throw new Error(site.name+' 草稿与原稿不符，请核对草稿箱')
-    if(windowId!==undefined)await reveal(windowId)
-    return {opened:true,url:creatorAddress(platform,result.url)}
+    const address=creatorAddress(platform,result.url)
+    if(windowId!==undefined){
+      await reveal(windowId)
+      if(platform==='douyin'&&excerpt){
+        const page=await chrome.tabs.get(tab.id).catch(()=>null)
+        if(page?.url&&page.url===result.url&&new URL(page.url).origin==='https://creator.douyin.com'&&
+          new URL(page.url).pathname==='/creator-micro/content/post/article')
+          return {url:address,...await onEditorOpen(page,page.url,receipt.title,excerpt,platform,review)}
+      }
+    }
+    const intro=platform==='douyin'&&excerpt&&windowId===undefined&&address
+      ?await checkExcerpt(tab,result.url,receipt.title,excerpt):{}
+    return {opened:true,url:address,...intro}
   })
+  try{return await read()}
+  catch(error){
+    // A cold Articles tab can remain on the list shell even though the
+    // native editor already issued an ID. Retry only a read of that ID.
+    if(platform!=='x'||!url||windowId!==undefined||
+      !/^X 长文编辑器未就绪，未找到标题和正文输入框$/.test(error.message))throw error
+    return read()
+  }
 }
 
-export async function openCreatorDraft(platform,mediaId,windowId){
+export async function openCreatorDraft(platform,mediaId,windowId,excerpt,review){
   if(!Object.hasOwn(sites,platform)||!Number.isInteger(windowId)||typeof mediaId!=='string'||
     !mediaId.startsWith(platform+'-')||!/^[\w-]{1,80}$/.test(mediaId.slice(platform.length+1)))throw new Error('草稿编号无效')
   const key=keyFor(platform,mediaId.slice(platform.length+1))
@@ -84,14 +104,30 @@ export async function openCreatorDraft(platform,mediaId,windowId){
   if(url){
     const candidates=await chrome.tabs.query({windowId,url:new URL(url).origin+'/*'})
     const editor=candidates.find(tab=>!tab.pendingUrl&&creatorAddress(platform,tab.url)===url)
-    if(editor)await editTab(()=>chrome.tabs.update(editor.id,{active:true}))
-    else await editTab(()=>chrome.tabs.create({url,active:true,windowId}))
+    if(editor){
+      await editTab(()=>chrome.tabs.update(editor.id,{active:true}))
+      if(platform==='douyin'&&excerpt)return onEditorOpen(editor,editor.url,receipt.title,excerpt,platform,review)
+    }
+    else{
+      const tab=await editTab(()=>chrome.tabs.create({url,active:true,windowId}))
+      if(platform==='douyin')return onEditorOpen(tab,url,receipt.title,excerpt,platform,review)
+    }
     return {opened:true}
   }
-  return recover(platform,receipt,windowId)
+  return recover(platform,receipt,windowId,false,excerpt,review)
 }
 
 export async function creatorDraft(article,report){
+  const checkpoint={}
+  try{return await creatorAttempt(article,report,checkpoint)}
+  catch(error){
+    if(!checkpoint.url||article.repair||article.verifyOnly||article.openOnly||article.confirmedNoDraft)throw error
+    report(85,'重开抖音原稿并核对已上传配图')
+    return creatorAttempt({...article,repair:true},report,checkpoint)
+  }
+}
+
+async function creatorAttempt(article,report,checkpoint){
   const {platform,taskId}=article
   const site=sites[platform]
   const title=article.title.trim()
@@ -99,12 +135,15 @@ export async function creatorDraft(article,report){
   if(platform==='douyin'&&Array.from(title).length>30)throw new Error('抖音文章标题最多 30 个字，请缩短标题后再分发')
   const key=keyFor(platform,taskId)
   const saved=(await chrome.storage.local.get(key))[key]
+  if(checkpoint.url&&(!saved||saved.url!==checkpoint.url||saved.hash!==checkpoint.hash))
+    throw Error('抖音原稿回执已变化，已停止补图，请核对草稿箱')
   const uncertain=site.name+' 未确认保存，请核对草稿箱'
   const verify=async receipt=>{
     report(94,'重开'+site.name+'草稿并核对图文')
+    let checked
     try{
-      const {url}=await recover(platform,receipt,undefined,article.verifyOnly)
-      if(url)receipt.url=url
+      checked=await recover(platform,{...receipt,html:article.html,cover:article.cover,coverFirst:article.coverFirst},undefined,article.verifyOnly,article.excerpt)
+      if(checked.url)receipt.url=checked.url
     }
     catch(error){
       if(error.message===login(platform)||/草稿箱|^请登录/.test(error.message))throw error
@@ -112,7 +151,7 @@ export async function creatorDraft(article,report){
     }
     delete receipt.requireBlank
     await chrome.storage.local.set({[key]:{...receipt,verified:true}})
-    return {mediaId:platform+'-'+taskId,coverPlacement:receipt.coverPlacement}
+    return {mediaId:platform+'-'+taskId,coverPlacement:receipt.coverPlacement,...(checked.excerptMismatch?{excerptMismatch:true}:{})}
   }
   if(saved?.title&&saved.title!==title)throw new Error('任务与已存草稿标题不符，请核对草稿箱')
   if(saved?.hash&&(saved.verified||!article.repair||article.verifyOnly))return verify(saved)
@@ -146,7 +185,7 @@ export async function creatorDraft(article,report){
           await chrome.storage.local.set({[key]:receipt})
         }
       }
-      const data={title,html:article.html,cover:article.cover||'',coverFirst:article.coverFirst,excerpt:article.excerpt||'',coverPlacement:saved?.coverPlacement}
+      const data={title,html:article.html,cover:article.cover||'',coverFirst:article.coverFirst,coverPlacement:saved?.coverPlacement}
       if(manual||saved?.requireBlank)data.requireBlank=true
       if(manual){
         receipt={title,url,pending:true,requireBlank:true}
@@ -161,18 +200,39 @@ export async function creatorDraft(article,report){
       if(data.requireBlank&&!plan.hasText)receipt.requireBlank=true
       await chrome.storage.local.set({[key]:receipt})
       report(50,'填写标题和正文')
-      if(!plan.hasText)await call(tab,platform,'write',{...data,...receipt,resume:!!saved?.hash})
+      if(!plan.hasText){
+        // The summary can mount only after Douyin receives a title. Arm
+        // the same one-shot form handler used by the other long writers.
+        if(platform==='douyin'&&article.excerpt)await prepareExcerpt(tab,plan.url,title,article.excerpt)
+        await call(tab,platform,'write',{...data,...receipt,resume:!!saved?.hash})
+      }
       for(let i=plan.pictures.length-1-(plan.inserted||0);i>=0;i--){
         const count=plan.pictures.length-i
         report(60+Math.floor(26*(count-1)/plan.pictures.length),'上传第 '+count+'/'+plan.pictures.length+' 处配图')
-        await call(tab,platform,'picture',{title,url:receipt.url,offset:plan.offsets[i],index:i,inserted:count-1,file:files[plan.pictures[i]]})
+        try{
+          await call(tab,platform,'picture',{title,url:receipt.url,offset:plan.offsets[i],index:i,inserted:count-1,
+            offsets:plan.offsets,hash:plan.hash,file:files[plan.pictures[i]]})
+        }catch(error){
+          if(platform==='douyin'&&!saved&&receipt.url&&/^抖音 第 \d+ 处图片未上传完成/.test(error.message)){
+            checkpoint.url=receipt.url
+            checkpoint.hash=receipt.hash
+          }
+          throw error
+        }
+      }
+      if(platform==='douyin'&&plan.hasText&&article.excerpt&&receipt.url){
+        // A resumed article already has a title and won't emit another
+        // title event. Recheck identity and only fill an untouched field.
+        const page=await chrome.tabs.get(tab.id)
+        if(creatorAddress(platform,page.url)===receipt.url)
+          await prepareExcerpt(tab,page.url,title,article.excerpt,false,platform)
       }
       if(receipt.coverPlacement==='native'&&!plan.hasCover){
         report(86,'上传独立封面')
         await call(tab,platform,'cover',{title,url:receipt.url,file:files[data.cover]})
       }
       report(88,'核对并暂存'+site.name+'长文')
-      const done=await call(tab,platform,'save',receipt)
+      const done=await call(tab,platform,'save',platform==='douyin'?{...data,...receipt}:receipt)
       if(!done.ok)throw new Error(uncertain)
       delete receipt.requireBlank
       receipt.url=creatorAddress(platform,done.url)||receipt.url
@@ -184,7 +244,16 @@ export async function creatorDraft(article,report){
       ?(await chrome.tabs.query({url:prior})).filter(tab=>tab.url===prior&&!tab.pendingUrl):[]
     if(open.length>1)throw Error('请只保留一个指定的 X 空白长文编辑页')
     if(open.length)await fill(open[0])
-    else await withDraftTab(prior||site.list,fill)
+    else{
+      try{await withDraftTab(prior||site.list,fill)}
+      catch(error){
+        // A cold Douyin tab can stall before any changes. Only repeat a
+        // known loading failure on the identical URL, never a partial write.
+        if(platform!=='douyin'||!saved?.hash||!prior||receipt||!/^抖音 草稿中的配图仍在加载/.test(error.message))throw error
+        report(46,'重新载入抖音原稿配图')
+        await withDraftTab(prior,fill)
+      }
+    }
   }catch(error){
     if(!receipt&&!saved||/^请登录|草稿箱/.test(error.message))throw error
     throw new Error(uncertain+'。'+error.message)

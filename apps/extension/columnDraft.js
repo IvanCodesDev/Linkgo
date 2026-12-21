@@ -1,3 +1,4 @@
+import {checkExcerpt} from './draftExcerpt.js'
 import {withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {uploadCache} from './uploadCache.js'
@@ -54,55 +55,134 @@ export async function columnPage(platform,op,args){
     }
     const box=document.createElement('template')
     if(op==='read'){
+      if(args.address&&location.href!==args.address)return {matched:false}
       const clean=s=>s.replace(/[\s\u200b\ufeff\ufffc]/g,'')
       box.innerHTML=args.html
+      const controls='button,[role=button],[role=toolbar],[role=status],[hidden],[aria-hidden=true],script,style,.code-toolbar > .toolbar,.line-numbers-rows'
+      const ignored=node=>node?.closest(controls)
+      function visible(node){
+        if(ignored(node))return false
+        if(node.checkVisibility)return node.checkVisibility({visibilityProperty:true})
+        const view=node.ownerDocument.defaultView
+        for(let el=node;el&&view;el=el.parentElement){
+          const style=view.getComputedStyle(el)
+          if(style.display==='none'||style.visibility==='hidden')return false
+        }
+        return true
+      }
+      // A highlighted code block may have spans per token or one wrapper
+      // per line. Keep its indentation, line breaks and blank lines.
+      function code(pre){
+        const copy=pre.cloneNode(true)
+        for(const el of copy.querySelectorAll(controls))el.remove()
+        for(const el of copy.querySelectorAll('br'))el.replaceWith('\n')
+        for(const el of copy.querySelectorAll('div,p,.cm-line,.ql-code-block')){
+          if(el.nextSibling&&!el.textContent.endsWith('\n'))el.after('\n')
+        }
+        return copy.textContent.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').replace(/\n$/,'')
+      }
+      const codeBlocks=root=>Array.from(root.querySelectorAll('pre')).filter(pre=>!ignored(pre)).map(code)
+      const expectedCode=codeBlocks(box.content)
       // Native editors insert code-language labels and image captions.
       // Compare all source text runs in order without requiring those labels.
       // A toolbar icon, a still-local blob or an image moved to the end of
       // the article cannot stand in for an uploaded figure between paragraphs.
-      function runs(root,source){
+      function runs(root,source,photos){
         const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT)
         const parts=[]
         while(walker.nextNode()){
           const node=walker.currentNode
+          if(!source&&ignored(node.nodeType===3?node.parentElement:node))continue
           if(node.nodeType===3){
             const text=clean(node.data)
             if(text)parts.push(text)
           }else if(node.tagName==='IMG'){
-            if(!source){
+            if(source)photos.push(node.getAttribute('src'))
+            else{
               let url
               try{url=new URL(node.currentSrc||node.src)}catch{continue}
               const media=wb?/\.sinaimg\.cn$/:/\.(?:hdslb|biliimg|bilibili)\.com$/
-              if(url.protocol!=='https:'||!media.test(url.hostname)||node.closest('[role=toolbar],button'))continue
+              if(url.protocol!=='https:'||url.username||url.password||!media.test(url.hostname)||
+                node.closest('[data-emoji],.emoji')||node.getAttribute('role')==='presentation'||
+                node.complete&&node.naturalWidth===0||!visible(node))continue
+              // CDN host, size folder and Bilibili resize suffix can change.
+              photos.push(url.pathname.split('/').pop().split('@')[0]||url.pathname)
             }
             parts.push('\ufffc')
           }
         }
         return parts
       }
-      const expected=runs(box.content,true)
+      const markers=[]
+      const expected=runs(box.content,true,markers)
+      // A merged table can keep every letter yet assign values to the
+      // wrong column. Match each cell independently of TH/TD styling,
+      // including repeated images and code in otherwise empty cells.
+      const tables=root=>[...root.querySelectorAll('table')].filter(table=>!ignored(table))
+      const grid=tables(box.content).map(table=>[...table.rows].map(row=>[...row.cells].map(cell=>({
+        width:cell.colSpan,height:cell.rowSpan,parts:runs(cell,true,[])
+      }))))
+      function inOrder(parts,actual){
+        let offset=0
+        return parts.every(text=>{
+          const index=actual.indexOf(text,offset)
+          if(index<0)return false
+          offset=index+text.length
+          return true
+        })
+      }
+      function sameTables(root){
+        if(!grid.length)return true
+        const actual=tables(root)
+        return actual.length===grid.length&&grid.every((rows,i)=>{
+          const table=actual[i]
+          return table.rows.length===rows.length&&rows.every((row,j)=>{
+            const cells=table.rows[j].cells
+            return cells.length===row.length&&row.every(({width,height,parts},k)=>{
+              const cell=cells[k]
+              return cell.colSpan===width&&cell.rowSpan===height&&inOrder(parts,runs(cell,false,[]).join(''))
+            })
+          })
+        })
+      }
+      function sameSlots(photos){
+        if(photos.length!==markers.length)return false
+        const seen=new Map()
+        for(const [i,marker] of markers.entries()){
+          if(seen.has(marker)&&seen.get(marker)!==photos[i])return false
+          seen.set(marker,photos[i])
+        }
+        return true
+      }
       const docs=[document]
       for(const frame of document.querySelectorAll('iframe')){
-        if(frame.contentDocument)docs.push(frame.contentDocument)
+        if(visible(frame)&&frame.contentDocument)docs.push(frame.contentDocument)
       }
-      let title=false,body=false
+      const titles=[]
       for(const doc of docs){
         for(const el of doc.querySelectorAll('textarea,input:not([type=hidden]),[contenteditable=true],h1,.title')){
-          if(clean(el.value||el.textContent)===clean(args.title))title=true
-        }
-        for(const el of doc.querySelectorAll('[contenteditable=true],.ProseMirror,.ql-editor,.ck-content,body.view')){
-          const actual=runs(el,false).join('')
-          let offset=0
-          const complete=expected.every(text=>{
-            const index=actual.indexOf(text,offset)
-            if(index<0)return false
-            offset=index+text.length
-            return true
-          })
-          if(complete&&expected.length)body=true
+          if(!el.matches('[type=search],[role=searchbox],[placeholder*="搜索"]')&&
+            clean(el.value||el.textContent)===clean(args.title)&&visible(el))titles.push(el)
         }
       }
-      return {matched:title&&body}
+      if(!titles.length)return {matched:false}
+      for(const doc of docs){
+        for(const el of doc.querySelectorAll('[contenteditable=true],.ProseMirror,.ql-editor,.ck-content,body.view')){
+          // A first heading inside the article may repeat the article title.
+          if(!visible(el)||!titles.some(title=>!el.contains(title)&&!title.contains(el)))continue
+          const photos=[]
+          const parts=runs(el,false,photos)
+          if(!sameSlots(photos))continue
+          // A caption can add words but must not mask a duplicated image
+          // or an edit to the contents of a native code block.
+          if(expectedCode.length){
+            const blocks=codeBlocks(el)
+            if(blocks.length&&(blocks.length!==expectedCode.length||blocks.some((v,i)=>v!==expectedCode[i])))continue
+          }
+          if(expected.length&&inOrder(expected,parts.join(''))&&sameTables(el))return {matched:true}
+        }
+      }
+      return {matched:false}
     }
     if(wb&&args.uid!==account())return {error:'微博账号已切换，请切回原账号'}
     if(!wb&&!csrf())return {error:login}
@@ -132,6 +212,8 @@ export async function columnPage(platform,op,args){
         for(const attr of Array.from(node.attributes)){
           const ok=node.tagName==='A'&&attr.name==='href'&&/^https?:\/\//i.test(attr.value)||
             node.tagName==='IMG'&&['alt','width','height','src'].includes(attr.name)||
+            node.matches('td,th')&&(/^(colspan|rowspan)$/.test(attr.name)&&/^[1-9]\d{0,3}$/.test(attr.value)||
+              attr.name==='rowspan'&&attr.value==='0')||
             node.tagName==='OL'&&attr.name==='start'
           if(!ok)node.removeAttribute(attr.name)
         }
@@ -188,7 +270,7 @@ export async function columnPage(platform,op,args){
       return op==='create'?{id:String(result.data?.id)}:{saved:true}
     }
     const result=await request(api+'article/creative/draft/addupdate',new URLSearchParams({
-      title:args.title,content,csrf:csrf(),save:'0',pgc_id:'0',tid:'0'
+      title:args.title,content,...(args.summary?{summary:args.summary}:{}),csrf:csrf(),save:'0',pgc_id:'0',tid:'0'
     }))
     return result.error?result:{id:String(result.data?.aid)}
   }catch(error){
@@ -241,7 +323,8 @@ export async function columnDraft(article,report,checkpoint){
       report(90,'核对已保存草稿')
       for(let i=0;i<32;i++){
         const page=await chrome.tabs.get(tab.id)
-        if(page.url===address&&(await invoke(tab,platform,'read',{title,html:article.html})).matched)return {url:address}
+        if(page.url===address&&!page.pendingUrl&&(await invoke(tab,platform,'read',{title,html:article.html,address})).matched)
+          return {url:address,...await checkExcerpt(tab,address,title,article.excerpt)}
         await delay(350)
       }
       throw Error(pending+'，标题、正文或图片尚未完整读回')

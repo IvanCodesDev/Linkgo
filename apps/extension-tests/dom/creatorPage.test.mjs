@@ -5,6 +5,7 @@ import {JSDOM} from 'jsdom'
 import {webcrypto} from 'node:crypto'
 import {creatorPage} from '../../extension/creatorPage.js'
 import {checkOscDraft} from '../../extension/oschinaDraft.js'
+import {cyclingBody} from './cyclingBody.mjs'
 
 const x='https://x.com/compose/articles/edit/1234'
 const dy='https://creator.douyin.com/creator-micro/content/post/article?creation_id=mock&enter_from=draft'
@@ -39,6 +40,141 @@ function fixture(t,url){
   }
   return {call,invoke,w,d,input,editor,loaded}
 }
+function photoFixture(t,url){
+  const base=fixture(t,url)
+  const {w,d,loaded}=base
+  w.DataTransfer=class {items={add:f=>this.files.push(f)};files=[]}
+  w.ClipboardEvent=class extends w.Event{constructor(type,p){super(type,p);this.clipboardData=p.clipboardData}}
+  const photo=id=>{
+    const node=d.createElement('div')
+    node.setAttribute('contenteditable','false')
+    node.innerHTML='<span id="dy-editor-image-des-'+id+'">图片描述</span><img alt="图片描述">'
+    loaded(node.querySelector('img'))
+    node.dataset.id=id
+    return node
+  }
+  const picture={file:'data:image/png;base64,AAAA',url}
+  return {...base,photo,picture}
+}
+for(const url of [dy,x]){
+  test(new URL(url).hostname+' preserves nested rows, disclosures and mixed inline pictures through native block inserts',async t=>{
+    const {invoke,w,editor,photo,picture}=photoFixture(t,url)
+    const html='<p>段首<strong>前<img src="first">后</strong>段尾</p>'+
+      '<details><summary>附注</summary>说明<table><tr><td rowspan="2">一</td><td>内表前'+
+      '<table><tr><td><p>甲</p></td><td><p>乙</p></td></tr></table>内表后</td></tr>'+
+      '<tr><td>图前<img src="second">图后</td></tr></table>末段</details>'
+    const plan=await invoke('plan',{html})
+    assert.deepEqual([...plan.pictures],['first','second'])
+    w.DataTransfer.prototype.setData=function(k,v){this[k]=v}
+    editor.addEventListener('paste',event=>{
+      event.preventDefault()
+      const file=event.clipboardData.files[0]
+      if(!file){
+        editor.innerHTML=event.clipboardData['text/html']
+        for(const el of editor.querySelectorAll('table,details,summary'))el.remove()
+        return
+      }
+      const range=w.getSelection().getRangeAt(0)
+      const node=photo(file.name)
+      const anchor=range.startContainer
+      const block=(anchor.nodeType===1?anchor:anchor.parentElement).closest('p')
+      if(!block)range.insertNode(node)
+      else if(url===x)block.after(node)
+      else block.before(node)
+    })
+    const write=await invoke('write',{html,hash:plan.hash})
+    assert.equal(write.ok,true,write.error)
+    assert.deepEqual([...editor.querySelectorAll('strong')].map(n=>n.textContent),['前','后','附注'])
+    assert.equal(editor.textContent.replace(/[\s｜]/g,''),'段首前后段尾附注说明一内表前甲乙内表后图前图后末段')
+    const lines=[...editor.querySelectorAll('p')].map(p=>p.textContent.trim())
+    assert.ok(lines.includes('甲 ｜ 乙'))
+    assert.equal(lines.some(line=>/^[\s｜]+$/.test(line)),false)
+    for(let i=1;i>=0;i--){
+      const result=await invoke('picture',{...picture,index:i,inserted:1-i,offset:plan.offsets[i],offsets:plan.offsets,hash:plan.hash})
+      assert.equal(result.ok,true,result.error)
+    }
+    const receipt={url,html,hash:plan.hash,count:2}
+    const verified=await invoke('verify',receipt)
+    assert.equal(verified.ok,true,verified.error)
+    assert.equal((await invoke('resume',receipt)).inserted,2)
+    editor.append(editor.querySelector('[contenteditable=false]'))
+    assert.match((await invoke('verify',receipt)).error,/位置不符/)
+  })
+
+  test(new URL(url).hostname+' writes and rechecks the cycling sample including all picture positions',async t=>{
+    const {invoke,w,editor,photo,picture}=photoFixture(t,url)
+    const html=cyclingBody(url===x?'x':'douyin')
+    const plan=await invoke('plan',{html})
+    assert.equal(plan.pictures?.length,12,plan.error)
+    w.DataTransfer.prototype.setData=function(k,v){this[k]=v}
+    let writes=0
+    editor.addEventListener('paste',event=>{
+      event.preventDefault()
+      const file=event.clipboardData.files[0]
+      if(!file){writes++;editor.innerHTML=event.clipboardData['text/html'];return}
+      const range=w.getSelection().getRangeAt(0)
+      const node=photo(file.name)
+      if(range.startContainer===editor||range.startContainer.nodeType===1)range.insertNode(node)
+      else if(url===x)range.startContainer.parentNode.after(node)
+      else range.startContainer.parentNode.before(node)
+    })
+    const write=await invoke('write',{html,hash:plan.hash})
+    assert.equal(write.ok,true,write.error)
+    for(let i=11;i>=0;i--){
+      const result=await invoke('picture',{...picture,index:i,inserted:11-i,offset:plan.offsets[i],offsets:plan.offsets,hash:plan.hash})
+      assert.equal(result.ok,true,result.error+' at '+i)
+    }
+    const verified=await invoke('verify',{url,count:12,hash:plan.hash})
+    assert.equal(verified.ok,true,verified.error)
+    assert.match(editor.textContent,/LG17H-Z/)
+    assert.equal(writes,1)
+  })
+  test(new URL(url).hostname+' inserts adjacent media before the existing photo at the beginning, middle and end',async t=>{
+    const {editor,input,invoke,photo,picture,w}=photoFixture(t,url)
+    const plan=await invoke('plan',{html:'<img src="a"><img src="b"><p>甲</p><img src="c"><img src="d"><p>乙</p><img src="e"><img src="f">'})
+    assert.deepEqual([...plan.offsets],[0,0,1,1,2,2])
+    input.value=title
+    editor.innerHTML='<p>甲</p><p>乙</p>'
+    editor.addEventListener('paste',event=>{
+      event.preventDefault()
+      const range=w.getSelection().getRangeAt(0)
+      const node=photo(event.clipboardData.files[0].name)
+      if(range.startContainer===editor)range.insertNode(node)
+      else if(url===x)range.startContainer.parentNode.after(node)
+      else range.startContainer.parentNode.before(node)
+    })
+    for(let i=5;i>=0;i--){
+      const result=await invoke('picture',{...picture,index:i,inserted:5-i,offset:plan.offsets[i],offsets:plan.offsets,hash:plan.hash})
+      assert.equal(result.ok,true,result.error)
+    }
+    assert.deepEqual(Array.from(editor.querySelectorAll('[data-id]'),node=>node.dataset.id),[1,2,3,4,5,6].map(i=>'picture-'+i+'.png'))
+    assert.equal((await invoke('verify',{url,count:6,hash:plan.hash})).ok,true)
+  })
+  test(new URL(url).hostname+' stops before uploading into a modified draft and detects ignored gallery insertion',async t=>{
+    const {editor,input,invoke,photo,picture}=photoFixture(t,url)
+    const plan=await invoke('plan',{html:'<p>甲</p><img src="a"><img src="b">'})
+    input.value=title
+    editor.innerHTML='<p>乙</p>'
+    editor.append(photo(2))
+    let pastes=0
+    editor.addEventListener('paste',event=>{event.preventDefault();pastes++;editor.append(photo(1))})
+    const args={...picture,index:0,inserted:1,offset:1,offsets:plan.offsets,hash:plan.hash}
+    assert.match((await invoke('picture',args)).error,/正文或图片位置已改变/)
+    assert.equal(pastes,0)
+    editor.querySelector('p').textContent='甲'
+    assert.match((await invoke('picture',args)).error,/配图顺序/)
+    assert.equal(pastes,1)
+  })
+}
+test('Douyin does not send a second drop when paste starts an asynchronous upload',async t=>{
+  const {editor,input,invoke,photo,picture}=photoFixture(t,dy)
+  input.value=title
+  editor.innerHTML='<p>甲</p>'
+  editor.addEventListener('paste',()=>queueMicrotask(()=>editor.append(photo(1))))
+  const result=await invoke('picture',{...picture,index:0,inserted:0,offset:1})
+  assert.equal(result.ok,true,result.error)
+  assert.equal(editor.querySelectorAll('img').length,1)
+})
 for(const url of [x,dy]){
   test(new URL(url).hostname+' measures all image slots without counting controls or cloning prefixes',async t=>{
     const {invoke,w,editor,input,loaded}=fixture(t,url)
@@ -61,7 +197,8 @@ for(const url of [x,dy]){
     const plan=await invoke('plan',{html})
     const receipt={html,hash:plan.hash,url,count:0}
     input.value=title
-    const intact='<h2 data-block="true"><span>标题</span></h2><p>if a:</p><p>&nbsp;&nbsp;&nbsp;&nbsp;go()</p><p><a href="https://example.org/ref">来源</a></p>'
+    const link=url===dy?'来源（https://example.org/ref）':'<a href="https://example.org/ref">来源</a>'
+    const intact='<h2 data-block="true"><span>标题</span></h2><p>if a:</p><p>&nbsp;&nbsp;&nbsp;&nbsp;go()</p><p>'+link+'</p>'
     editor.innerHTML=intact
     assert.equal((await invoke('verify',receipt)).ok,true)
     const old=plan.hash.split(':')[1]
@@ -69,7 +206,7 @@ for(const url of [x,dy]){
     assert.equal((await invoke('resume',{...receipt,hash:old})).legacyHash,old)
     for(const broken of [intact.replaceAll('h2','p'),intact.replaceAll('&nbsp;',''),intact.replace(':</p><p>',':'),intact.replace('/ref','/other')]){
       editor.innerHTML=broken
-      assert.match((await invoke('verify',receipt)).error,/缩进或链接不符/)
+      assert.match((await invoke('verify',receipt)).error,url===dy&&broken.includes('/other')?/正文或图片位置不符/:/缩进或链接不符/)
       assert.match((await invoke('resume',receipt)).error,/已停止填写/)
     }
   })
@@ -143,6 +280,43 @@ test('X only accepts a hydrated matching blank draft, including the Article body
   assert.match((await invoke('plan',params)).error,/未覆盖/)
 })
 
+for(const url of [dy,x])test(new URL(url).hostname+' leaves the subtitle and summary alone and stops when a photo appears on title input',async t=>{
+  const {invoke,d,input,editor}=fixture(t,url)
+  d.body.insertAdjacentHTML('afterbegin','<textarea placeholder="请输入副标题"></textarea><div class="ProseMirror public-DraftEditor-content" contenteditable="true" aria-label="文章摘要">保留</div>')
+  const {hash}=await invoke('plan')
+  input.oninput=()=>{editor.innerHTML='<figure data-upload-id="1"></figure>'}
+  const result=await invoke('write',{hash})
+  assert.match(result.error,/正文已变化/)
+  assert.equal(d.querySelector('textarea').value,'')
+  assert.equal(d.querySelector('[aria-label="文章摘要"]').textContent,'保留')
+  assert.ok(editor.querySelector('figure'))
+})
+
+test('Douyin retries only a declined paste in the same blank editor',async t=>{
+  for(const change of ['declined','accepted','cancelled','widget','model','view','title']){
+    const {invoke,w,input,editor}=fixture(t,dy)
+    const {hash}=await invoke('plan')
+    w.DataTransfer=class{setData(){}}
+    w.ClipboardEvent=w.Event
+    let fills=0
+    const doc={childCount:1,firstChild:{type:{name:'paragraph'},content:{size:0}}}
+    editor.editor={commands:{setContent(markup){fills++;editor.innerHTML=markup}},view:{
+      dom:editor,state:{doc},pasteHTML(markup,event){
+        if(change==='cancelled')event.preventDefault()
+        if(change==='widget')editor.innerHTML='<figure data-upload-id="1"></figure>'
+        if(change==='model')doc.firstChild.content.size=1
+        if(change==='view')editor.editor.view={dom:editor}
+        if(change==='title'){editor.innerHTML=markup;input.value='新稿'}
+        return change==='accepted'
+      }
+    }}
+    const result=await invoke('write',{hash})
+    assert.equal(fills,Number(change==='declined'),change)
+    if(change==='declined')assert.equal(result.ok,true,result.error)
+    else assert.ok(result.error,change)
+  }
+})
+
 test('Douyin passes structured HTML once without a competing plain Markdown payload',async t=>{
   const {invoke,w,editor}=fixture(t,dy)
   const html='<h2>代码</h2><pre># 示例\n    work()</pre>'
@@ -177,7 +351,7 @@ test('Douyin pastes complex lists, code, tables, quote and task boxes as editabl
   }
   const write=await invoke('write',{html,hash:plan.hash})
   assert.equal(write.ok,true,write.error)
-  assert.deepEqual([...editor.children].map(n=>n.textContent.replaceAll('\u00a0',' ')),
+  assert.deepEqual([...editor.children].map(n=>n.textContent.replaceAll('\u200b','').replaceAll('\u00a0',' ')),
     ['1 采样','缺测不等于零','3. 山路','  • 雨天','  • 晴天','4. 平路','☑ 完成','——','北桥 ｜ 54','if x:','    print(x)','1.1.1.1.1.1 末段'])
   const result=await invoke('verify',{hash:plan.hash,count:0})
   assert.equal(result.ok,true,result.error)
@@ -194,7 +368,7 @@ test('Douyin preserves zero-based numbering, three list depths, continuation par
   editor.onpaste=e=>{editor.innerHTML=e.clipboardData['text/html']}
   const write=await invoke('write',{html,hash:plan.hash})
   assert.equal(write.ok,true,write.error)
-  assert.deepEqual([...editor.children].map(n=>n.textContent.replaceAll('\u00a0',' ')),
+  assert.deepEqual([...editor.children].map(n=>n.textContent.replaceAll('\u200b','').replaceAll('\u00a0',' ')),
     ['0. 起点','  补充','  • 二级','    7. 三级','1. 下一站','☐ 待办','甲乙','引用','丙'])
   assert.equal(editor.querySelectorAll('em').length,3)
   assert.equal(editor.querySelector('ol,li,ul,p p,blockquote,[data-quote],[data-list-line]'),null)
@@ -343,4 +517,100 @@ test('OSChina checks full Markdown content, not just title and draft ID',async t
   assert.equal((await call(checkOscDraft,path,title,hash)).ok,true)
   area.value='## 模拟'
   assert.equal((await call(checkOscDraft,path,title,hash)).mismatch,true)
+})
+
+test('X Articles reserves H1 for the title but must preserve both body ranks and code indentation',async t=>{
+  const {invoke,input,editor}=fixture(t,x)
+  const html='<h1>早班</h1><h2>北桥</h2><pre>if n:\n    count()</pre>'
+  const {hash}=await invoke('plan',{html})
+  input.value=title
+  const check=()=>invoke('verify',{html,url:x,count:0,hash})
+  editor.innerHTML='<h2>早班</h2><h3>北桥</h3><p>if n:</p><p>&nbsp;&nbsp;&nbsp;&nbsp;count()</p>'
+  assert.equal((await check()).ok,true)
+  const correct=editor.innerHTML
+  for(const broken of [correct.replaceAll('h3','h2'),correct.replace('&nbsp;',''),correct.replaceAll('h2','p')]){
+    editor.innerHTML=broken
+    assert.match((await check()).error,/标题层级/)
+  }
+})
+
+test('X restores native blank code blocks and link positions only when the whole layout matches',async t=>{
+  const {invoke,input,editor}=fixture(t,x)
+  const html='<h1>甲</h1><h2>乙</h2><pre>def f():\n\n    return 1\n# $x$</pre><p><a href="https://example.org/">原文</a></p>'
+  const {hash}=await invoke('plan',{html})
+  input.value=title
+  const spacer='<div data-block="true"><span><br data-text="true"></span></div>'
+  const rendered='<h2>甲</h2><h3>乙</h3><div>def f():</div>'+spacer+'<div>    return 1</div><div># <a href="https://x.com/search?q=%24x">$x</a>$</div><p><a href="https://example.org/">原文</a></p>'
+  const data={html,hash,url:x,count:0}
+  editor.innerHTML=rendered
+  assert.equal((await invoke('verify',data)).ok,true)
+  assert.equal((await invoke('resume',data)).hasText,true)
+  editor.innerHTML=spacer+rendered.replace(spacer,'<div data-block="true"><span> </span></div>')+spacer
+  assert.equal((await invoke('verify',data)).ok,true)
+  for(const bad of [rendered.replace(spacer,''),rendered.replace('    return','  return'),rendered.replace('example.org','example.net')]){
+    editor.innerHTML=bad
+    assert.match((await invoke('resume',data)).error,/排版或链接/)
+  }
+})
+
+test('Douyin confirms only the crop footer next to replace, ignoring unrelated loading thumbnails',async t=>{
+  const {invoke,input,w,d,loaded}=fixture(t,dy)
+  input.value=title
+  w.DataTransfer=class{items={add:f=>this.files.push(f)};files=[]}
+  w.createImageBitmap=async()=>({width:960,height:600,close(){}})
+  w.HTMLCanvasElement.prototype.getContext=()=>({fillRect(){},drawImage(){}})
+  w.HTMLCanvasElement.prototype.toBlob=fn=>fn(new w.Blob(['test'],{type:'image/png'}))
+  const picker=d.createElement('input')
+  picker.type='file'
+  Object.defineProperty(picker,'files',{writable:true})
+  d.body.insertAdjacentHTML('beforeend','<div><span id="control">点击上传封面图</span><img><span id="state">选择封面</span></div>')
+  d.querySelector('#control').onclick=()=>picker.click()
+  let applied=0
+  picker.onchange=()=>{
+    d.body.insertAdjacentHTML('beforeend','<div role="dialog"><h2>编辑封面</h2><img><footer><button>+替换封面</button><button>完成</button></footer></div>')
+    d.querySelector('footer button:last-child').onclick=()=>{
+      applied++
+      loaded(d.querySelector('img'))
+      d.getElementById('state').textContent='编辑封面'
+      d.querySelector('[role=dialog]').remove()
+    }
+  }
+  const result=await invoke('cover',{file:'data:image/png;base64,AAAA'})
+  assert.equal(result.ok,true,result.error)
+  assert.equal(applied,1)
+})
+
+test('Douyin importer trims spaces and refuses anchor marks, leaving literal URLs, soft breaks and code intact',async t=>{
+  const {invoke,w,editor}=fixture(t,dy)
+  const html='<blockquote><p>一<br>二</p></blockquote><p>看<a href="https://example.org/ref">表格</a></p><pre>if x:\n    f()</pre>'
+  const {hash}=await invoke('plan',{html})
+  w.DataTransfer=class{setData(k,v){this[k]=v}}
+  w.ClipboardEvent=class extends w.Event{constructor(type,p){super(type,p);this.clipboardData=p.clipboardData}}
+  editor.onpaste=e=>{
+    editor.innerHTML=e.clipboardData['text/html']
+    for(const c of editor.querySelectorAll('code'))c.textContent=c.textContent.trimStart()
+    for(const a of editor.querySelectorAll('a'))a.after('该文本类型暂不支持，请替换素材')
+  }
+  const result=await invoke('write',{html,hash})
+  assert.equal(result.ok,true,result.error)
+  assert.equal(editor.querySelectorAll('p').length,5)
+  assert.match(editor.textContent,/表格（https:\/\/example.org\/ref）/)
+  assert.equal((await invoke('verify',{html,hash,count:0})).ok,true)
+})
+
+test('Douyin reload pads marked runs repeatedly and serializes blank code lines as empty blocks',async t=>{
+  const {input,editor,invoke}=fixture(t,dy)
+  const html='<p><strong>甲</strong>乙<em>丙</em>丁</p><pre>if x:\n\n    return 1</pre>'
+  const {hash}=await invoke('plan',{html})
+  input.value=title
+  const body='<p><strong>甲</strong> 乙 <em>丙</em>  丁</p><p>if x:</p><p><br></p><p>    return 1</p>'
+  const data={html,hash,count:0,url:dy}
+  editor.innerHTML=body
+  assert.equal((await invoke('verify',data)).ok,true)
+  assert.equal((await invoke('resume',data)).inserted,0)
+  for(const edited of [body.replace('    return',' return'),body.replace('<p><br></p>',''),body.replace('if x','if  x'),body.replace('甲','<a href="https://example.org/">甲</a>')]){
+    editor.innerHTML=edited
+    assert.match((await invoke('resume',data)).error,/原稿排版或链接有变化/)
+    assert.match((await invoke('verify',data)).error,/缩进或链接不符/)
+  }
 })

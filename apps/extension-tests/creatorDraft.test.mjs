@@ -77,6 +77,25 @@ test('X only reuses one exact, settled tab on explicit readback and requires the
   assert.deepEqual([created,activated],[[],[]])
 })
 
+test('Douyin prepares a late summary before writing the title and only reads on recovery',async t=>{
+  const calls=[]
+  const {actions}=mockBrowser(t,async (mode,tab,args)=>{
+    if(mode==='new')tab.url=dy
+    if(mode==='plan')return {url:dy,pictures:[],hash:'hash'}
+    if(mode===article.title){
+      calls.push(args)
+      return {matches:true}
+    }
+    return {ok:true,url:dy}
+  })
+  const data={...article,platform:'douyin',excerpt:'简介'}
+  await creatorDraft(data,noop)
+  await creatorDraft({...data,verifyOnly:true},noop)
+  assert.ok(actions.indexOf(article.title)<actions.indexOf('write'))
+  assert.equal(actions.filter(step=>step==='write').length,1)
+  assert.deepEqual(calls.map(args=>args.slice(1)),[true,'verify','verify'].map(mode=>[article.title,'简介',mode]))
+})
+
 for(const [platform,url] of [['douyin',dy],['x',x]]){
   test(platform+' requires fresh readback before returning a draft, never re-creates it on retry',async t=>{
     let ok=false
@@ -216,7 +235,7 @@ test('OSChina uses first-party upload and private Markdown draft routes only',as
   const user=(await request('account')).id
   const image=await request('image',{data:'data:image/png;base64,AQID',index:1})
   const content='![封面]('+image.src+')\n\n## 标题\n\n'+article.markdown
-  const id=(await request('save',{user,content,title:article.title})).id
+  const id=(await request('save',{user,content,title:article.title,excerpt:'简短说明'})).id
   assert.equal(id,'456')
   assert.equal((await request('publish',{})).wrongPage,true)
   assert.deepEqual(calls.map(c=>new URL(c.url).pathname),[
@@ -224,8 +243,62 @@ test('OSChina uses first-party upload and private Markdown draft routes only',as
   ])
   assert.equal(calls[1].options.body.get('file').size,3)
   const body=JSON.parse(calls[2].options.body)
+  assert.equal(body.summary,'简短说明')
   assert.equal(body.privacy,true)
   assert.equal(body.user,23)
   assert.equal(body.contentType,1)
   assert.equal(body.content,'![封面](https://static.oschina.net/p.png)\n\n## 标题\n\n内容')
+})
+
+test('X cold verification reloads only the recorded URL and never invokes Write again',async t=>{
+  let reads=0
+  const {created,db,actions}=mockBrowser(t,async mode=>{
+    assert.equal(mode,'verify')
+    return reads++?{ok:true,url:x}:{error:'X 长文编辑器未就绪，未找到标题和正文输入框'}
+  })
+  db['creator:x:article-1']={url:x,title:article.title,hash:'hash'}
+  await creatorDraft({...article,platform:'x',verifyOnly:true},noop)
+  assert.deepEqual(actions,['verify','verify'])
+  assert.ok(created.every(tab=>!tab.active&&tab.url===x))
+})
+
+test('Douyin resumes an interrupted image on its exact draft once without replaying text',async t=>{
+  const marker='linkgoasset'+'f'.repeat(32)
+  const before={createImageBitmap:globalThis.createImageBitmap,FileReader:globalThis.FileReader}
+  t.after(()=>{for(const [k,v] of Object.entries(before))if(v===undefined)delete globalThis[k];else globalThis[k]=v})
+  globalThis.createImageBitmap=async()=>({width:512,height:512,close(){}})
+  globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,AA==';this.onload()}}
+  const {created,actions}=mockBrowser(t,async(mode,tab)=>{
+    if(mode==='new')tab.url=dy
+    if(mode==='plan'||mode==='resume')return {url:dy,hash:'h',pictures:[marker],offsets:[0],inserted:mode==='resume'?1:0,hasText:mode==='resume'}
+    if(mode==='picture')return {error:'抖音 第 1 处图片未上传完成（已读到 1 张，图位 1 个）'}
+    return {ok:true,url:dy}
+  })
+  await creatorDraft({...article,platform:'douyin',images:[{marker,source:'data:image/png;base64,AA=='}]},noop)
+  assert.deepEqual(actions,['new','plan','write','picture','resume','save','verify'])
+  assert.ok(created.slice(1).every(tab=>!tab.active&&tab.url===dy))
+})
+
+test('Douyin only reloads a known pre-write media stall and fills the resumed summary once',async t=>{
+  let reads=0
+  const intro=[]
+  const {created,db,actions}=mockBrowser(t,async(mode,tab,args)=>{
+    if(mode==='resume'&&!reads++)return {error:'抖音 草稿中的配图仍在加载，已停止填写'}
+    if(mode==='resume')return {url:dy,hash:'h',pictures:[],hasText:true}
+    if(mode===article.title)intro.push(args[3])
+    return {ok:true,url:dy,matches:true}
+  })
+  db['creator:douyin:article-1']={url:dy,title:article.title,hash:'h'}
+  await creatorDraft({...article,platform:'douyin',repair:true,excerpt:'已填标题的稿件'},noop)
+  assert.deepEqual(actions,['resume','resume',article.title,'save','verify',article.title])
+  assert.deepEqual(intro,[false,'verify'])
+  assert.ok(created.every(tab=>!tab.active&&tab.url===dy))
+})
+
+test('Douyin never repeats a failed save even if the error mentions pending images',async t=>{
+  const {db,actions}=mockBrowser(t,async mode=>mode==='resume'?{url:dy,hash:'h',pictures:[],hasText:true}:
+    {error:'抖音 草稿中的配图仍在加载，已停止填写'})
+  db['creator:douyin:article-1']={url:dy,title:article.title,hash:'h'}
+  await assert.rejects(creatorDraft({...article,platform:'douyin',repair:true},noop),/核对草稿箱/)
+  assert.deepEqual(actions,['resume','save'])
 })

@@ -50,6 +50,46 @@ function longArticle(t,read){
   return {article,store,modes,events,send:(verifyOnly,repair=false)=>socialDraft({...article,verifyOnly,repair},()=>{})}
 }
 
+test('XHS continues a stalled fresh paste once from its own pending receipt',async t=>{
+  const receipt={uid:'same',hash:'v2:sample',imageCount:2}
+  const run=longArticle(t,(mode,saved)=>{
+    if(mode==='write')return {...receipt,interrupted:true,message:'平台仍在上传',inserted:1}
+    if(mode==='repair'){
+      assert.deepEqual(saved,{...receipt,inserted:1,pending:true})
+      return {...receipt,ready:true,insertedNow:1}
+    }
+    return {...receipt,opened:true}
+  })
+  assert.deepEqual(await run.send(false),{mediaId:'local-red1'})
+  assert.deepEqual(run.modes,['write','repair','recover'])
+})
+
+test('InfoQ continues the persisted suffix and never pastes the body twice',async t=>{
+  const store={},tabs=new Map(),calls=[],url='https://xie.infoq.cn/draft/42'
+  let id=0
+  globalThis.chrome={
+    tabs:{create:async opts=>{tabs.set(++id,opts.url);return {id}},get:async i=>({url:tabs.get(i)}),remove:async i=>tabs.delete(i)},
+    storage:{local:{get:async()=>store,set:async values=>Object.assign(store,values)}},
+    scripting:{executeScript:async({func,args,target})=>{
+      if(func.name==='enterInfoq'){tabs.set(target.tabId,url);return [{result:{ok:true}}]}
+      if(func.name==='prepareToutiaoHtml')return [{result:args[0]}]
+      assert.equal(func.name,'editRich')
+      assert.equal(tabs.get(target.tabId),url)
+      calls.push(args[1])
+      if(args[1]==='write')return [{result:{error:'InfoQ 第 1/2 张图片未确认上传或位置（图片状态未稳定），请核对草稿箱'}}]
+      if(calls.length===2)return [{result:{error:'重开草稿后已确认尾部配图（1/2），请核对草稿箱'}}]
+      if(args[1]==='repair')assert.deepEqual(args[4],{url,imagesOnly:true,suffix:1})
+      return [{result:{ok:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const article={platform:'infoq',taskId:'info1',title:'两图',html:'<img src="abc"><p>中段</p><img src="abc">',
+    images:[{marker:'abc',source:'data:image/png;base64,AA=='}]}
+  assert.deepEqual(await socialDraft(article,()=>{}),{url})
+  assert.deepEqual(calls,['write','verify','repair','verify'])
+  assert.equal(tabs.size,0)
+})
+
 test('XHS checks expired image slots without source files and never repairs without a receipt',async t=>{
   const run=longArticle(t,mode=>{
     assert.equal(mode,'recover')

@@ -75,7 +75,7 @@ export async function creatorPage(platform,mode,data){
           const action=articleAction()
           if(!action){firstSeen=undefined;return}
           firstSeen??=Date.now()
-          if(Date.now()-firstSeen>=1000)return action
+          if(Date.now()-firstSeen>=2400&&document.readyState!=='loading')return action
         })
         if(!create){
           if(x&&/Premium|订阅/.test(document.querySelector('main')?.innerText||''))fail(denied)
@@ -122,9 +122,13 @@ export async function creatorPage(platform,mode,data){
     const form=await until(()=>{
       if(!editorPath())return
       const input=all(document,x?'input[aria-label="Article Title"],textarea[aria-label="Article Title"],input[placeholder="Add a title"],textarea[name="Article Title"],textarea[placeholder="Add a title"],textarea[placeholder*="标题"],textarea[placeholder="タイトルを追加"],textarea[placeholder="제목 추가"]':
-        'input[placeholder*="标题"],textarea[placeholder*="标题"]').find(visible)
+        'input[placeholder*="标题"],textarea[placeholder*="标题"]').find(el=>visible(el)&&
+          !el.closest('[hidden],[aria-hidden=true],[inert]')&&!el.disabled&&!el.readOnly&&
+          !/副标题|搜索|查找|subtitle|search/i.test([el.placeholder,el.getAttribute('aria-label')].join(' ')))
       const editor=all(document,x?'[contenteditable]:not([contenteditable=false])[aria-label="Article body" i],[contenteditable=true][aria-placeholder="Start writing" i],.public-DraftEditor-content[contenteditable=true],.DraftEditor-root [contenteditable=true],[data-testid=articleEditor] [contenteditable=true]':
-        '.tiptap[contenteditable=true],.ProseMirror[contenteditable=true]').find(visible)
+        '.tiptap[contenteditable=true],.ProseMirror[contenteditable=true]').find(el=>visible(el)&&
+          !el.closest('[hidden],[aria-hidden=true],[inert],.cm-editor,.CodeMirror')&&
+          !/摘要|简介|副标题|搜索|summary|subtitle|description/i.test([el.getAttribute('aria-label'),el.dataset.placeholder].join(' ')))
       formIssue=input?'未找到正文输入框':editor?'未找到标题输入框':'未找到标题和正文输入框'
       return input&&editor&&{input,editor}
     })
@@ -175,7 +179,7 @@ export async function creatorPage(platform,mode,data){
     // Compare the converted document, independent of Draft.js / ProseMirror's
     // wrappers. Image offsets alone deliberately ignore whitespace, but code
     // indentation, line boundaries, headings and link targets must survive.
-    function layout(root){
+    function layout(root,emptyLines){
       const lines=[],links=[]
       let line='',level=0
       const flush=()=>{
@@ -198,6 +202,15 @@ export async function creatorPage(platform,mode,data){
           (node.matches('.public-DraftStyleDefault-header-one')?1:node.matches('.public-DraftStyleDefault-header-two')?2:0)
         const block=heading||node.matches('div,p,li,pre,blockquote,[data-block=true]')
         if(block)flush()
+        if(emptyLines&&node.matches('[data-block=true],p,.public-DraftStyleDefault-block')&&
+          !node.parentElement?.closest('[data-block=true]')&&!normalize(node.textContent)&&
+          !node.querySelector('img,figure,video,[contenteditable=false]')&&
+          (node.querySelector('br')||node.textContent.length>0)){
+          // A placeholder at an image boundary or at the end of the
+          // editor is not a code spacer. Restore only expected blank rows.
+          if(emptyLines===true||emptyLines[lines.length]?.[1]===' ')lines.push([0,' '])
+          return
+        }
         const parent=level
         if(heading)level=Number(heading)
         if(node.matches('a[href]')){
@@ -221,12 +234,66 @@ export async function creatorPage(platform,mode,data){
     // X adds a stock search anchor to literal code such as "$x$". Only
     // accept that exact decoration if removing it restores the original
     // signature. Changed URLs, missing links and code whitespace still fail.
-    async function matchesLayout(actual,expectedHash){
+    async function matchesLayout(actual,expectedHash,source){
       if(await digest(actual)===expectedHash)return true
+      if(!x&&source){
+        // Douyin inserts spaces around marked runs on reload. Only allow
+        // extra spaces at a source markup boundary, never inside code.
+        if(await digest(layout(source))!==expectedHash||actual.links.length)return false
+        const copy=source.cloneNode(true)
+        const sep='\uE000'
+        if(copy.textContent.includes(sep))return false
+        for(const mark of all(copy,'strong,em,b,i,s,del,sub,sup,span,code')){
+          if(mark.closest('pre')||mark.parentElement?.childNodes.length===1)continue
+          mark.before(sep)
+          mark.after(sep)
+        }
+        const want=layout(copy)
+        if(want.links.length)return false
+        // Keep empty paragraphs only where the source has an empty
+        // code line. Other empty blocks are image slots or a trailing caret.
+        const withEmpty=editor.cloneNode(true)
+        for(const p of all(withEmpty,'p')){
+          if(!normalize(p.textContent)&&!p.querySelector('img')&&!p.closest(controls))p.textContent='\u00a0'
+        }
+        const equal=(line,value)=>{
+          const chunks=line.split(sep)
+          let i=0
+          for(const [j,chunk] of chunks.entries()){
+            if(!chunk)continue
+            while(j&&i&&value[i]===' '&&!value.startsWith(chunk,i))i++
+            if(!value.startsWith(chunk,i))return false
+            i+=chunk.length
+          }
+          return i===value.length
+        }
+        const rows=layout(withEmpty).lines
+        let i=0
+        for(const [h,s] of want.lines){
+          if(s.trim())while(i<rows.length&&!rows[i][1].trim())i++
+          if(rows[i]?.[0]!==h||!equal(s,rows[i][1]))return false
+          i++
+        }
+        return rows.slice(i).every(([,s])=>!s.trim())
+      }
       if(!x)return false
-      const links=actual.links.filter(([, ,text,href])=>
-        !/^\$[a-zA-Z]{1,10}$/.test(text)||href!=='https://x.com/search?q='+encodeURIComponent(text))
-      return links.length<actual.links.length&&await digest({...actual,links})===expectedHash
+      // X reserves H1 for its article title. The editor may serialize both
+      // body levels one rank lower. Only a whole-document match is valid.
+      const variants=[actual]
+      if(editor.querySelector('[data-block=true],.public-DraftStyleDefault-block,p br')){
+        const withBlanks=layout(editor,source?layout(source).lines:true)
+        if(withBlanks.lines.length>actual.lines.length)variants.push(withBlanks)
+      }
+      for(const item of variants){
+        const links=item.links.filter(([, ,text,href])=>
+          !/^\$[a-zA-Z]{1,10}$/.test(text)||href!=='https://x.com/search?q='+encodeURIComponent(text))
+        const shifted=item.lines.every(([h])=>!h||h===2||h===3)&&item.lines.some(([h])=>h===3)
+        for(const list of links.length<item.links.length?[item.links,links]:[item.links]){
+          if(await digest({lines:item.lines,links:list})===expectedHash)return true
+          if(shifted&&await digest({lines:item.lines.map(([h,s])=>[h?h-1:0,s]),links:list})===expectedHash)return true
+        }
+      }
+      return false
     }
     const coverControl=()=>x?button(/^(add photos or video|add (?:a )?cover(?: image| photo)?|添加照片或视频|添加封面图片|添加封面)$/i):
       all(document,'div,span,button').find(el=>!el.children.length&&visible(el)&&label(el)==='点击上传封面图')
@@ -266,11 +333,17 @@ export async function creatorPage(platform,mode,data){
       const pending=all(editor,imageSelector).filter(img=>!loaded(img)&&!img.closest('[data-emoji]'))
       for(const img of pending)if(img.loading==='lazy')img.loading='eager'
       const anchors=blocks.length>pics.length?blocks:pending
-      if(anchors.length)anchors[scrollIndex++%anchors.length].scrollIntoView?.({block:'center',behavior:'instant'})
+      if(anchors.length){
+        const anchor=anchors[Math.floor(scrollIndex++/(x?3:1))%anchors.length]
+        anchor.scrollIntoView?.({block:'center',behavior:'instant'})
+        if(!x)window.dispatchEvent(new Event('resize'))
+      }
       return pics
     }
+    const emptyBody=()=>!cleanText(editor)&&!images(editor).length&&!mediaBlocks().length&&
+      !editor.querySelector('figure,video,audio,iframe,table,pre,[data-upload-id],[data-type=image],img:not(.ProseMirror-separator):not([role=presentation])')
     const blank=()=>{
-      if(input.value.trim()||cleanText(editor)||images(editor).length)return false
+      if(input.value.trim()||!emptyBody())return false
       if(!data.requireBlank)return true
       // Never infer a destination from a generic "Untitled" list item. The
       // exact selected draft must still be empty after the editor hydrates.
@@ -278,7 +351,95 @@ export async function creatorPage(platform,mode,data){
       return all(document,'a[href]').some(a=>visible(a)&&a.origin===origin&&a.pathname===location.pathname&&
         /^(Untitled\b|无标题|未命名)/i.test(label(a)))
     }
-    function prepare(legacy=false){
+    // Neither editor has a table or a disclosure block. Materialize their
+    // contents in reading order before the plain-text offsets are recorded.
+    function expandBlocks(root){
+      const doc=root.ownerDocument
+      function paragraphs(parent){
+        const blocks=[]
+        let p
+        for(const node of [...parent.childNodes]){
+          if(node.nodeType===1&&node.matches('p,div,ul,ol,blockquote,pre,hr,h1,h2,table')){
+            blocks.push(node)
+            p=null
+          }else{
+            if(!p){
+              if(node.nodeType===3&&!node.textContent.trim())continue
+              p=doc.createElement('p')
+              blocks.push(p)
+            }
+            p.append(node)
+          }
+        }
+        return blocks
+      }
+      for(const block of all(root,'details,table').reverse()){
+        if(block.tagName==='DETAILS'){
+          for(const title of all(block,':scope > summary')){
+            const p=doc.createElement('p'),strong=doc.createElement('strong')
+            strong.append(...title.childNodes)
+            p.append(strong)
+            title.replaceWith(p)
+          }
+          block.replaceWith(...paragraphs(block))
+          continue
+        }
+        const rows=[]
+        const occupied=[]
+        for(const [index,tr] of [...block.rows].entries()){
+          const row=[]
+          let column=0,previous=-1
+          for(const cell of tr.cells){
+            while(occupied[column]>index)column++
+            const blocks=paragraphs(cell)
+            if(!blocks.length)blocks.push(doc.createElement('p'))
+            if(cell.tagName==='TH')for(const p of blocks){
+              if(p.tagName!=='P')continue
+              const strong=doc.createElement('strong')
+              strong.append(...p.childNodes)
+              p.append(strong)
+            }
+            // A cell may itself contain a paragraph per line. Join only
+            // adjacent text boundaries, never emit a separator on its own.
+            const first=blocks[0],last=row.at(-1)
+            if(column&&first.tagName==='P'){
+              const divider=' ｜ '.repeat(previous<0?column:column-previous)
+              if(last?.tagName==='P'){
+                last.append(divider,...first.childNodes)
+                blocks.shift()
+              }else first.prepend(divider)
+            }
+            row.push(...blocks)
+            previous=column
+            const width=Math.min(64,cell.colSpan)
+            for(let j=0;j<width;j++){
+              occupied[column++]=cell.rowSpan?index+cell.rowSpan:block.rows.length
+            }
+          }
+          rows.push(...row)
+        }
+        block.replaceWith(...rows)
+      }
+    }
+    // Both uploaders insert block media. Split a mixed paragraph before
+    // building the plan, so the next text run cannot jump ahead of the photo.
+    function separatePhotos(root){
+      for(const image of images(root)){
+        const p=image.closest('p')
+        if(!p||p.closest('pre')||!p.textContent.trim())continue
+        const range=root.ownerDocument.createRange()
+        range.selectNodeContents(p)
+        range.setEndBefore(image)
+        const before=p.cloneNode(false)
+        before.append(range.extractContents())
+        const slot=p.cloneNode(false)
+        slot.append(image)
+        if(before.textContent.trim()||before.querySelector('img,br'))p.before(before)
+        p.before(slot)
+        if(!p.textContent.trim()&&!p.querySelector('img,br'))p.remove()
+      }
+    }
+    function prepare(legacy=false,keepLinks=false,classic=legacy){
       // Markdown renderers append a newline after the closing paragraph.
       const root=new DOMParser().parseFromString(x?data.html:data.html.trim(),'text/html').body
       const placement=data.coverPlacement||(data.cover?(coverControl()?'native':'firstImage'):undefined)
@@ -306,7 +467,8 @@ export async function creatorPage(platform,mode,data){
           }
         }
       }
-      for(const table of all(root,'table')){
+      if(!classic)expandBlocks(root)
+      else for(const table of all(root,'table')){
         const rows=all(table,'tr').map(tr=>{
           const p=root.ownerDocument.createElement('p')
           for(const [i,cell] of [...tr.cells].entries()){
@@ -329,6 +491,19 @@ export async function creatorPage(platform,mode,data){
         pre.replaceWith(...lines)
       }
       if(!x&&!legacy){
+        // A soft break inside a quote collapses on Douyin. Split it into
+        // two paragraphs while retaining inline styling on either side.
+        if(!keepLinks)for(const br of all(root,'p br').reverse()){
+          const p=br.closest('p')
+          if(!p||p.closest('pre'))continue
+          const tail=root.ownerDocument.createRange()
+          tail.selectNodeContents(p)
+          tail.setStartAfter(br)
+          const next=p.cloneNode(false)
+          next.append(tail.extractContents())
+          br.remove()
+          p.after(next)
+        }
         // Douyin can drop lists, rules and nested quotes at paste time.
         // Keep every item as editable paragraphs, including task glyphs.
         for(const quote of all(root,'blockquote').reverse()){
@@ -404,6 +579,13 @@ export async function creatorPage(platform,mode,data){
         for(const row of all(root,'[data-list-line]'))row.removeAttribute('data-list-line')
       }
       if(!x&&!legacy){
+        // Douyin rejects link marks, inserting an unsupported-material
+        // warning into the document. Keep the address as editable text.
+        if(!keepLinks)for(const link of all(root,'a[href]')){
+          const href=link.getAttribute('href').trim()
+          const suffix=/^https?:\/\//i.test(href)&&href!==link.textContent.trim()?'（'+href+'）':''
+          link.replaceWith(...link.childNodes,suffix)
+        }
         for(const rule of all(root,'hr')){
           const p=document.createElement('p')
           p.textContent='——'
@@ -411,7 +593,20 @@ export async function creatorPage(platform,mode,data){
         }
         for(const task of all(root,'.md-check'))task.replaceWith(task.textContent)
       }
+      if(!classic)separatePhotos(root)
       return {root,placement}
+    }
+    function pasteMarkup(root){
+      if(x)return root.innerHTML
+      // Guard leading spaces from the importer's paragraph trim.
+      const copy=root.cloneNode(true)
+      for(const p of all(copy,'p')){
+        if(!/^\u00a0/.test(p.textContent))continue
+        const first=p.firstElementChild
+        if(first?.matches('code')&&first===p.firstChild)first.prepend('\u200b')
+        else p.prepend('\u200b')
+      }
+      return copy.innerHTML
     }
     if(mode==='plan'||mode==='write'||mode==='resume'){
       if(mode!=='write')await pause(2200)
@@ -420,7 +615,9 @@ export async function creatorPage(platform,mode,data){
         if(!await until(()=>{
           const pics=loadMedia()
           return pics.length>=mediaBlocks().length&&pics.every(loaded)
-        },30000))fail(name+' 草稿中的配图仍在加载，已停止填写')
+        },x?30000:Math.min(90000,30000+mediaBlocks().length*3500))){
+          fail(name+' 草稿中的配图仍在加载，已停止填写（已读到 '+images(editor).filter(loaded).length+'/'+mediaBlocks().length+' 张）')
+        }
       }
       const resuming=mode==='resume'||data.resume
       if(!correctId())fail(name+' 草稿编号不符')
@@ -430,13 +627,16 @@ export async function creatorPage(platform,mode,data){
       let hash=await signature(root,expected)
       if(resuming&&data.hash&&data.hash!==hash){
         // A pre-upgrade draft must match its original layout on resume.
-        const legacy=prepare(true)
-        const prior=description(legacy.root)
-        const priorHash=await signature(legacy.root,prior)
-        if(data.hash===priorHash||data.hash===await digest(prior)){
-          root=legacy.root
-          expected=prior
-          hash=priorHash
+        for(const old of [false,true]){
+          const priorRoot=prepare(old,false,true).root
+          const prior=description(priorRoot)
+          const priorHash=await signature(priorRoot,prior)
+          if(data.hash===priorHash||data.hash===await digest(prior)){
+            root=priorRoot
+            expected=prior
+            hash=priorHash
+            break
+          }
         }
       }
       if(!expected.text)fail(name+' 长文缺少正文文字')
@@ -445,15 +645,53 @@ export async function creatorPage(platform,mode,data){
       const plan={hash,url:canonical(),offsets:expected.offsets,pictures:images(root).map(img=>img.getAttribute('src')),coverPlacement:placement}
       if(mode==='plan')return plan
       if(mode==='resume'&&data.hash&&!data.hash.startsWith('v2:'))plan.legacyHash=await digest(expected)
+      if(!x&&mode==='resume'&&data.hash?.startsWith('v2:')&&hash!==data.hash&&data.url&&input.value===data.title){
+        const original=prepare(false,true).root
+        const old=description(original)
+        const notice='该文本类型暂不支持，请替换素材'
+        const links=all(original,'a[href]')
+        const current=layout(editor)
+        const before=layout(original)
+        const folded=original.cloneNode(true)
+        for(const br of all(folded,'p br')){
+          const next=br.nextSibling
+          if(next?.nodeType===3)next.data=next.data.replace(/^\s+/,'')
+          br.replaceWith(' ')
+        }
+        const normalizeLines=lines=>lines.map(([h,s])=>[h,s.replaceAll(notice,'').trimEnd()]).filter(([,s])=>s)
+        const cleanList=lines=>normalizeLines(lines).map(([h,s])=>[h,s.replace(/(\S) +(?=\S)/g,'$1')])
+        const sameLines=lines=>JSON.stringify(cleanList(current.lines))===JSON.stringify(cleanList(lines))
+        const unchanged=()=>!images(editor).length&&!mediaBlocks().length&&
+          editor.textContent.includes(notice)&&cleanText(editor).replaceAll(notice,'')===old.text&&
+          JSON.stringify(layout(editor))===JSON.stringify(current)
+        if(links.length&&await signature(original,old)===data.hash&&unchanged()&&
+          current.lines.every(([,line])=>!line.includes(notice)||line.split(notice).length<=links.length+1)&&
+          (sameLines(before.lines)||sameLines(layout(folded).lines))&&
+          current.links.every(entry=>before.links.some(expected=>JSON.stringify(entry)===JSON.stringify(expected)))){
+          const api=editor.editor
+          if(api?.view?.dom!==editor||typeof api.commands?.setContent!=='function')fail('抖音外链需转换为纯文本，未修改原稿')
+          check()
+          const body=root.cloneNode(true)
+          for(const img of images(body))img.remove()
+          api.commands.setContent(pasteMarkup(body),true)
+          if(!await until(()=>cleanText(editor)===expected.text,4000))fail('抖音未确认外链转换，已停止填写')
+          check()
+          plan.legacyHash=data.hash
+        }else{
+          fail('抖音旧稿内容或排版有变化，已停止填写')
+        }
+      }
       if(hash!==data.hash&&(!plan.legacyHash||plan.legacyHash!==data.hash))fail('写入前稿件发生变化')
       if(resuming){
         const actual=description(editor)
         const inserted=actual.offsets.length
         const sameTitle=input.value===data.title
-        const canFillEmpty=x&&data.url&&!actual.text&&!inserted&&(!input.value||sameTitle)&&(!data.requireBlank||blank())
+        const canFillEmpty=x&&data.url&&emptyBody()&&(!input.value||sameTitle)&&(!data.requireBlank||blank())
         if(!canFillEmpty&&(!sameTitle||actual.text!==expected.text||inserted>expected.offsets.length||
           actual.offsets.some((n,i)=>n!==expected.offsets[expected.offsets.length-inserted+i])))fail('原稿内容或图片位置有变化，已停止填写')
-        if(!canFillEmpty&&!await matchesLayout(layout(editor),await digest(layout(root))))fail('原稿排版或链接有变化，已停止填写')
+        if(!canFillEmpty&&!await matchesLayout(layout(editor),await digest(layout(root)),root)){
+          fail('原稿排版或链接有变化，已停止填写')
+        }
         if(mode==='resume')return {...plan,hasText:!!actual.text,inserted,hasCover:coverLoaded()}
         if(!canFillEmpty)fail('已保留编辑器原有内容')
       }else if(!blank())fail('写入前稿件发生变化')
@@ -463,24 +701,29 @@ export async function creatorPage(platform,mode,data){
         el.dispatchEvent(new Event('change',{bubbles:true}))
       }
       set(input,data.title)
-      if(!x&&data.excerpt){
-        const summary=document.querySelector('input[placeholder*="摘要"],textarea[placeholder*="摘要"]')
-        if(summary&&!summary.value)set(summary,Array.from(data.excerpt).slice(0,30).join(''))
-      }
       await pause(300)
       check()
+      if(!emptyBody())fail(name+' 正文已变化，已停止填写')
       for(const img of images(root))img.remove()
       const transfer=new DataTransfer()
-      transfer.setData('text/html',root.innerHTML)
+      const markup=pasteMarkup(root)
+      transfer.setData('text/html',markup)
       if(x)transfer.setData('text/plain',[...root.children].map(el=>el.textContent).join('\n\n'))
       editor.focus()
+      check()
+      if(!emptyBody())fail(name+' 正文已变化，已停止填写')
       const event=new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true})
       const view=!x&&(editor.editor?.view||editor.pmViewDesc?.view)
-      if(view?.dom===editor&&typeof view.pasteHTML==='function')view.pasteHTML(root.innerHTML,event)
-      else editor.dispatchEvent(event)
+      const native=view?.dom===editor&&typeof view.pasteHTML==='function'
+      const declined=native?view.pasteHTML(markup,event)===false:editor.dispatchEvent(event)
       if(!await until(()=>cleanText(editor)===expected.text,4500)){
         check()
-        if(!x&&!cleanText(editor)&&editor.editor?.commands?.setContent)editor.editor.commands.setContent(root.innerHTML,true)
+        // Only retry an explicitly declined paste on the same empty document.
+        // A pending upload can leave the DOM text empty for several seconds.
+        const doc=view?.state?.doc
+        if(!x&&declined&&!event.defaultPrevented&&emptyBody()&&view?.dom===editor&&editor.editor?.view===view&&
+          doc?.childCount===1&&doc.firstChild?.type.name==='paragraph'&&doc.firstChild.content?.size===0&&
+          typeof editor.editor.commands?.setContent==='function')editor.editor.commands.setContent(markup,true)
         if(!await until(()=>cleanText(editor)===expected.text,3500)){
           const current=cleanText(editor)
           let at=0
@@ -488,6 +731,7 @@ export async function creatorPage(platform,mode,data){
           fail(name+' 未完整接收长文正文（第 '+(at+1)+' 字起不同，已接收 '+current.length+'/'+expected.text.length+' 字），尚未插图')
         }
       }
+      check()
       return {ok:true}
     }
     if(mode==='cover'||mode==='picture'){
@@ -508,11 +752,11 @@ export async function creatorPage(platform,mode,data){
           ctx.fillStyle='white'
           ctx.fillRect(0,0,canvas.width,canvas.height)
           ctx.drawImage(bitmap,(canvas.width-w)/2,(canvas.height-h)/2,w,h)
-          source=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.94))
+          source=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'))
           if(!source)fail('抖音封面转换失败')
         }finally{bitmap.close()}
       }
-      const file=new File([source],(mode==='cover'?'cover':'picture-'+(data.index+1))+'.'+source.type.split('/')[1],{type:source.type})
+      const file=new File([source],(mode==='cover'?'cover':'picture-'+(data.index+1))+'.'+(!x&&source.type==='image/jpeg'?'jpg':source.type.split('/')[1]),{type:source.type})
       const transfer=new DataTransfer()
       transfer.items.add(file)
       const choose=control=>{
@@ -533,22 +777,39 @@ export async function creatorPage(platform,mode,data){
         if(!picker)return false
         picker.value=''
         picker.files=transfer.files
-        picker.dispatchEvent(new Event('input',{bubbles:true}))
+        if(x)picker.dispatchEvent(new Event('input',{bubbles:true}))
         picker.dispatchEvent(new Event('change',{bubbles:true}))
         return true
       }
       if(mode==='cover'){
         const control=coverControl()
+        if(!x&&control){
+          control.scrollIntoView?.({block:'center',behavior:'instant'})
+          await pause(600)
+          check()
+        }
         if(!control||!choose(control))fail(name+' 未找到独立封面上传控件')
-        let stable=0,appliedAt=0
+        let stable=0,appliedAt=0,cropOpened=0
         const done=await until(()=>{
           check()
           const cropHeader=x&&document.getElementById('modal-header')
           const editingMedia=cropHeader&&/edit media|编辑媒体|编辑图片|编辑照片/i.test(label(cropHeader))
-          const dialog=editingMedia?cropHeader.closest('[role=dialog]')||document:
-            all(document,'[role=dialog],.semi-modal,[class*=modal i],[class*=crop i]').find(el=>visible(el)&&/裁剪|编辑封面|编辑图片|edit media|crop/i.test(el.innerText||''))
-          if(dialog&&Date.now()-appliedAt>2500){
-            const apply=x?button(/^(apply|应用|套用)$/i,dialog):
+          // The editor may show “编辑封面” on the saved thumbnail as well.
+          // Resolve the crop footer via its own replace action, never a
+          // page-level save control or an unrelated preview image.
+          const replace=!x&&button(/^\+?\s*替换封面$/)
+          let footer=replace?.parentElement
+          while(footer&&footer!==document.body&&!footer.contains(editor)&&!button(/^完成$/,footer))footer=footer.parentElement
+          if(footer===document.body||footer?.contains(editor))footer=null
+          const dialog=footer||(editingMedia?cropHeader.closest('[role=dialog]')||document:
+            all(document,'[role=dialog],.semi-modal,[class*=modal i],[class*=crop i]').find(el=>visible(el)&&/裁剪|编辑封面|编辑图片|edit media|crop/i.test(el.innerText||'')))
+          // Douyin mounts the confirm control before the crop upload
+          // finishes. A second confirmation cancels the in-flight upload.
+          if(dialog&&!cropOpened)cropOpened=Date.now()
+          const busyCrop=!x&&dialog&&all(dialog,footer?'[aria-busy=true],[role=progressbar]':'[aria-busy=true],[role=progressbar],img').some(el=>
+            visible(el)&&(el.tagName!=='IMG'||!el.complete||!el.naturalWidth))
+          if(dialog&&(x?Date.now()-appliedAt>2500:!appliedAt&&!busyCrop&&Date.now()-cropOpened>=10500)){
+            const apply=footer?button(/^完成$/,footer):x?button(/^(apply|应用|套用)$/i,dialog):
               button(/^(应用|确定|完成|确认|保存裁剪|保存)$/i,dialog)||all(dialog,'span,div').find(el=>!el.childElementCount&&visible(el)&&/^(确定|完成|确认|保存裁剪)$/.test(label(el)))
             if(apply&&!apply.disabled){appliedAt=Date.now();apply.click()}
           }
@@ -557,20 +818,45 @@ export async function creatorPage(platform,mode,data){
           if(warning)fail(name+' '+label(warning))
           stable=!dialog&&coverLoaded()?stable+1:0
           return stable>=5
-        },45000)
+        },x?45000:75000)
         if(!done)fail(name+' 未确认独立封面，请核对草稿箱')
         return {ok:true}
       }
-      if(images(editor).length!==data.inserted)fail(name+' 现有配图数量发生变化，已停止插图')
+      const before=description(editor)
+      if(before.offsets.length!==data.inserted)fail(name+' 现有配图数量发生变化，已停止插图')
+      if(!Number.isSafeInteger(data.offset)||data.offset<0||data.offset>before.text.length)fail(name+' 无法确定配图位置')
+      // Insertion proceeds from the end. Check the whole remaining suffix,
+      // including on resume, before dispatching another native paste.
+      if(data.offsets&&(data.offsets[data.index]!==data.offset||data.offsets.length!==data.inserted+data.index+1||
+        before.offsets.some((n,i)=>n!==data.offsets[data.index+1+i])||
+        await digest({text:before.text,offsets:data.offsets})!==data.hash.split(':')[1]))fail(name+' 正文或图片位置已改变，已停止插图')
+      const unchanged=()=>{
+        check()
+        const now=description(editor)
+        if(now.text!==before.text||now.offsets.length!==before.offsets.length||
+          now.offsets.some((n,i)=>n!==before.offsets[i]))fail(name+' 正文或图片位置已改变，已停止插图')
+      }
+      const nextPhoto=before.offsets[0]===data.offset?images(editor)[0]:undefined
       editor.focus()
       const walker=document.createTreeWalker(editor,NodeFilter.SHOW_TEXT)
       const range=document.createRange()
       range.selectNodeContents(editor)
       range.collapse(false)
       let left=data.offset
-      while(walker.nextNode()){
+      // Equal text offsets are common for galleries. Use the next photo as
+      // the anchor, even when no text follows it. Draft.js normally inserts
+      // after the previous paragraph, except at the start of the document.
+      if(x&&data.offset===0){
+        range.setStart(editor,0)
+        range.collapse(true)
+      }else if(nextPhoto&&!x){
+        const block=nextPhoto.closest('[data-block=true],figure,[data-type=image],[contenteditable=false]')
+        range.setStartBefore(block&&block!==editor&&editor.contains(block)?block:nextPhoto)
+        range.collapse(true)
+        left=0
+      }else while(walker.nextNode()){
         const node=walker.currentNode
-        if(node.parentElement.closest('button,[role=button],[role=status],[aria-hidden=true]'))continue
+        if(node.parentElement.closest(controls))continue
         const length=normalize(node.data).length
         // Draft.js inserts a media block *after* the selected paragraph.
         // At a boundary keep the cursor on the preceding paragraph on X.
@@ -590,6 +876,11 @@ export async function creatorPage(platform,mode,data){
         selection.removeAllRanges()
         selection.addRange(range)
       }
+      if(!x){
+        const anchor=range.startContainer
+        const el=anchor.nodeType===Node.TEXT_NODE?anchor.parentElement:anchor
+        el.scrollIntoView?.({block:'center',behavior:'instant'})
+      }
       select()
       if(x){
         document.dispatchEvent(new Event('selectionchange'))
@@ -597,34 +888,51 @@ export async function creatorPage(platform,mode,data){
         editor.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'End'}))
       }
       await pause(350)
-      check()
+      unchanged()
       const toolbar=!x&&all(document,'[aria-label],[title],[data-tooltip]').find(el=>visible(el)&&
         /^(插入图片|图片|添加图片)$/.test(el.getAttribute('aria-label')||el.title||el.getAttribute('data-tooltip')||'')&&!editor.contains(el))
       if(!toolbar||!choose(toolbar)){
         const paste=new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true})
         const unhandled=editor.dispatchEvent(paste)
-        if(unhandled&&!images(editor).length&&!x&&!editor.editor?.isDestroyed){
-          const rect=range.getBoundingClientRect()
-          editor.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer,clientX:rect.left,clientY:rect.top}))
+        if(unhandled&&!x&&!data.inserted){
+          // A paste handler can start an async upload without cancelling
+          // the event. Never send a second file if it has started.
+          const started=()=>images(editor).length||mediaBlocks().length||
+            all(editor,'[role=progressbar],[aria-busy=true],[role=alert],[role=status]').some(visible)
+          if(!await until(started,1250)&&!started()&&!editor.editor?.isDestroyed){
+            unchanged()
+            const rect=range.getBoundingClientRect()
+            editor.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer,clientX:rect.left,clientY:rect.top}))
+          }
         }
       }
-      let stable=0
+      let stable=0,lastRemote='',remoteSince=0
       if(!await until(()=>{
         check()
         const pics=loadMedia()
         if(pics.length>data.inserted+1)fail('编辑器插入了多余的图片')
         const uploadStatus=x?'':all(editor,'[role=status],[role=alert],[aria-live],[contenteditable=false]')
           .filter(el=>visible(el)&&!el.closest('pre,code')).map(el=>el.innerText).join(' ')
-        const busy=all(editor,'[role=progressbar],[aria-busy=true]').some(visible)||
+        const busy=all(editor,'[role=progressbar],[aria-busy=true]').some(el=>visible(el)&&
+          !el.closest('[aria-hidden=true],[hidden]')&&getComputedStyle(el).visibility!=='hidden')||
           (x?/uploading|saving|上传中|正在保存/i.test(document.getElementById('detail-header')?.innerText||''):
             /上传中/.test(uploadStatus))
         if(/图片尺寸不符合要求|图片上传失败/.test(uploadStatus))fail('抖音未接受第 '+(data.index+1)+' 处图片，请核对图片尺寸')
-        stable=!busy&&pics.length===data.inserted+1&&pics.every(loaded)&&
+        // A completed upload can leave an indeterminate progress overlay.
+        // Only a stable set of decoded remote URLs can outlive that overlay.
+        // The independent reopen still verifies every image and offset.
+        const remote=!x&&pics.length===data.inserted+1&&pics.every(img=>loaded(img)&&/^https:\/\//.test(img.currentSrc||img.src))?
+          JSON.stringify(pics.map(img=>img.currentSrc||img.src)):''
+        if(remote!==lastRemote){lastRemote=remote;remoteSince=Date.now()}
+        const settled=remote&&Date.now()-remoteSince>=5000&&!/上传中/.test(uploadStatus)
+        stable=(!busy||settled)&&pics.length===data.inserted+1&&pics.every(loaded)&&
           (x||mediaBlocks().length>=pics.length)?stable+1:0
         return stable>=4
-      },48000))fail(name+' 第 '+(data.index+1)+' 处图片未上传完成（已读到 '+images(editor).filter(loaded).length+' 张）')
-      const firstOffset=description(editor).offsets[0]
+      },48000))fail(name+' 第 '+(data.index+1)+' 处图片未上传完成（已读到 '+images(editor).filter(loaded).length+' 张，图位 '+mediaBlocks().length+' 个）')
+      const after=description(editor),firstOffset=after.offsets[0]
       if(firstOffset!==data.offset)fail(name+' 第 '+(data.index+1)+' 处图片位置不符（'+firstOffset+'/'+data.offset+'）')
+      if(after.text!==before.text||before.offsets.some((n,i)=>after.offsets[i+1]!==n)||
+        nextPhoto&&images(editor)[0]===nextPhoto)fail(name+' 正文或配图顺序发生变化，已停止插图')
       return {ok:true}
     }
     if(mode!=='save'&&mode!=='verify')fail('未知的长文操作')
@@ -651,7 +959,7 @@ export async function creatorPage(platform,mode,data){
       if(data.coverPlacement==='native'&&!coverLoaded()){reason='封面尚未载入';return false}
       const hash=await signature(editor,description(editor),!data.hash?.startsWith('v2:'))
       const sameBody=hash.startsWith('v2:')&&hash.split(':')[1]===data.hash?.split(':')[1]
-      if(hash!==data.hash&&!(x&&sameBody&&await matchesLayout(layout(editor),data.hash.split(':')[2]))){
+      if(hash!==data.hash&&!(sameBody&&await matchesLayout(layout(editor),data.hash.split(':')[2],data.html?prepare().root:null))){
         reason=sameBody?'标题层级、换行、缩进或链接不符':'正文或图片位置不符'
         return false
       }
@@ -671,6 +979,20 @@ export async function creatorPage(platform,mode,data){
       }
       return true
     },45000)
+    if(!ready&&data.html&&reason==='标题层级、换行、缩进或链接不符'){
+      const original=layout(prepare().root)
+      const actual=layout(editor)
+      if(await digest(original)===data.hash.split(':')[2]){
+        const textDiff=original.lines.findIndex(([,line],i)=>actual.lines[i]?.[1]!==line)
+        const first=textDiff>=0?textDiff:original.lines.findIndex(([level],i)=>actual.lines[i]?.[0]!==level)
+        if(first>=0){
+          const describe=([level,value='']=[])=>'H'+(level||0)+' · '+value.length+' 字 · 缩进 '+(value.length-value.trimStart().length)
+          const ranks=[...new Set(actual.lines.map(([h])=>h).filter(Boolean))]
+          const mismatch=original.lines.findIndex(([,s],i)=>actual.lines[i]?.[1]!==s)
+          reason+='（第 '+(first+1)+' 行，'+describe(original.lines[first])+' → '+describe(actual.lines[first])+'，行数 '+actual.lines.length+'/'+original.lines.length+'，标题 '+ranks.join('/')+'，文字差异行 '+(mismatch+1)+'，链接 '+actual.links.length+'/'+original.links.length+'）'
+        }else reason+='（行数 '+actual.lines.length+'/'+original.lines.length+'，链接 '+actual.links.length+'/'+original.links.length+'）'
+      }
+    }
     if(!ready)fail(name+' '+reason+'，请核对草稿箱')
     check()
     if(mode==='verify'){

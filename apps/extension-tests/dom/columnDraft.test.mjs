@@ -55,11 +55,12 @@ test('Weibo uploads once, keeps large IDs intact, stores the checkpoint before s
     if(url.pathname.endsWith('/save')&&checkpoint===id){fields=body;return {code:'100000'}}
     throw Error('unexpected request')
   })
-  const saved=await columnDraft({...article,platform:'weibo',cover:'first'},()=>{},async value=>{checkpoint=value})
+  const saved=await columnDraft({...article,platform:'weibo',cover:'first',excerpt:'微博简介'},()=>{},async value=>{checkpoint=value})
   assert.equal(saved.url,columnLink('weibo',id))
   assert.equal(saved.coverPlacement,'native')
   assert.deepEqual(calls,['/interface/pic_upload.php','/article/v5/aj/editor/draft/create','/article/v5/aj/editor/draft/save'])
   assert.equal(fields.get('id'),id)
+  assert.equal(fields.get('summary'),'微博简介')
   assert.equal(fields.get('status'),'0')
   assert.equal(fields.get('save'),'1')
   assert.equal(fields.get('cover'),'https://wx3.sinaimg.cn/large/testphoto123.jpg')
@@ -98,11 +99,12 @@ test('Bilibili writes a column draft with headings, code and an uploaded image, 
     throw Error('unexpected')
   })
   const ids=[]
-  const result=await columnDraft({...article,platform:'bilibili',cover:'first'},()=>{},async id=>ids.push(id))
+  const result=await columnDraft({...article,platform:'bilibili',cover:'first',excerpt:'图文介绍'},()=>{},async id=>ids.push(id))
   assert.deepEqual(ids,['45'])
   assert.equal(result.url,columnLink('bilibili','45'))
   assert.equal(result.coverPlacement,'firstImage')
   assert.equal(fields.get('title'),article.title)
+  assert.equal(fields.get('summary'),'图文介绍')
   assert.equal(fields.get('content'),html.replace('first','https://i0.hdslb.com/bfs/article/demo.png'))
   assert.equal(calls.at(-1),'/x/article/creative/draft/addupdate')
   assert.equal(calls.length,4)
@@ -134,6 +136,93 @@ test('Bilibili readback accepts split code but not missing or misplaced article 
   assert.equal((await read()).matched,false)
   assert.deepEqual(calls,[])
 })
+
+for(const platform of ['weibo','bilibili']){
+  test(platform+' keeps merged cells and rejects unchanged text with a missing or shifted column on reopen',async t=>{
+    const wb=platform==='weibo'
+    const title=article.title
+    let content
+    const {calls}=page(t,platform,(_,body)=>{
+      content=body.get('content')
+      return wb?{code:'100000'}:{code:0,data:{aid:42}}
+    })
+    const url=wb?'https://wx3.sinaimg.cn/large/example.jpg':'https://i0.hdslb.com/bfs/article/demo.png'
+    const html='<table><tr><th colspan="2">比较</th></tr><tr><td rowspan="2">指标</td><td>左<img src="first"></td></tr>'+
+      '<tr><td>右</td></tr></table><p>末段</p>'
+    const result=await columnPage(platform,'save',{uid:'1234',id:'42',title,html,images:[['first',{url,fileId:'example'}]]})
+    assert.equal(result.error,undefined)
+    document.body.innerHTML='<input value="'+title+'"><div class="ProseMirror">'+content+'</div>'
+    const editor=document.querySelector('.ProseMirror')
+    assert.equal(editor.querySelector('th').colSpan,2)
+    assert.equal(editor.querySelector('td').rowSpan,2)
+    const read=async()=> (await columnPage(platform,'read',{title,html})).matched
+    assert.equal(await read(),true)
+    editor.querySelector('td').rowSpan=1
+    assert.equal(await read(),false)
+    editor.querySelector('td').rowSpan=2
+    const cells=editor.querySelectorAll('td')
+    cells[0].append(cells[1].firstChild)
+    assert.equal(await read(),false)
+    assert.equal(calls.length,1)
+  })
+
+  test(platform+' needs an independent title and consistent repeated picture slots',async t=>{
+    const {calls}=page(t,platform,()=>assert.fail('readback must not submit'))
+    const src=platform==='weibo'?'https://wx3.sinaimg.cn/large/abc.jpg':'https://i0.hdslb.com/bfs/article/abc.png'
+    const resized=platform==='weibo'?'https://wx1.sinaimg.cn/mw690/abc.jpg':src+'@1280w.webp'
+    const request={title:'同名',html:'<h1>同名</h1><p>插图</p><img src="a"><p>对比</p><img src="a">'}
+    const read=async()=> (await columnPage(platform,'read',request)).matched
+    document.body.innerHTML='<input type="search" value="同名"><input id="title"><div class="ProseMirror">'+
+      request.html.replace('src="a"','src="'+src+'"').replace('src="a"','src="'+resized+'"')+'</div>'
+    assert.equal(await read(),false)
+    const title=document.querySelector('#title')
+    title.value=request.title
+    title.style.display='none'
+    assert.equal(await read(),false)
+    title.style.display=''
+    assert.equal(await read(),true)
+    const image=document.querySelectorAll('img')[1]
+    image.src=resized.replace('abc','other')
+    assert.equal(await read(),false)
+    image.src=resized
+    Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:0}})
+    assert.equal(await read(),false)
+    assert.deepEqual(calls,[])
+  })
+
+  test(platform+' excludes hidden editors, toolbars, duplicate photos and changed native code indentation during readback',async t=>{
+    const {calls}=page(t,platform,()=>assert.fail('unexpected request'))
+    const address=location.href
+    const src=platform==='weibo'?'https://wx3.sinaimg.cn/large/real.jpg':'https://i0.hdslb.com/bfs/article/real.png'
+    const request={title:article.title,address,html:'<h2>开头</h2><p>插图</p><img src="a"><pre>if a:\n    run()</pre><p>末段</p>'}
+    const read=async()=> (await columnPage(platform,'read',request)).matched
+    const image='<img src="'+src+'">'
+    const content='<h2>开头</h2><p>插图</p><figure>'+image+'<figcaption>图一</figcaption></figure>'+
+      '<div class="code-toolbar"><pre><code>if <span>a:</span><br>    run()</code></pre><div class="toolbar">复制</div></div><p>末段</p>'
+    document.body.innerHTML='<input value="标题核对"><div class="ProseMirror"></div>'
+    const root=document.querySelector('div')
+    root.innerHTML=content+'<button>'+image+'</button>'
+    assert.equal(await read(),true)
+    root.innerHTML=content.replace('if <span>a:</span><br>    run()','<div>if a:</div><div>    run()</div>')
+    assert.equal(await read(),true)
+    for(const bad of [content+image,content.replace('    run()','run()'),content.replace('<br>',''),
+      content.replace('末段','<button>末段</button>'),content.replace('插图','<span role="status">插图</span>'),
+      content.replace(image,'<span aria-hidden="true">'+image+'</span>')]){
+      root.innerHTML=bad
+      assert.equal(await read(),false)
+    }
+    root.innerHTML=content
+    root.hidden=true
+    assert.equal(await read(),false)
+    root.hidden=false
+    document.querySelector('input').hidden=true
+    assert.equal(await read(),false)
+    document.querySelector('input').hidden=false
+    request.address=columnLink(platform,'900')
+    assert.equal(await read(),false)
+    assert.deepEqual(calls,[])
+  })
+}
 
 test('missing login, invalid upload responses and editor link mismatches cannot become successful drafts',async t=>{
   const {calls}=page(t,'bilibili',url=>url.pathname.endsWith('nav')?{code:-101}:{code:0,data:{}})

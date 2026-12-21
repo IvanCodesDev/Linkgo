@@ -7,6 +7,7 @@ import {editRich,enterInfoq,uploadedPictureCount} from '../../extension/socialDr
 import {saveLongArticle} from '../../extension/saveLongArticle.js'
 import {baijiahaoPage,baijiahaoDraft,draftCards} from '../../extension/baijiahaoDraft.js'
 import {startDelivery,deliveryStatus} from '../../extension/deliveryJobs.js'
+import {cyclingBody} from './cyclingBody.mjs'
 
 const title='街角流量观测'
 const url='https://xie.infoq.cn/draft/123'
@@ -432,7 +433,7 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false}={}){
     input.value=title
     editor.innerHTML=html.replace(/<img[^>]+>/g,'')
   }
-  const repair=()=>call(editRich,'infoq','repair',title,html,{url,imagesOnly:true})
+  const repair=(options={})=>call(editRich,'infoq','repair',title,html,{url,imagesOnly:true,...options})
   const verify=()=>call(editRich,'infoq','verify',title,html,{url})
   return {files,editor,loadDraft,repair,verify,run:()=>call(editRich,'infoq','write',title,html,{url}),saves:()=>saves}
 }
@@ -713,6 +714,39 @@ test('InfoQ checks all 16 saved images without waiting for a hidden tab to paint
   assert.match((await verify()).error,/解码未完成（0\/16）/)
 })
 
+test('InfoQ visits a lazy placeholder once and restores scroll without accepting a temporary preview',async t=>{
+  const {w,editor,call}=fixture(t,url)
+  const html='<p>段落</p><img src="https://example.org/image.png">'
+  const scroll=w.document.createElement('div')
+  scroll.className='scroll-area'
+  editor.before(scroll)
+  scroll.append(editor)
+  scroll.scrollTop=212
+  let visits=0,clicks=0
+  w.document.querySelector('button').onclick=()=>clicks++
+  const verify=()=>call(editRich,'infoq','verify',title,html,{url})
+  for(const action of ['load','blob','stalled','changed']){
+    editor.innerHTML='<p>段落</p><img src="https://example.org/transparent.gif" data-src="https://example.org/image.png">'
+    const img=editor.querySelector('img')
+    let size=1
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{get:()=>size},naturalHeight:{get:()=>size}})
+    img.scrollIntoView=()=>{
+      visits++
+      scroll.scrollTop=900
+      if(action==='changed')w.history.replaceState({},'','/draft/456')
+      if(action==='stalled')return
+      size=500
+      img.src=action==='blob'?'blob:temporary':img.dataset.src
+    }
+    const result=await verify()
+    if(action==='load')assert.equal(result.ok,true,result.error)
+    else assert.match(result.error,action==='changed'?/地址已变化/:/配图尚未载入/)
+    assert.equal(scroll.scrollTop,212)
+  }
+  assert.equal(visits,4)
+  assert.equal(clicks,0)
+})
+
 test('InfoQ refuses a draft changed during image decoding',async t=>{
   const {editor,call}=fixture(t,url)
   editor.innerHTML='<p>示例</p><img src="https://example.com/p.png">'
@@ -845,6 +879,107 @@ test('XHS repair rejects changed content, missing images and shifted image slots
   assert.deepEqual(stats,{saves:0,transactions:0})
 })
 
+test('XHS stops before saving when an upload changes code indentation but not the words',async t=>{
+  const {w,editor,call}=fixture(t,red)
+  const html='<h2>示例</h2><pre><code>if count:\n    print(count)</code></pre>'
+  editor.innerHTML=html
+  let saves=0
+  w.document.querySelector('button').onclick=()=>saves++
+  const tick=w.setTimeout
+  w.setTimeout=(cb,ms)=>{
+    editor.querySelector('code').textContent='if count:\nprint(count)'
+    tick(cb,ms)
+  }
+  assert.match((await call(saveLongArticle,title,html,false)).error,/正文已改变/)
+  assert.equal(saves,0)
+})
+
+for(const platform of ['infoq','xiaohongshu'])test(platform+' preserves a late draft during focus, ignoring subtitle, summary and stale editor controls',async t=>{
+  const {w,editor,call}=fixture(t,platform==='infoq'?url:red)
+  const input=w.document.querySelector('input')
+  input.value=''
+  w.document.body.insertAdjacentHTML('afterbegin','<input placeholder="搜索标题"><input placeholder="副标题">'+
+    '<div aria-hidden="true"><div class="ProseMirror" contenteditable="true">旧页面</div></div>'+
+    '<div aria-label="简介" class="ProseMirror" contenteditable="true">保留简介</div>')
+  w.DataTransfer=class{setData(){}}
+  w.fetch=async()=>Response.json({data:{userId:'author'}})
+  let pastes=0
+  editor.onfocus=()=>{editor.innerHTML='<figure data-upload-id="1"></figure>'}
+  editor.onpaste=()=>pastes++
+  const result=await call(editRich,platform,'write',title,'<p>正文</p>',platform==='infoq'?{url}:null)
+  assert.match(result.error,/标题或正文已变化/)
+  assert.deepEqual([...w.document.querySelectorAll('input')].map(el=>el.value),['','',title])
+  assert.ok(editor.querySelector('figure'))
+  assert.equal(pastes,0)
+})
+
+for(const platform of ['infoq','xiaohongshu'])test(platform+' checks the cycling sample and adjacent photos in source order, including the last group and the cover',async t=>{
+  for(const [complex,ignoreSelection] of [[true,false],[false,false],[false,true]]){
+    const info=platform==='infoq'
+    const {w,editor,call}=fixture(t,info?url:red)
+    w.document.querySelector('input').value=''
+    const image=i=>'<img src="data:image/png;base64,'+btoa(String(i))+'">'
+    const source=complex?cyclingBody(platform):'<p>'+image(1)+image(2)+'</p><p>开头</p><p>'+image(3)+image(4)+image(5)+'</p><p>末段</p>'+image(6)+image(7)
+    w.TextEncoder=TextEncoder
+    w.HTMLElement.prototype.scrollIntoView=()=>{}
+    Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
+    w.fetch=async u=>u.startsWith('data:')?new Response(new Blob(['A'],{type:'image/png'})):Response.json({data:{userId:'author'}})
+    w.DataTransfer=class{
+      items=[]
+      constructor(){this.items.add=f=>this.items.push(f)}
+      setData(type,value){this[type]=value}
+    }
+    w.ClipboardEvent=class extends w.Event{constructor(type,p){super(type,p);this.clipboardData=p.clipboardData}}
+    let saves=0
+    const button=w.document.querySelector('button')
+    button.textContent='保存草稿'
+    button.onclick=()=>saves++
+    editor.onpaste=event=>{
+      const file=event.clipboardData.items[0]
+      if(!file){editor.innerHTML=event.clipboardData['text/html'];return}
+      const image=w.document.createElement('img')
+      image.src='https://example.org/'+file.name
+      Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+      if(ignoreSelection)editor.append(image)
+      else w.getSelection().getRangeAt(0).insertNode(image)
+    }
+    const result=await call(editRich,platform,'write',title,source,info?{url}:null)
+    if(ignoreSelection){
+      assert.match(result.error,/相邻图片顺序/)
+      assert.equal(saves,0)
+    }else{
+      assert.equal(info?result.ok:result.ready,true,result.error)
+      assert.deepEqual([...editor.querySelectorAll('img')].map(img=>img.src),
+        Array.from({length:complex?13:7},(_,i)=>'https://example.org/article-'+(i+1)+'.png'))
+      if(complex){
+        assert.match(editor.textContent,/LG17H-Z/)
+        assert.match(editor.textContent,/# \$x\$ 是代码注释/)
+        assert.equal(saves,info?1:0)
+        // Reconstruct the document from saved HTML in a new tab. No input
+        // callbacks, previous selection, image objects or editor state survive.
+        const fresh=fixture(t,info?url:red)
+        fresh.w.TextEncoder=TextEncoder
+        Object.defineProperty(fresh.w.crypto,'subtle',{value:crypto.subtle})
+        fresh.w.fetch=async()=>Response.json({data:{userId:'author'}})
+        fresh.w.document.querySelector('button').setAttribute('aria-label',title+' 编辑')
+        fresh.editor.innerHTML=editor.innerHTML
+        for(const img of fresh.editor.querySelectorAll('img')){
+          Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+          img.decode=async()=>{}
+        }
+        const read=await fresh.call(editRich,platform,info?'verify':'recover',title,source,info?{url}:null)
+        assert.equal(info?read.ok:read.opened,true,read.error)
+        if(!info)assert.equal(read.imageCount,13)
+        const last=fresh.editor.querySelectorAll('img')[12]
+        fresh.editor.prepend(last)
+        const moved=await fresh.call(editRich,platform,info?'verify':'recover',title,source,info?{url}:null)
+        assert.ok(moved.error)
+        assert.equal(fresh.editor.firstChild,last)
+      }
+    }
+  }
+})
+
 test('XHS stops on partial upload and resumes only the missing files of an unchanged suffix',async t=>{
   const {w,editor,call}=fixture(t,red)
   const doc=w.document
@@ -929,6 +1064,32 @@ test('XHS stops on partial upload and resumes only the missing files of an uncha
   assert.equal((await verify()).opened,true)
 })
 
+test('XHS rechecks a remounted editor and stops if a different title appears during decoding',async t=>{
+  const {w,editor,call}=fixture(t,red)
+  const input=w.document.querySelector('input')
+  w.fetch=async()=>Response.json({data:{userId:'u'}})
+  w.TextEncoder=TextEncoder
+  Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
+  w.document.querySelector('button').setAttribute('aria-label',title+' 编辑')
+  const source='<p>示例</p><img src="https://example.org/test.png">'
+  const tick=w.setTimeout
+  const current=editor.cloneNode()
+  current.innerHTML=source
+  const img=current.querySelector('img')
+  Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+  w.setTimeout=(cb,ms)=>tick(()=>{
+    if(ms===200&&editor.isConnected)editor.replaceWith(current)
+    cb()
+  },ms)
+  const check=()=>call(editRich,'xiaohongshu','recover',title,source)
+  const result=await check()
+  assert.equal(result.opened,true,result.error)
+  assert.equal(current.isConnected,true)
+  let decodes=0
+  img.decode=async()=>{if(++decodes===2)input.value='用户切换的稿件'}
+  assert.match((await check()).error,/未能稳定显示|已变化/)
+})
+
 test('XHS fresh tab waits for lazy images and rejects 0/13, 12/13, or mismatched title/body',async t=>{
   const {w,editor,call}=fixture(t,red)
   w.fetch=async()=>Response.json({data:{userId:'u'}})
@@ -957,4 +1118,37 @@ test('XHS fresh tab waits for lazy images and rejects 0/13, 12/13, or mismatched
   assert.match((await check(receipt)).error,/正文与本次稿件不一致/)
   card.setAttribute('aria-label','别的草稿 编辑')
   assert.match((await check(receipt)).error,/未找到本次/)
+})
+
+test('XHS rehydrates failed opaque local image references at verified offsets',async t=>{
+  const {save,seen,nodes,editor,stats,urls}=xhs(t)
+  for(const [i,n] of nodes.entries()){
+    n.attrs.src='local-image-'+i
+    n.attrs.originUrl=''
+    editor.querySelectorAll('img')[i].removeAttribute('src')
+  }
+  const result=await save()
+  assert.equal(result.staged,true,result.error)
+  assert.deepEqual(stats,{saves:1,transactions:1})
+  assert.deepEqual(seen.map(([,attrs])=>attrs.src),urls)
+})
+
+test('InfoQ only resumes a verified image suffix and preserves all previously saved nodes',async t=>{
+  const {editor,loadDraft,repair,verify,files,saves}=strippedInfo(t)
+  loadDraft()
+  const tail=Array.from(editor.querySelectorAll('p')).slice(-6).filter(p=>!p.textContent).map(p=>{
+    const img=editor.ownerDocument.createElement('img')
+    img.src='https://example.org/a.png'
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:840},naturalHeight:{value:400}})
+    p.append(img)
+    return img
+  })
+  assert.match((await verify()).error,/已确认尾部配图（3\/13）/)
+  assert.match((await repair({suffix:2})).error,/原稿已变化/)
+  assert.equal(files.length,0)
+  const result=await repair({suffix:3})
+  assert.equal(result.ok,true,result.error)
+  assert.equal(files.length,10)
+  assert.equal(saves(),1)
+  assert.deepEqual([...editor.querySelectorAll('img')].slice(-3),tail)
 })

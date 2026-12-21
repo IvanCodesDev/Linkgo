@@ -14,7 +14,10 @@ export async function saveLongArticle(title,html,repair,insertedNow=0){
       for(const control of copy.querySelectorAll('[role=status],button,[role=button]'))control.remove()
       return copy
     }
-    const outline=el=>JSON.stringify([...el.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(n=>[n.tagName,normalize(n.textContent)]))
+    // Code whitespace is significant even when the editor's plain text
+    // and all heading labels still match.
+    const outline=el=>JSON.stringify([...el.querySelectorAll('h1,h2,h3,h4,h5,h6,pre')].map(n=>[n.tagName,
+      n.tagName==='PRE'?n.textContent.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').replace(/\n$/,''):normalize(n.textContent)]))
     const sourceText=normalize(source.textContent),sourceOutline=outline(source)
     const matches=()=>{
       if(!input?.isConnected||input.value!==title||!editor?.isConnected)return false
@@ -63,11 +66,30 @@ export async function saveLongArticle(title,html,repair,insertedNow=0){
         if(repair&&i>=insertedNow&&displayed.length===slots.length&&isLoaded(displayed[i]))continue
         const fields=['src','url','originUrl','originalUrl','previewUrl','localUrl','imageUrl','originalSrc']
         const temporary=fields.filter(key=>typeof attrs[key]==='string'&&attrs[key].startsWith('blob:'))
-        if(!temporary.length)continue
+        // A previously uploaded node may still reference an expired
+        // remote preview. Never touch a working image in the old suffix.
+        const failed=repair&&i>=insertedNow&&displayed.length===slots.length&&
+          displayed[i].complete&&!isLoaded(displayed[i])
+        const localRef=typeof attrs.src==='string'&&attrs.src&&!/^(?:https:\/\/|data:image\/)/i.test(attrs.src)
+        if(localRef&&!temporary.includes('src'))temporary.push('src')
+        if(!temporary.length&&!failed)continue
         const original=images[i].getAttribute('src')
         if(!/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(original))throw new Error('小红书原图不可用，请核对草稿箱')
         const remote=fields.map(key=>attrs[key]).find(value=>typeof value==='string'&&/^https:\/\//i.test(value))
-        for(const key of temporary)attrs[key]=remote||original
+        if(failed){
+          const broken=displayed[i].getAttribute('src')
+          const matches=fields.filter(key=>attrs[key]&&attrs[key]===broken)
+          // On a failed load the renderer may clear the DOM src. In an
+          // explicit repair use the sole source attribute at this exact slot.
+          const sources=fields.filter(k=>typeof attrs[k]==='string'&&/^(?:https:|blob:|data:image)/.test(attrs[k]))
+          if(!matches.length&&sources.length===1)matches.push(sources[0])
+          if(!matches.length&&!sources.length&&Object.hasOwn(attrs,'src')&&
+            (!attrs.src||typeof attrs.src==='string'))matches.push('src')
+          if(!matches.length){
+            throw Error('小红书配图未就绪，未匹配失效地址，请核对草稿箱')
+          }
+          for(const key of matches)attrs[key]=original
+        }else for(const key of temporary)attrs[key]=remote||original
         tr.setNodeMarkup(pos,undefined,attrs,node.marks)
       }
       if(tr.docChanged)view.dispatch(tr)
@@ -99,6 +121,8 @@ export async function saveLongArticle(title,html,repair,insertedNow=0){
       }
       throw new Error('小红书已执行暂存，未收到草稿卡片，请核对草稿箱')
     }
-    throw new Error('小红书配图未就绪，已停止暂存，请核对草稿箱')
+    const count=cleanImages().length
+    const detail=count!==images.length?'图片节点 '+count+'/'+images.length:'可用图片 '+cleanImages().filter(isLoaded).length+'/'+images.length
+    throw new Error('小红书配图未就绪（'+detail+'），已停止暂存，请核对草稿箱')
   }catch(error){return {error:error.message||'小红书暂存失败，请核对草稿箱'}}
 }
