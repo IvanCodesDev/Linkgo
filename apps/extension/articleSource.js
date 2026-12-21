@@ -38,6 +38,24 @@ export function captureArticle(platform,expectedUrl){
 
   const inert=document.createElement('template').content.ownerDocument
   const body=inert.importNode(root,true)
+  // Copy only the visible state of article checklists, never form fields.
+  // The live checked property can differ from the initial HTML attribute.
+  const boxes=root.querySelectorAll('input[type="checkbox"]')
+  body.querySelectorAll('input[type="checkbox"]').forEach((box,i)=>{
+    if(!box.closest('li,[role="listitem"],[data-type="taskItem"]')||box.closest('pre,code,[hidden],form'))return
+    const mark=inert.createElement('span')
+    mark.setAttribute('role','checkbox')
+    mark.setAttribute('aria-checked',String(boxes[i].checked))
+    box.replaceWith(mark)
+  })
+  // currentSrc is a property of the live page. A detached copy loses
+  // the browser's choice of a PICTURE source or a responsive variant.
+  const originals=root.querySelectorAll('img')
+  const selected=new WeakMap()
+  body.querySelectorAll('img').forEach((img,i)=>{
+    const current=originals[i]?.currentSrc
+    if(current&&/^(?:https?):\/\//i.test(current))selected.set(img,current)
+  })
   // CSDN adds an invisible SVG next to the author's paragraphs. The cloned
   // tree has no stylesheets, so check visibility on the original elements.
   const svgs=root.querySelectorAll('svg')
@@ -47,17 +65,58 @@ export function captureArticle(platform,expectedUrl){
     if(css.display==='none'||css.visibility==='hidden'||css.width==='0px'||css.height==='0px')copies[i].remove()
   }
   // Recover authored math before removing MathJax / KaTeX display layers.
-  for(const formula of body.querySelectorAll('.katex, mjx-container, [data-formula], .MathJax_Preview + .MathJax')){
-    if(formula.closest('pre,code'))continue
-    const tex=formula.querySelector('annotation[encoding="application/x-tex"]')?.textContent||formula.getAttribute('data-formula')
-    if(!tex)continue
-    const display=formula.closest('.katex-display,.MathJax_Display,[display="true"],[display="block"]')
-    const delimiter=display?'$$':'$'
-    formula.replaceWith(delimiter+tex.trim()+delimiter)
+  function writeMath(node,value,display){
+    let tex=value.trim()
+    if(!tex)return
+    if(/^(?:\$\$[\s\S]+\$\$|\\\[[\s\S]+\\\])$/.test(tex)){node.replaceWith(tex);return}
+    if(/^\$[^$]+\$$/.test(tex))tex=tex.slice(1,-1)
+    if(/^\\\(.+\\\)$/.test(tex)){node.replaceWith(tex);return}
+    const protect=tex.includes('$')||/^\d/.test(node.nextSibling?.textContent||'')
+    node.replaceWith(display||tex.includes('\n')?'$$'+tex+'$$':protect?'\\('+tex+'\\)':'$'+tex+'$')
   }
   for(const script of body.querySelectorAll('script[type^="math/tex"]')){
-    const delimiter=script.type.includes('display')?'$$':'$'
-    script.replaceWith(delimiter+script.textContent.trim()+delimiter)
+    if(script.closest('pre,code')||!script.textContent.trim())continue
+    const output=script.previousElementSibling
+    if(output?.matches('.MathJax,.MathJax_Display,mjx-container,.mjx-chtml')&&
+      (script.previousSibling===output||!script.previousSibling?.textContent?.trim()))output.remove()
+    writeMath(script,script.textContent,script.type.includes('display'))
+  }
+  // Keep only inert presentation nodes when no authored TeX is present.
+  // Studio uses the same conversion as paste before comparing the text.
+  const mathElements=new WeakSet()
+  const vocabulary=new Set('math mrow mi mo mn mtext msub msup msubsup mfrac msqrt mroot mstyle munder mover munderover mfenced mtable mtr mtd'.split(' '))
+  for(const formula of body.querySelectorAll('.katex,mjx-container,.MathJax_Display,.MathJax,[data-formula],[data-tex],[data-latex],math')){
+    if(!body.contains(formula)||mathElements.has(formula)||formula.closest('pre,code'))continue
+    // A container can group independent expressions with prose between
+    // them. Let each child be read instead of treating the first as all.
+    if(formula.localName!=='math'&&formula.querySelectorAll('math').length>1){
+      formula.replaceWith(...formula.childNodes)
+      continue
+    }
+    const math=formula.localName==='math'?formula:formula.querySelector('math')
+    const tex=formula.querySelector('annotation[encoding="application/x-tex" i],annotation[encoding="application/x-latex" i]')?.textContent||
+      formula.getAttribute('data-formula')||formula.getAttribute('data-tex')||formula.getAttribute('data-latex')||math?.getAttribute('alttext')
+    const display=(math||formula).closest('.katex-display,.MathJax_Display,[display="true"],[display="block"]')
+    if(tex?.trim()){writeMath(formula,tex,display);continue}
+    if(!math)continue
+    const nodes=[math,...math.querySelectorAll('*')]
+    if(nodes.some(el=>!vocabulary.has(el.localName))){
+      const src=math.getAttribute('altimg')
+      if(!src)return {error:'正文包含无法完整还原的公式，请从原文复制公式或配图'}
+      const image=inert.createElement('img')
+      image.setAttribute('src',src)
+      image.alt='数学公式'
+      formula.replaceWith(image)
+      continue
+    }
+    for(const el of nodes){
+      mathElements.add(el)
+      for(const attr of el.getAttributeNames()){
+        if(!['mathvariant','linethickness','bevelled','open','close','separators'].includes(attr))el.removeAttribute(attr)
+      }
+    }
+    if(display)math.setAttribute('display','block')
+    if(formula!==math)formula.replaceWith(math)
   }
   const pageExtras=[
     'script,noscript,style,link,meta,base,template,form,button,textarea,input,select,nav,aside,footer,[hidden]',
@@ -67,6 +126,7 @@ export function captureArticle(platform,expectedUrl){
     '.toc-anchor:empty,.anchor:empty,[id^="js_share_"],#js_toobar3,#js_pc_qr_code'
   ]
   for(const el of body.querySelectorAll(pageExtras.join(','))){
+    if(el.matches('aside,footer')&&!el.hidden&&el.matches('.footnotes,[data-footnotes],[role="doc-endnotes"],[role="doc-footnote"]'))continue
     el.remove()
   }
   const first=body.firstElementChild
@@ -79,17 +139,22 @@ export function captureArticle(platform,expectedUrl){
     return {error:'正文含无法转换的矢量图或公式，请在工作台手动处理'}
   }
   for(const node of body.querySelectorAll('pre')){
-    for(const br of node.querySelectorAll('br'))br.replaceWith('\n')
-    const lines=node.querySelectorAll('ol > li')
+    // Studio resolves row boundaries for both capture and clipboard paste.
+    // Keep only the code's structural wrappers and text, not token styles.
+    for(const ui of node.querySelectorAll('button,.hljs-ln-numbers,.linenumber,.line-number,.code-copy-btn'))ui.remove()
     const codes=node.querySelectorAll(':scope > code')
-    const lang=[node,...codes].map(n=>n.getAttribute('data-lang')||
+    const lang=[node,...codes].map(n=>n.getAttribute('data-lang')||n.getAttribute('data-language')||
       /(?:^|\s)(?:language-|lang-|code-snippet__)([\w+#-]+)/.exec(n.className)?.[1]).find(Boolean)
-    const text=lines.length?Array.from(lines,line=>line.textContent).join('\n'):
-      codes.length>1?Array.from(codes,c=>c.textContent.replace(/\n$/,'')).join('\n'):node.textContent
-    const code=inert.createElement('code')
-    if(lang&&/^[\w+#-]{1,40}$/.test(lang))code.className='language-'+lang
-    code.textContent=text.replace(/\u00a0/g,' ').replace(/\r\n?/g,'\n')
-    node.replaceChildren(code)
+    if(lang&&/^[\w+#-]{1,40}$/.test(lang))node.dataset.language=lang
+    else node.removeAttribute('data-language')
+    for(const el of Array.from(node.querySelectorAll('*')).reverse()){
+      if(el.matches('br,div,p,ol,li,table,thead,tbody,tr,td,th,code'))continue
+      if(el.matches('.line,.code-line,.hljs-ln-line,.token-line,.cm-line,.CodeMirror-line,.view-line')){
+        const row=inert.createElement('div')
+        row.append(...el.childNodes)
+        el.replaceWith(row)
+      }else el.replaceWith(...el.childNodes)
+    }
   }
   for(const span of body.querySelectorAll('span[style]')){
     if(!span.textContent.trim()||span.closest('pre,code'))continue
@@ -103,11 +168,11 @@ export function captureArticle(platform,expectedUrl){
   }
   let count=0
   for(const img of body.querySelectorAll('img')){
-    if(img.getAttribute('width')==='1'&&img.getAttribute('height')==='1'&&!img.alt&&!img.hasAttribute('data-src')&&!img.hasAttribute('data-original')){img.remove();continue}
+    if(img.getAttribute('width')==='1'&&img.getAttribute('height')==='1'&&!img.alt&&!img.matches('[data-src],[data-original],[data-actualsrc],[data-lazy-src],[srcset],picture img')){img.remove();continue}
     count++
     let url
-    for(const attr of ['data-original','data-src','data-actualsrc','data-lazy-src','data-url','src']){
-      const src=img.getAttribute(attr)?.trim()
+    const sources=['data-original','data-src','data-actualsrc','data-lazy-src','data-url'].map(attr=>img.getAttribute(attr)?.trim())
+    for(const src of [...sources,selected.get(img),img.getAttribute('src')?.trim()]){
       if(!src)continue
       try{
         const candidate=new URL(src,location.href)
@@ -123,21 +188,78 @@ export function captureArticle(platform,expectedUrl){
     url.hash=''
     img.setAttribute('src',url.href)
   }
+  const destinations=new Map()
+  for(const el of body.querySelectorAll('[id],a[name]')){
+    const name=el.id||el.getAttribute('name')
+    if(name&&!destinations.has(name))destinations.set(name,el)
+  }
+  const referenced=new Map()
+  const page=new URL(location.href)
+  page.hash=''
   for(const a of body.querySelectorAll('a[href]')){
     let url
     try{url=new URL(a.getAttribute('href'),location.href)}catch{/* keep only the text */}
     if(!url||!['https:','http:'].includes(url.protocol)||url.username||url.password)a.removeAttribute('href')
-    else a.setAttribute('href',url.href)
+    else{
+      const hash=url.hash,original=url.href
+      url.hash=''
+      if(hash&&url.href===page.href){
+        try{
+          const target=destinations.get(decodeURIComponent(hash.slice(1)))
+          if(target){
+            if(!referenced.has(target))referenced.set(target,'section-'+(referenced.size+1))
+            a.setAttribute('href','#'+referenced.get(target))
+            continue
+          }
+        }catch{ /* Keep the original HTTPS link for malformed fragments. */ }
+      }
+      a.setAttribute('href',original)
+    }
   }
   if(!count&&!body.textContent.trim())return {error:'正文为空，请等待文章加载后重试'}
   // Keep a structural subset only. Studio sanitizes again after Markdown rendering.
-  const keep=new Set('P DIV SECTION ARTICLE FIGURE FIGCAPTION BR STRONG B EM I U UL OL LI BLOCKQUOTE H1 H2 H3 H4 H5 H6 DEL S HR PRE CODE DETAILS SUMMARY TABLE THEAD TBODY TR TH TD A IMG SPAN MARK SUP SUB'.split(' '))
-  const attrs={A:['href'],IMG:['src','alt'],CODE:['class'],OL:['start'],TH:['rowspan','colspan'],TD:['rowspan','colspan']}
+  const keep=new Set('P DIV SECTION ARTICLE FIGURE FIGCAPTION BR STRONG B EM I U UL OL LI BLOCKQUOTE H1 H2 H3 H4 H5 H6 DEL S HR PRE CODE KBD SAMP TT VAR INS DETAILS SUMMARY TABLE CAPTION THEAD TBODY TFOOT TR TH TD A IMG SPAN MARK SUP SUB'.split(' '))
+  const attrs={A:['href'],IMG:['src','alt'],CODE:['class'],PRE:['data-language'],OL:['start','reversed'],LI:['value'],TH:['rowspan','colspan'],TD:['rowspan','colspan']}
   for(const el of Array.from(body.querySelectorAll('*')).reverse()){
+    if(mathElements.has(el))continue
     if(!keep.has(el.tagName)){el.replaceWith(...el.childNodes);continue}
+    const codeRow=el.matches('span.line,span.code-line,span.hljs-ln-line,span.token-line,span.cm-line,span.CodeMirror-line,span.view-line')&&el.closest('code')
+    const language=el.matches('code')&&(el.getAttribute('data-lang')||el.getAttribute('data-language'))
+    // Keep only the layout keywords needed to reconstruct copied tables
+    // and line breaks. Never pass through the page's raw CSS or URLs.
+    const layout=[]
+    if(el.hasAttribute('style')){
+      const {display,whiteSpace,textAlign,fontWeight,fontStyle}=el.style
+      if(el.matches('span')&&/(?:^|,)\s*["']?(?:monospace|ui-monospace|consolas|menlo|monaco|courier new|sfmono-regular)["']?\s*(?:,|$)/i.test(el.style.fontFamily))layout.push('font-family:monospace')
+      if(el.matches('span')&&/^(?:sub|super)$/.test(el.style.verticalAlign))layout.push('vertical-align:'+el.style.verticalAlign)
+      if(/^(inline-table|table(?:-caption|-row|-cell|-(?:row|header|footer)-group)?)$/.test(display))layout.push('display:'+display)
+      if(/^(pre|pre-wrap|pre-line|break-spaces|normal|nowrap)$/.test(whiteSpace))layout.push('white-space:'+whiteSpace)
+      if(/^(left|center|right)$/.test(textAlign))layout.push('text-align:'+textAlign)
+      if(el.matches('td,th,div,section')){
+        if(/^(bold|[6-9]00)$/.test(fontWeight))layout.push('font-weight:'+fontWeight)
+        if(fontStyle==='italic')layout.push('font-style:italic')
+      }
+    }
     for(const attr of el.getAttributeNames()){
+      if(el.matches('li,ol,ul,div,span,section,article')){
+        const value=el.getAttribute(attr)
+        if(attr==='role'&&/^(list|listitem|checkbox|blockquote|grid|table|caption|rowgroup|row|columnheader|rowheader|cell|gridcell)$/.test(value))continue
+        if(attr==='aria-colindex'&&/^[1-9]\d{0,8}$/.test(value))continue
+        if((attr==='data-type'||attr==='data-node-type')&&/^table(Row|Cell|Header)?$/.test(value))continue
+        if(attr==='data-block-type'&&/^table([_-](row|cell))?$/.test(value))continue
+        if(/^(aria-)?(rowspan|colspan)$/.test(attr)&&/^\d{1,5}$/.test(value))continue
+        if(attr==='data-type'&&/^(orderedList|bulletList|taskList|taskItem|listItem)$/.test(value))continue
+        if((attr==='aria-checked'||attr==='data-checked')&&/^(true|false)$/.test(value))continue
+        if(attr==='aria-level'&&/^[1-9]\d*$/.test(value))continue
+        if(attr==='data-start'&&/^-?\d+$/.test(value))continue
+      }
+      if(attr==='align'&&/^(left|center|right)$/i.test(el.getAttribute(attr)))continue
       if(!attrs[el.tagName]?.includes(attr))el.removeAttribute(attr)
     }
+    if(layout.length)el.setAttribute('style',layout.join(';'))
+    if(codeRow)el.className='code-line'
+    if(language&&/^[\w+#-]{1,40}$/.test(language))el.setAttribute('data-language',language)
+    if(referenced.has(el))el.setAttribute('data-lg-target',referenced.get(el))
   }
   const walker=document.createTreeWalker(body,NodeFilter.SHOW_COMMENT)
   const comments=[]

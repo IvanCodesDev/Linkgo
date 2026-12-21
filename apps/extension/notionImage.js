@@ -1,7 +1,7 @@
 import {desktopImageUrl,isNotionMedia} from './notionAttachment.mjs'
 
 const hosts = ['app.notion.com','www.notion.so','notion.so','www.notion.com','notion.com']
-const signedHosts = new Set(['file.notion.so','secure.notion-static.com','prod-files-secure.s3.us-west-2.amazonaws.com',
+const signedHosts = new Set(['img.notionusercontent.com','file.notion.so','secure.notion-static.com','prod-files-secure.s3.us-west-2.amazonaws.com',
   's3.us-west-2.amazonaws.com','s3-us-west-2.amazonaws.com'])
 
 function downloadable(address){
@@ -85,8 +85,10 @@ export async function importNotionImage(address,id,spaceId){
     const source=downloadable(candidate)
     if(!source)continue
     try{
-      const res=await fetch(source.url,{credentials:source.auth?'include':'omit',redirect:'error',signal:AbortSignal.timeout(8000)})
-      if(!res.ok)continue
+      // Once Notion recycles a block, the page can no longer resolve it
+      // from a displayed image. Its /image endpoint redirects to the CDN.
+      const res=await fetch(source.url,{credentials:source.auth?'include':'omit',redirect:source.auth?'follow':'error',signal:AbortSignal.timeout(12000)})
+      if(!res.ok||res.redirected&&!isNotionMedia(new URL(res.url)))continue
       const blob=await res.blob()
       if(blob.type.startsWith('image/')&&blob.size>0&&blob.size<24*1024*1024)return {data:await dataUrl(blob)}
     }catch{ /* Try the next representation from this clipboard image. */ }

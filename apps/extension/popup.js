@@ -1,5 +1,6 @@
 import {articleSource,captureArticle} from './articleSource.js'
 import {openImport,lastStudio} from './sourceTransfer.js'
+import {notionPage} from './notionBridge.js'
 
 const title=document.querySelector('#title')
 const summary=document.querySelector('#summary')
@@ -22,6 +23,10 @@ function show(label,detail,action,run){
 async function scan(){
   try{
     const [tab]=await chrome.tabs.query({active:true,currentWindow:true})
+    if(notionPage(tab?.url)){
+      show('Notion 文章','点击文章右上角的 LinkGo，即可导入或选择平台分发。','打开工作台',async()=>chrome.tabs.create({url:await lastStudio()}))
+      return
+    }
     const source=articleSource(tab?.url)
     if(!source){
       show('从文章页导入','打开 CSDN 或微信公众号的已发表文章，再点 LinkGo 图标。','打开工作台',async()=>chrome.tabs.create({url:await lastStudio()}))

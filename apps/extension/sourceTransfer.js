@@ -15,7 +15,7 @@ export async function pruneSources(){
   if(expired.length)await session.remove(expired)
 }
 
-export async function openImport(article,origin=studioOrigin){
+export async function openImport(article,origin=studioOrigin,notion){
   if(origin!==studioOrigin&&origin!=='http://localhost:5176')throw new Error('工作台地址无效')
   await pruneSources()
   const ticket=crypto.randomUUID()
@@ -23,8 +23,10 @@ export async function openImport(article,origin=studioOrigin){
   // existing workbench where the user may still be editing another draft.
   const tab=await chrome.tabs.create({active:false,url:'about:blank'})
   try{
-    await chrome.storage.session.set({[key(tab.id)]:{article,ticket,origin,expires:Date.now()+lifetime}})
-    await chrome.tabs.update(tab.id,{active:true,url:origin+'/#import/'+ticket})
+    const binding=notion?{['notion-link:'+tab.id]:{...notion,ticket,origin}}:{}
+    await chrome.storage.session.set({[key(tab.id)]:{article,ticket,origin,expires:Date.now()+lifetime},...binding})
+    await chrome.tabs.update(tab.id,{active:!notion,url:origin+'/#import/'+ticket})
+    return ticket
   }catch{
     await discardSource(tab.id)
     await chrome.tabs.remove(tab.id).catch(()=>{})
