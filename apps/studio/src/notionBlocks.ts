@@ -3,7 +3,7 @@ type Block = {
   type:string, id:string, space_id?:string, properties?:Record<string,Run[]>, content?:string[],
   format?:{display_source?:string,block_icon?:string,table_block_column_order?:string[],table_block_header?:boolean}
 }
-type Entry = {blockId:string,blockSubtree:{block:Record<string,{value:Block}>}}
+type Entry = {blockId:string,blockSubtree?:{block?:Record<string,{value?:Block}>}}
 
 export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace:string){
   // Copy only the selected roots and their children, in Notion's document order.
@@ -12,7 +12,11 @@ export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace
     if(!Array.isArray(entries) || !entries.length)return
     const records=new Map<string,Block>()
     for(const entry of entries){
-      for(const [id,record] of Object.entries(entry.blockSubtree.block))records.set(id,record.value)
+      // A Notion selection can end with a bare blockId. Collect all usable
+      // attachment IDs first, even when the full tree needs an HTML fallback.
+      for(const [id,record] of Object.entries(entry?.blockSubtree?.block??{})){
+        if(record?.value?.id)records.set(id,record.value)
+      }
     }
     const doc=html.ownerDocument
     const visited=new Set<string>()
@@ -38,7 +42,12 @@ export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace
     }
     const imageBlocks=[...records.values()].filter(block=>block.type==='image')
     const htmlImages=Array.from(html.querySelectorAll('img'))
-    const attachmentBlocks=new Map(imageBlocks.map(block=>[block.properties?.source?.[0]?.[0],block]))
+    const attachmentBlocks=new Map<string,Block>()
+    for(const block of imageBlocks){
+      for(const src of [block.properties?.source?.[0]?.[0],block.format?.display_source]){
+        if(src)attachmentBlocks.set(src,block)
+      }
+    }
     for(const image of htmlImages){
       const block=attachmentBlocks.get(image.getAttribute('src')||'')
       if(block){
