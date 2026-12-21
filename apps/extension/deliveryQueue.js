@@ -15,7 +15,11 @@ export function createDeliveryQueue(limit){
     await new Promise(start=>{
       waiting.push({platform,start})
       next()
-      if(waiting.some(item=>item.start===start))report(30,'等待可用的编辑器')
+      if(waiting.some(item=>item.start===start)){
+        // A disconnected progress port must not reject the promise while
+        // its resolver is still queued. That would leak a running slot.
+        try{report(30,'等待可用的编辑器')}catch{/* Delivery is independent of the observer. */}
+      }
     })
     try{return await work()}
     finally{running.delete(platform);next()}
@@ -34,13 +38,23 @@ export function attemptOf(message){
 // A platform-issued ID can be recoverable without confirming the body yet.
 // A pre-submit marker must still be durable before contacting the platform.
 const volatileReceipts=new Map()
+// A read may now restore a temporary receipt to disk. Serialize only the
+// storage operations for that key so a slow restore cannot undo a later save.
+const operations=new Map()
+async function accessReceipt(key,work){
+  const previous=operations.get(key)
+  const current=previous?previous.then(work,work):work()
+  operations.set(key,current)
+  try{return await current}
+  finally{if(operations.get(key)===current)operations.delete(key)}
+}
 export function saveConfirmed(key,record){
   const result=record.result??record
-  return storeReceipt(key,record,!result.error&&!!(result.url||result.mediaId))
+  return accessReceipt(key,()=>storeReceipt(key,record,!result.error&&!!(result.url||result.mediaId)))
 }
 
-export function saveCheckpoint(key,record){
-  return storeReceipt(key,record,!!record.receiptId&&!!record.result?.error)
+export function saveCheckpoint(key,record,{durable=false}={}){
+  return accessReceipt(key,()=>storeReceipt(key,record,!durable&&!!record.receiptId&&!!record.result?.error))
 }
 
 async function storeReceipt(key,record,allowFallback){
@@ -49,7 +63,13 @@ async function storeReceipt(key,record,allowFallback){
     volatileReceipts.delete(key)
     // A later successful verification supersedes an earlier fallback
     // (including a draft that still carried a verification warning).
-    try{await chrome.storage.session?.remove?.(key)}catch{/* Durable copy is authoritative. */}
+    const session=chrome.storage.session
+    if(session?.remove)try{await session.remove(key)}
+    catch{
+      // Removing an old fallback can fail independently of a disk write.
+      // Prevent that older checkpoint from taking precedence on the next read.
+      try{await session.set({[key]:null})}catch{/* Check IDs again when reading. */}
+    }
     return
   }catch{
     if(!allowFallback)throw new Error('无法保存分发回执，请核对草稿箱')
@@ -62,18 +82,36 @@ async function storeReceipt(key,record,allowFallback){
   }catch{volatileReceipts.set(key,record)}
 }
 
-export async function readJobRecord(key){
+export function readJobRecord(key){
+  return accessReceipt(key,()=>readReceipt(key))
+}
+
+async function readReceipt(key){
   let saved,unavailable=false
   try{saved=(await chrome.storage.local.get(key))[key]}
   catch{unavailable=true}
   if(saved?.mediaId||saved?.result?.mediaId||saved?.result?.url&&!saved.result.verificationWarning)return saved
   // A missing pre-submit marker does not prove that a completed session
   // receipt has disappeared too. Check it before permitting another write.
-  if(volatileReceipts.has(key))return volatileReceipts.get(key)
-  try{
-    const backup=chrome.storage.session&&(await chrome.storage.session.get(key))[key]
-    if(backup)return backup
+  let backup=volatileReceipts.get(key)
+  if(!backup)try{
+    backup=chrome.storage.session&&(await chrome.storage.session.get(key))[key]
   }catch{unavailable=true}
+  if(backup){
+    // An interrupted cleanup must never redirect a pinned lookup to a
+    // different document, even if that stale record reports a success.
+    if(saved?.receiptId&&backup.receiptId&&saved.receiptId!==backup.receiptId)return saved
+    // A stale session entry must not make a possibly written document
+    // writable again. A confirmed pre-write failure restores the hash on disk.
+    if(backup.uploadHash){
+      if(unavailable)throw new Error('无法读取文档续传记录，请稍后核对原文档')
+      if(saved?.receiptId&&!saved.uploadHash)return saved
+    }
+    // Only promote when we know a newer local success is not being hidden
+    // by a read error. Reuse the existing fallback if the quota is still full.
+    if(!unavailable)await storeReceipt(key,backup,false).catch(()=>{})
+    return backup
+  }
   // A failed read never proves that a previous draft is absent.
   if(unavailable)throw new Error('无法读取分发回执，请核对草稿箱')
   return saved

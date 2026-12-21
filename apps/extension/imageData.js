@@ -20,9 +20,26 @@ async function fitUpload(blob,{maxBytes,minSide=0,formulaWidth=0}){
   }finally{image.close()}
 }
 
+// Only repeat a transient source read, within the original 30 second budget.
+async function readImage(source){
+  const signal=AbortSignal.timeout(30000)
+  const read=()=>fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal})
+  if(!/^https:/i.test(source))return read()
+  try{
+    const result=await read()
+    if(![408,502,503,504].includes(result.status)||result.headers?.has?.('retry-after'))return result
+    await result.body?.cancel().catch(()=>{})
+  }catch(error){
+    if(signal.aborted||error.name!=='TypeError')throw error
+  }
+  await new Promise(resolve=>setTimeout(resolve,400))
+  signal.throwIfAborted()
+  return read()
+}
+
 export async function imageData(source,options={}) {
   if (!/^(https:\/\/|data:image\/)/i.test(source)) throw new Error('图片地址无效')
-  const response = await fetch(source, {credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(30000)})
+  const response = await readImage(source)
   if (!response.ok) throw new Error('原图读取失败（HTTP ' + response.status + '）')
   let blob = await response.blob()
   if (!blob.type.startsWith('image/')) throw new Error('原图地址未返回图片')

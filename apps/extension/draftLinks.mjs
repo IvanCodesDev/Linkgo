@@ -5,7 +5,35 @@ const longId=/^[1-9]\d{0,24}$/
 const invalid='任务记录中缺少这篇文章的编辑地址'
 
 const tracked=new Set(['yuque','feishu','weibo','bilibili','primebot','toutiao','baijiahao','tencent','juejin'])
-export function tracksDraftId(platform){return tracked.has(platform)}
+export function usesBodyDigest(platform){return platform==='csdn'||platform==='huawei'||platform==='huaweidev'||platform==='googledev'||platform==='microsoft'||platform==='sohu'||platform==='netease'}
+export const sohuWriter='https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle'
+export const neteaseWriter='https://mp.163.com/subscribe_v4/index.html#/article-publish'
+const neteaseId=/^(?:id|docId|docid|articleId|articleid|draftId|draftid|postId)=(?!0+$)[A-Za-z0-9_-]{1,64}$/
+export function mediaEditor(platform,id){
+  if(typeof id!=='string')return
+  if(platform==='sohu'&&longId.test(id))return sohuWriter+'?contentStatus=2&id='+id
+  if(platform==='netease'&&neteaseId.test(id))return neteaseWriter+'?'+id
+}
+const huaweiDeveloperId=/^(?!0+$)\d{1,32}$/
+const googleTopic=/^[1-9]\d{23}$/
+const microsoftProof=/^[a-f0-9]{64}$/
+export function validDigestId(platform,id){
+  if(typeof id!=='string')return false
+  if(platform==='sohu'||platform==='netease')return !!mediaEditor(platform,id)
+  if(platform==='microsoft')return microsoftProof.test(id)
+  if(platform==='googledev')return googleTopic.test(id)
+  return (platform==='huaweidev'?huaweiDeveloperId:number).test(id)
+}
+export function microsoftBoard(value){
+  if(typeof value!=='string'||value.length>1024)return
+  try{
+    const url=new URL(value)
+    if(url.origin==='https://techcommunity.microsoft.com'&&!url.username&&!url.password&&
+      /^\/category\/[\w-]+\/discussions\/[\w-]+\/?$/i.test(url.pathname))
+      return url.origin+url.pathname.replace(/\/$/,'')
+  }catch{/* Not a board. */}
+}
+export function tracksDraftId(platform){return tracked.has(platform)||usesBodyDigest(platform)}
 
 export function baijiahaoEditor(id){
   if(typeof id==='string'&&longId.test(id))
@@ -62,6 +90,29 @@ export function draftLink(platform,address){
     return {id,url:prefix+id,direct}
   }
   switch(platform){
+    case 'sohu':{
+      if(origin+path!==sohuWriter||url.hash||searchParams.getAll('contentStatus').length!==1||searchParams.get('contentStatus')!=='2')break
+      const id=param('id',longId)
+      return {id,url:mediaEditor(platform,id),direct:false}
+    }
+    case 'netease':{
+      if(!url.href.startsWith(neteaseWriter+'?'))break
+      const candidates=[...new URLSearchParams(url.hash.slice(url.hash.indexOf('?')+1))].filter(([key])=>/^(?:id|docId|articleId|draftId|postId)$/i.test(key))
+      if(candidates.length!==1)break
+      const id=candidates[0].join('=')
+      const editor=mediaEditor(platform,id)
+      if(editor)return {id,url:editor,direct:false}
+      break
+    }
+    case 'googledev':
+      if(origin==='https://discuss.google.dev'&&path==='/my/activity/drafts'&&!url.search)
+        return link(origin+path+'#new_topic_',url.hash.match(/^#new_topic_([1-9]\d{23})$/)?.[1])
+      break
+    case 'microsoft': {
+      const board=microsoftBoard(address)
+      if(board&&!url.search)return link(board+'#linkgo-',url.hash.match(/^#linkgo-([a-f0-9]{64})$/)?.[1])
+      break
+    }
     case 'oschina': {
       const match=path.match(/^\/u\/([1-9]\d{0,19})\/blog\/(?:ai-)?write\/draft\/([1-9]\d{0,19})\/?$/)
       if(origin==='https://my.oschina.net'&&match)return link(origin+'/u/',match[1]+'/blog/ai-write/draft/'+match[2],true)
@@ -81,6 +132,12 @@ export function draftLink(platform,address){
     case 'primebot':
       if(origin==='https://dev.primebot.com'&&path==='/submit/article')
         return link(origin+path+'?source=learn&edit=',param('edit',/^[a-zA-Z0-9_-]{1,80}$/),true)
+      break
+    case 'huaweidev':
+      if(origin==='https://developer.huawei.com'&&path==='/consumer/cn/blog/edit'&&!searchParams.has('bid')&&param('editorType',/^2$/)){
+        const id=param('did',huaweiDeveloperId)
+        return {id,url:origin+path+'?did='+id+'&editorType=2',direct:true}
+      }
       break
     case 'huawei':
       if(origin==='https://huaweicloud.atomgit.com'&&path==='/creator/post'&&param('type',/^article$/))

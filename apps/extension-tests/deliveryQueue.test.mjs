@@ -56,6 +56,14 @@ test('an unresponsive cleanup cannot hold a successful save open',async t=>{
   assert.equal(await withDraftTab('https://example.com',async()=>123),123)
 })
 
+test('a disconnected progress observer cannot strand a queued platform or block later jobs',async()=>{
+  const enqueue=createDeliveryQueue(1)
+  const order=[]
+  const submit=name=>enqueue(name,()=>{throw Error('Port disconnected')},async()=>order.push(name))
+  await Promise.all(['juejin','juejin','tencent','infoq'].map(submit))
+  assert.deepEqual(order,['juejin','juejin','tencent','infoq'])
+})
+
 test('ImageX accepts service-specific HTTPS grants without leaking authorization to lookalikes',()=>{
   const id='73owjymdk6'
   const site=id+'.up.imagex-cn-east-1.volces.com'

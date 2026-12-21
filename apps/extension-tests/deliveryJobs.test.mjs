@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {deliveryStatus,startDelivery} from '../extension/deliveryJobs.js'
 import {startWechatJob,wechatJobStatus} from '../extension/wechatJobs.js'
-import {saveConfirmed} from '../extension/deliveryQueue.js'
+import {saveConfirmed,saveCheckpoint,readJobRecord} from '../extension/deliveryQueue.js'
 
 const origin='http://localhost:5176'
 const message={platform:'tencent',taskId:'test-task'}
@@ -21,6 +21,63 @@ test('Yuque cannot resume uploads after a lost save response',async()=>{
   assert.equal(result.hasDraftId,true)
   assert.equal(result.canResumeYuque,undefined)
   await assert.rejects(startDelivery({...job,repair:true,requireDraftId:true},origin,deliver),/没有可续传/)
+})
+
+test('Yuque keeps an empty document resumable if the local pre-save checkpoint cannot be persisted',async()=>{
+  const local=storage(),session={}
+  const job={platform:'yuque',taskId:'quota-before-put',attempt:'first'}
+  const key='delivery:'+origin+':yuque:'+job.taskId
+  const hash='e'.repeat(64),url='https://www.yuque.com/go/doc/123/edit'
+  let writes=0,full=false
+  const put=chrome.storage.local.set
+  chrome.storage.local.set=async row=>{
+    if(full)throw Error('quota')
+    await put(row)
+  }
+  chrome.storage.session={get:async()=>session,set:async row=>Object.assign(session,row),remove:async k=>{delete session[k]}}
+  const writer=async(request,_,checkpoint)=>{
+    if(!request.repair){
+      await checkpoint('123',undefined,hash)
+      full=true
+    }else{
+      assert.equal(request.receiptId,'123')
+      assert.equal(request.uploadHash,hash)
+    }
+    await checkpoint('123',undefined,null)
+    writes++
+    return {url}
+  }
+  await startDelivery(job,origin,writer)
+  await new Promise(resolve=>setImmediate(resolve))
+  const status=await deliveryStatus(job,origin)
+  assert.equal(writes,0)
+  assert.match(status.result.error,/尚未提交语雀正文/)
+  assert.equal(status.result.canResumeYuque,true)
+  assert.equal(local[key].uploadHash,hash)
+  assert.equal(session[key].uploadHash,hash)
+  delete session[key]
+  full=false
+  await startDelivery({...job,attempt:'resume',repair:true,requireDraftId:true},origin,writer)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(writes,1)
+  assert.equal(local[key].result.url,url)
+  assert.equal(local[key].uploadHash,undefined)
+})
+
+test('a stale same-document session copy cannot reopen Yuque writes after a lost save acknowledgement',async()=>{
+  const job={platform:'yuque',taskId:'stuck-session'}
+  const key='delivery:'+origin+':yuque:'+job.taskId
+  const old={receiptId:'123',uploadHash:'d'.repeat(64),needsCheck:true,result:{error:'上次配图中断'}}
+  const closed={receiptId:'123',needsCheck:true,result:{error:'尚未核对正文'}}
+  const disk=storage({[key]:closed})
+  const offline=async()=>{throw Error('busy')}
+  chrome.storage.session={get:async()=>({[key]:old}),set:offline,remove:offline}
+  const resume=()=>startDelivery({...job,repair:true,requireDraftId:true},origin,()=>assert.fail('unexpected write'))
+  assert.equal((await deliveryStatus(job,origin)).result.canResumeYuque,undefined)
+  await assert.rejects(resume(),/没有可续传/)
+  assert.deepEqual(disk[key],closed)
+  chrome.storage.local.get=offline
+  await assert.rejects(resume(),/无法读取文档续传记录/)
 })
 
 test('document retry after checkpoint stays read-only, including after an explicit no-draft retry',async()=>{
@@ -204,11 +261,71 @@ for(const session of [true,false]){
     await new Promise(resolve=>setImmediate(resolve))
     assert.equal(writes,1)
     assert.deepEqual(await deliveryStatus(job,origin),{attempt:'first',result})
-    await saveConfirmed(key,{attempt:'first',result})
+    // A successful read repairs the local record without a second save.
     assert.equal(backup[key],undefined)
-    assert.deepEqual(saved[key],{attempt:'first',result})
+    assert.deepEqual(saved[key],{attempt:'first',result,needsCheck:false})
   })
 }
+
+test('a slow session restore cannot overwrite a newer confirmation and does not block other platforms',async()=>{
+  const key='delivery:'+origin+':tencent:late-restore'
+  const values=storage({[key]:{pending:true}})
+  const checkpoint={receiptId:'42',needsCheck:true,result:{error:'等待核对'}}
+  const saved={receiptId:'42',result:{url:'https://cloud.tencent.com/developer/article/write-new?draftId=42'}}
+  const session={}
+  chrome.storage.session={get:async()=>session,set:async data=>Object.assign(session,data),remove:async k=>{delete session[k]}}
+  const put=chrome.storage.local.set
+  chrome.storage.local.set=async()=>{throw Error('quota')}
+  await saveCheckpoint(key,checkpoint)
+  assert.deepEqual(session[key],checkpoint)
+  let release
+  chrome.storage.local.set=async data=>{
+    if(data[key]===checkpoint)await new Promise(resolve=>{release=resolve})
+    await put(data)
+  }
+  const restore=readJobRecord(key)
+  await new Promise(resolve=>setImmediate(resolve))
+  const finish=saveConfirmed(key,saved)
+  const following=readJobRecord(key)
+  await saveConfirmed('another',{mediaId:'7'})
+  assert.equal(values.another.mediaId,'7')
+  assert.deepEqual(values[key],{pending:true})
+  release()
+  assert.deepEqual(await restore,checkpoint)
+  await finish
+  assert.deepEqual(await following,saved)
+  assert.deepEqual(values[key],saved)
+  assert.deepEqual(session,{})
+})
+
+test('a failed session cleanup cannot roll back the next verification attempt',async()=>{
+  const key='delivery:'+origin+':yuque:stale-checkpoint'
+  const values=storage()
+  const previous={attempt:'early',receiptId:'7',uploadHash:'old',result:{error:'上次中断'}}
+  const next={attempt:'later',receiptId:'7',result:{error:'等待核对'}}
+  const session={[key]:previous}
+  chrome.storage.session={
+    get:async()=>session,set:async data=>Object.assign(session,data),remove:async()=>{throw Error('busy')}
+  }
+  await saveCheckpoint(key,next)
+  assert.deepEqual(await readJobRecord(key),next)
+  assert.deepEqual(values[key],next)
+  session[key]={...previous,receiptId:'8'}
+  assert.deepEqual(await readJobRecord(key),next)
+  assert.deepEqual(values[key],next)
+})
+
+test('a local read failure never promotes an older backup over a confirmed draft',async()=>{
+  const key='wechat:'+origin+':stale-session'
+  const values=storage({[key]:{mediaId:'77'}})
+  const get=chrome.storage.local.get
+  chrome.storage.local.get=async()=>{throw Error('busy')}
+  chrome.storage.session={get:async()=>({[key]:{mediaId:'55'}})}
+  assert.equal((await readJobRecord(key)).mediaId,'55')
+  assert.equal(values[key].mediaId,'77')
+  chrome.storage.local.get=get
+  assert.equal((await readJobRecord(key)).mediaId,'77')
+})
 
 test('no draft is sent when the last available receipt store cannot be read',async()=>{
   storage()

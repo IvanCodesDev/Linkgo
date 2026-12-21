@@ -50,16 +50,32 @@ export async function verifyDraftAccount(platform,taskId,read){
   if(!account||await imageDigest(platform+':'+account)!==bound)throw new Error(switched)
 }
 
-function reusable(image){
+// Expiry parameters here are absolute Unix seconds. A slow multi-image
+// upload can outlive the first link, even within one submission.
+export function mediaLinkReady(url){
+  const now=Date.now()/1000
+  for(const [key,value] of url.searchParams){
+    if(/^(?:x-)?expires$/i.test(key)){
+      if(!/^\d+$/.test(value)||Number(value)<=now+60)return false
+    }else if(/^q-(?:key|sign)-time$/i.test(key)){
+      if(!/^\d+;\d+$/.test(value))return false
+      const [from,to]=value.split(';').map(Number)
+      if(from>now+60||from>=to||to<=now+60)return false
+    }
+  }
+  return true
+}
+
+function reusable(image,platform){
+  if(platform==='googledev')return /^upload:\/\/[a-z0-9_-]+\.(?:jpe?g|gif|png|webp)$/i.test(image?.url)
   try{
     const url=new URL(image.url)
     if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.href.length>4096)return false
     // Never persist signed upload requests or private session parameters.
     for(const name of url.searchParams.keys()){
       if(/token|credential|signature|authorization|accesskey|secret|^sign$|^auth_key$/i.test(name))return false
-      if(/^(?:expires|x-expires)$/i.test(name)&&!(Number(url.searchParams.get(name))*1000>Date.now()+60000))return false
     }
-    return true
+    return mediaLinkReady(url)
   }catch{return false}
 }
 
@@ -72,7 +88,8 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false){
   if(pruning)await pruning.catch(()=>{})
   const owner=account?await imageDigest(platform+':'+account):null
   const saved=(await storage.get(key))[key]
-  const fresh=saved?.owner===owner&&saved?.entries&&saved.startedAt<=Date.now()&&Date.now()-saved.startedAt<lifetime
+  const last=saved?.updatedAt??saved?.startedAt
+  const fresh=saved?.owner===owner&&saved?.entries&&Number.isFinite(last)&&last<=Date.now()&&Date.now()-last<lifetime
   if(saved?.owner&&saved.owner!==owner)throw new Error(switched)
   await checkOwner(platform,taskId,owner,verifyOnly)
   if(!owner||verifyOnly)return uncached
@@ -80,24 +97,50 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false){
   // Bind before the first upload, including text-only drafts and failures
   // on the very first image. Clear this short-lived record after success.
   if(!fresh)await storage.set({[key]:record})
+  const uploading=new Map()
+  let writes=Promise.resolve(),cleared=false
+  async function save(id,upload){
+    const result=await upload()
+    if(!reusable(result,platform))return result
+    const {url,uri,width,height,fileId}=result
+    record.entries[id]={url,uri,width,height,fileId}
+    if(cleared)return result
+    record.times??={}
+    record.times[id]=record.updatedAt=Date.now()
+    for(const item in record.entries){
+      const stamp=record.times[item]??record.startedAt
+      if(!Number.isFinite(stamp)||stamp>record.updatedAt||record.updatedAt-stamp>=lifetime){
+        delete record.entries[item]
+        delete record.times[item]
+      }
+    }
+    // Only serialize storage snapshots. Network transfers remain independent,
+    // and a full cache must not turn a confirmed upload into a failed one.
+    writes=writes.then(()=>cleared?undefined:storage.set({[key]:record})).catch(()=>{})
+    await writes
+    return result
+  }
   return {
     async use(data,upload,role='body',onHit){
       const id=role+':'+await imageDigest(data)
+      if(cleared)return upload()
+      // Recheck the stored reference after the first upload. Rejections
+      // propagate to all waiters, and signed URLs are never shared.
+      const pending=uploading.get(id)
+      if(pending)await pending
       const found=record.entries[id]
-      if(found&&reusable(found)){
+      const written=record.times?.[id]??record.startedAt
+      if(found&&Number.isFinite(written)&&written<=Date.now()&&Date.now()-written<lifetime&&reusable(found,platform)){
         onHit?.()
         return found
       }
-      const result=await upload()
-      if(reusable(result)){
-        const {url,uri,width,height,fileId}=result
-        record.entries[id]={url,uri,width,height,fileId}
-        // A full cache must not turn a confirmed upload into a failed one.
-        await storage.set({[key]:record}).catch(()=>{})
-      }
-      return result
+      const current=save(id,upload)
+      uploading.set(id,current)
+      try{return await current}finally{if(uploading.get(id)===current)uploading.delete(id)}
     },
     async clear(){
+      cleared=true
+      await writes
       if(storage.remove)await storage.remove(key).catch(()=>{})
     }
   }
@@ -115,7 +158,7 @@ async function prune(){
   if(!keys.length)return
   const records=await storage.get(keys)
   const stale=keys.filter(key=>{
-    const start=records[key]?.startedAt
+    const start=records[key]?.updatedAt??records[key]?.startedAt
     return !Number.isFinite(start)||start>Date.now()||Date.now()-start>=lifetime
   })
   if(!stale.length)return

@@ -42,6 +42,65 @@ test('upload cache scopes committed media to the same account, platform, job, ro
   assert.equal(uploads,6)
 })
 
+test('simultaneous copies of a photo share one transfer per role and a failed transfer can be retried',async t=>{
+  setup(t)
+  const cache=await uploadCache('primebot','draft','owner')
+  // Resolve equal digests in the same turn, including the error path.
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('photo'))
+  t.mock.method(crypto.subtle,'digest',async()=>hash)
+  let transfers=0,hits=0
+  const failed=async()=>{transfers++;throw Error('中断')}
+  const pair=upload=>Promise.allSettled([1,2].map(()=>cache.use('photo',upload,'body',()=>hits++)))
+  const errors=await pair(failed)
+  assert.deepEqual(errors.map(r=>r.reason.message),['中断','中断'])
+  assert.equal(transfers,1)
+  assert.equal(hits,0)
+  const upload=async()=>({url:'https://cdn.example/'+(++transfers),extra:'temporary'})
+  const [body,cover]=await Promise.all([pair(upload),cache.use('photo',upload,'cover')])
+  assert.equal(transfers,3)
+  assert.equal(hits,1)
+  assert.equal(body[0].value.url,body[1].value.url)
+  assert.notEqual(cover.url,body[0].value.url)
+  assert.equal(body[1].value.extra,undefined)
+})
+
+test('a slow checkpoint cannot overwrite a newer image and clear waits for storage but not the network',{timeout:3000},async t=>{
+  const db=setup(t)
+  const cache=await uploadCache('wechat','draft','owner')
+  const key='linkgo:uploads:v1:wechat:draft'
+  const storage=chrome.storage.local
+  const writing=Promise.withResolvers(),resume=Promise.withResolvers(),second=Promise.withResolvers()
+  const original=storage.set
+  let writes=0
+  storage.set=async data=>{
+    const snapshot=structuredClone(data)
+    if(++writes===1){writing.resolve();await resume.promise}
+    await original(snapshot)
+  }
+  const first=cache.use('a',async()=>({url:'https://cdn.example/a'}))
+  await writing.promise
+  const other=cache.use('b',async()=>{second.resolve();return {url:'https://cdn.example/b'}})
+  await second.promise
+  resume.resolve()
+  await Promise.all([first,other])
+  assert.equal(Object.keys(db[key].entries).length,2)
+  const sent=Promise.withResolvers(),late=Promise.withResolvers()
+  const upload=cache.use('late',async()=>{sent.resolve();return late.promise})
+  await sent.promise
+  const storing=Promise.withResolvers(),finish=Promise.withResolvers()
+  storage.set=async data=>{storing.resolve();await finish.promise;await original(data)}
+  const last=cache.use('c',async()=>({url:'https://cdn.example/c'}))
+  await storing.promise
+  const cleanup=cache.clear()
+  finish.resolve()
+  await Promise.all([cleanup,last])
+  assert.equal(db[key],undefined)
+  late.resolve({url:'https://cdn.example/late'})
+  await upload
+  assert.equal(db[key],undefined)
+  assert.ok(db['linkgo:owner:v1:wechat:draft'])
+})
+
 test('expired entries, signed requests and interrupted uploads never count as reusable assets',async t=>{
   const db=setup(t)
   db['delivery:untouched']={result:{url:'https://example.org/1'}}
@@ -294,4 +353,37 @@ test('51CTO uses confirmed image addresses only when the same author resumes',as
   author='35'
   await send()
   assert.equal(attempts,3)
+})
+
+test('long uploads expire each item independently across a worker restart',async t=>{
+  setup(t)
+  let clock=Date.now(),uploads=0
+  t.mock.method(Date,'now',()=>clock)
+  const upload=async()=>({url:'https://cdn.example/'+(++uploads)})
+  let cache=await uploadCache('aliyun','long','owner')
+  await cache.use('early',upload)
+  clock+=25*60000
+  await cache.use('recent',upload)
+  clock+=6*60000
+  await pruneUploadCache()
+  cache=await uploadCache('aliyun','long','owner')
+  assert.equal((await cache.use('recent',upload)).url,'https://cdn.example/2')
+  assert.equal((await cache.use('early',upload)).url,'https://cdn.example/3')
+})
+
+test('only retry transient HTTPS reads and keep the initial deadline',async t=>{
+  const {imageData}=await import('../extension/imageData.js')
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  let codes=[504,401,403,429,503]
+  const calls=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    calls.push(options)
+    const status=codes.shift()
+    return new Response('',{status,headers:status===503?{'retry-after':'12'}:{}})
+  })
+  for(const status of [401,403,429,503])
+    await assert.rejects(imageData('https://cdn.example/source.png'),new RegExp('HTTP '+status))
+  assert.equal(calls.length,5)
+  assert.equal(calls[0].signal,calls[1].signal)
+  assert.ok(calls.every(o=>o.credentials==='omit'))
 })
