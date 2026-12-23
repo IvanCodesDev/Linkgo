@@ -364,7 +364,7 @@ async function inWorkspace(work){
         if(/^\/login(?:\/|$)/.test(path))throw Error(login)
         if(page.status==='complete'||i>=4&&/^\/dashboard\/?$/.test(path))break
       }
-      if(i===89)throw Error('语雀工作台未就绪')
+      if(i===89)throw Error('语雀页面未就绪')
       await new Promise(resolve=>setTimeout(resolve,250))
     }
     const call=async(action,params={})=>{

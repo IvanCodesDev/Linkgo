@@ -1,4 +1,4 @@
-import {withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,editTab,withDraftTab} from './draftTabs.js'
 import {draftLink,mediaEditor,sohuWriter,neteaseWriter} from './draftLinks.mjs'
 import {mediaPage} from './mediaPage.js'
 import {imageData} from './imageData.js'
@@ -23,27 +23,55 @@ function visit(message,url,read,work){
   return withDraftTab(url,async(tab,reveal)=>{
     async function call(action,fields={}){
       const current=await chrome.tabs.get(tab.id)
-      if(current.pendingUrl||current.status!=='complete'||current.url==='about:blank')return {waiting:true}
+      if(current.pendingUrl||current.url==='about:blank'||!current.url&&current.status!=='complete')return {waiting:true}
       if(!current.url?.startsWith(origin+'/'))throw Error('请登录'+name+'后继续分发')
-      if(expected&&parseLink(platform,current.url)?.id!==expected.id&&
+      if(!await draftDocumentReady(tab.id,current,origin))return {waiting:true,detail:'写作页尚未载入'}
+      const redirected=expected&&parseLink(platform,current.url)?.id!==expected.id
+      if(redirected&&!(platform==='sohu'&&new URL(current.url).pathname==='/')&&
         !/login|passport|signin/i.test(current.url))return {waiting:true,detail:'未返回原编辑页'}
       const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:mediaPage,
-        args:[action,{platform,writer,title,read,...fields}]})
+        args:[redirected?'guest':action,{platform,writer,title,read,href:current.url,...fields}]}).catch(error=>{
+          if(action==='import')throw Error('网易号图文导入回执中断，请核对草稿箱')
+          throw error
+        })
       const value=frame?.result
+      if(!value&&action==='import')throw Error('网易号图文导入回执中断，请核对草稿箱')
       if(!value||value.error)throw Error(value?.error||name+'编辑器没有响应')
       return value
     }
     async function until(action,fields,tries=60){
-      let last
+      let last,redirected=false
       for(let i=0;i<tries;i++){
-        const result=await call(action,fields)
+        let result
+        try{result=await call(action,fields)}
+        catch(error){
+          // The account request can be cancelled by the writer's delayed
+          // redirect to the public feed. Observe that page without writing.
+          if(action==='account'&&platform==='sohu'&&
+            /未返回可用的账号信息|请求未完成|编辑器没有响应|frame.*removed/i.test(error.message)){
+            for(let n=0;n<12;n++){
+              await pause(500)
+              await call('guest')
+            }
+          }
+          throw error
+        }
         if(!result.waiting)return result
+        if(result.writerLink&&!redirected&&!read&&i>=3&&(action==='ready'||action==='account')){
+          redirected=true
+          await editTab(()=>chrome.tabs.update(tab.id,{url:writer}))
+        }
         last=result.detail||last
         await pause(500)
       }
       throw Error(name+(last||'编辑器未就绪'))
     }
-    return work({tab,reveal,call,until})
+    try{return await work({tab,reveal,call,until})}
+    catch(error){
+      if(/frame .*showing error page/i.test(error.message))
+        throw Error(name+'网页加载失败，请检查网络后重试')
+      throw error
+    }
   })
 }
 

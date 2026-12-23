@@ -6,27 +6,58 @@ export async function mediaPage(action,input){
   const name=sohu?'搜狐号':'网易号'
   const login='请登录'+name+'后继续分发'
   if(location.origin!==origin)return {error:login}
+  if(input.href&&location.href!==input.href)return {waiting:true,detail:'编辑页正在跳转'}
   const visible=el=>el.getClientRects().length&&!el.closest('[hidden],[aria-hidden=true]')
   const all=selector=>[...document.querySelectorAll(selector)]
   const norm=text=>String(text||'').replace(/[\s\u200b\ufeff]+/g,'')
   const label=el=>norm(el.innerText||el.textContent||el.value)
   const controls=()=>all('button,a,[role=button],input[type=button],.btn,.el-button,.ant-btn,.netease-btn').filter(el=>visible(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true')
-  const titles=all('input[placeholder*="标题"],textarea[placeholder*="标题"],textarea.netease-textarea,input[name=title],input#title,[contenteditable=true][data-placeholder*="标题"],.article-title [contenteditable=true]').filter(el=>visible(el)&&!/副标题|搜索|小标题|图片标题/.test(el.placeholder||''))
+  const titles=all('input[placeholder*="标题"],textarea[placeholder*="标题"],textarea.netease-textarea,input[name=title],input#title,[contenteditable=true][data-placeholder*="标题"],.article-title [contenteditable=true]').filter(el=>visible(el)&&!/副标题|搜索|小标题|图片标题|关键字|关键词|摘要|简介/.test([el.placeholder,el.getAttribute('aria-label')].join(' ')))
   const title=titles[0]
   const actualTitle=()=>String(title?.value??title?.textContent??'').trim()
   const root=all('.public-DraftEditor-content[contenteditable=true],.ProseMirror[contenteditable=true],.ql-editor[contenteditable=true],.ck-editor__editable[contenteditable=true],[role=textbox][contenteditable=true],[contenteditable=true]').find(el=>visible(el)&&!titles.includes(el)&&!el.closest('[class*="title"],[class*="summary"],[class*="abstract"]'))||
     all('iframe[id*="ueditor"],.edui-editor-iframeholder iframe,iframe[id$="_ifr"]').find(visible)?.contentDocument?.body
+  // Sohu can redirect to its public feed and render login as plain text.
+  const guestFeed=()=>sohu&&location.pathname==='/'&&
+    all('span,div,a,button').some(el=>visible(el)&&/^登录[\/／]注册$/.test(label(el)))
+  if(guestFeed())return {error:login}
   if(!title&&(/\/(?:login|passport|signin)(?:[/?#]|$)/i.test(location.href)||all('input[type=password],.login-box,.login-form').some(visible)||
     /扫码登录|验证码登录|账号登录|登录网易号|登录搜狐号/.test(document.body.innerText)||controls().some(el=>/^登录$/.test(label(el)))))return {error:login}
-  if(!sohu&&!input.read&&location.href.split('?')[0]!==input.writer)return {waiting:true,detail:'未进入新建图文页'}
-  if(!sohu&&action==='import'&&/[?&](?:id|docId|articleId|draftId|postId)=/i.test(location.hash))
-    return {error:'网易号已打开其他稿件，已停止导入'}
+  if(action==='guest')return {waiting:true,detail:'未返回原编辑页'}
+  // Some signed-in sessions first land in content management. Report a
+  // visible link only if it leads to the new writer. Menu links can carry
+  // navigation hints. The caller opens the canonical URL, never this href.
+  function blankLink(a){
+    if(!visible(a))return false
+    if(a.href===input.writer)return true
+    if(sohu||a.origin!==origin||a.pathname!=='/subscribe_v4/index.html')return false
+    const [route,query,...rest]=a.hash.split('?')
+    return !rest.length&&route.replace(/\/$/,'')==='#/article-publish'&&
+      [...new URLSearchParams(a.search).keys(),...new URLSearchParams(query).keys()].every(key=>/^(?:source|from|utm_source)$/.test(key))
+  }
+  if(!input.read&&!title&&!root&&action===(sohu?'account':'ready')&&
+     (sohu?location.pathname.replace(/\/$/,'')==='/mpfe/v4/contentManagement/news':
+       location.pathname==='/subscribe_v4/index.html'&&/^#\/content-manage\/?(?:\?|$)/.test(location.hash))&&
+     all('a[href]').some(blankLink))
+    return {waiting:true,writerLink:true,detail:'停留在内容管理页'}
+  if(!sohu&&!input.read){
+    // The shell and hash router have separate query strings. Neither may
+    // select an existing document when starting a Word import.
+    const url=new URL(location.href)
+    const [route,...query]=url.hash.split('?')
+    if(url.pathname!=='/subscribe_v4/index.html'||route.replace(/\/$/,'')!=='#/article-publish')
+      return {waiting:true,detail:'未进入新建图文页'}
+    if(['ready','prepare','import'].includes(action)&&
+       [...url.searchParams.keys(),...new URLSearchParams(query.join('?')).keys()].some(key=>/^(?:id|(?:doc|article|draft|post|content|news)_?id)$/i.test(key)))
+      return {error:'网易号已打开其他稿件，已停止导入'}
+  }
   if(action==='find'){
     // The management page also lists published work. Never infer that a
     // same-title publication or an unrelated edit link is the draft.
     const matches=new Set()
     for(const a of all('a[href]').filter(visible)){
-      if(!a.href.startsWith(input.writer+'?'))continue
+      const route=a.origin+a.pathname+(sohu?'':a.hash.split('?')[0])
+      if(route.replace(/\/$/,'')!==input.writer)continue
       const row=a.closest('tr,li,article,[class*="article-item"],[class*="content-item"],[class*="news-item"],[class*="list-item"]')
       if(!row||!/(?:草稿|未发布)/.test(row.innerText)||/已发布|审核中|待发布/.test(row.innerText))continue
       if([...row.querySelectorAll('a,h2,h3,h4,span,[title],[class*="title"]')].some(el=>[el.title,el.textContent].some(v=>v?.trim()===input.title)))
@@ -83,7 +114,9 @@ export async function mediaPage(action,input){
     return {body:signature(fragment.content),html:sohu?fragment.innerHTML:undefined}
   }
   if(sohu&&['account','upload','save'].includes(action)){
-    if(location.pathname!=='/mpfe/v4/contentManagement/news/addarticle')return {waiting:true}
+    if(location.pathname.replace(/\/$/,'')!=='/mpfe/v4/contentManagement/news/addarticle')return {waiting:true,detail:'未进入新建图文页'}
+    if([...new URLSearchParams(location.search).keys()].some(key=>/^(?:id|draftId|articleId|newsId|contentStatus)$/i.test(key)))
+      return {error:'搜狐号已打开其他稿件，已停止导入'}
     async function request(path,body){
       const headers={Accept:'application/json','X-Requested-With':'XMLHttpRequest'}
       if(typeof body==='string')headers['Content-Type']='application/json'
@@ -92,14 +125,16 @@ export async function mediaPage(action,input){
       if(response.status===401)throw Error(login)
       if(!response.ok)throw Error('搜狐号请求失败（HTTP '+response.status+'）')
       const result=await response.json()
-      if(/请.*登录|登录失效|重新登录/.test(result?.msg||''))throw Error(login)
+      if(guestFeed()||/请.*登录|登录失效|重新登录|未登录|登录过期/.test([result?.msg,result?.message,result?.data?.message].join(' ')))throw Error(login)
       return result
     }
     try{
       const accounts=async()=>{
         const result=await request('/mpbp/bp/account/list?_='+Date.now())
         const groups=result?.data?.data
-        if(!Array.isArray(groups))throw Error('搜狐号未返回可用的账号信息')
+        if(!Array.isArray(groups)){
+          throw Error('搜狐号未返回可用的账号信息')
+        }
         const ids=[...new Set(groups.flatMap(group=>group.accounts||[]).map(a=>String(a.id)).filter(id=>/^[1-9]\d*$/.test(id)&&Number.isSafeInteger(Number(id))))]
         if(!ids.length)throw Error(login)
         if(ids.length===1)return ids[0]
@@ -171,8 +206,20 @@ export async function mediaPage(action,input){
     }
     if(actualTitle()&&actualTitle()!==input.title&&actualTitle()!==input.title+'.docx')return {error:occupied}
     set(title,input.title)
-    const summary=all('textarea,input[type=text]').find(el=>visible(el)&&!el.value&&!el.disabled&&/文章简介|文章摘要|请输入摘要|请输入简介/.test(el.placeholder))
-    if(input.excerpt&&summary)set(summary,summary.maxLength>0?input.excerpt.slice(0,summary.maxLength):input.excerpt)
+    const fields=all('textarea,input[type=text],input:not([type])').filter(el=>{
+      const hint=[el.placeholder,el.getAttribute('aria-label')].join(' ')
+      return el!==title&&visible(el)&&!el.disabled&&!el.readOnly&&!el.closest('[inert],[contenteditable=true]')&&
+        !/作者|个人|用户|搜索|评论|正文编辑/.test(hint)&&/文章简介|文章摘要|请输入摘要|请输入简介/.test(hint)
+    })
+    const summary=fields.length===1?fields[0]:null
+    if(input.excerpt&&summary&&!summary.value&&document.activeElement!==summary&&summary.maxLength!==0){
+      let value=input.excerpt
+      if(summary.maxLength>0&&value.length>summary.maxLength){
+        const end=new Intl.Segmenter().segment(value).containing(summary.maxLength).index
+        value=value.slice(0,end).trimEnd()
+      }
+      if(value)set(summary,value)
+    }
     return {filled:true}
   }
   if(action==='store'){

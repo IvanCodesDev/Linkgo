@@ -46,6 +46,21 @@ const source='data:image/png;base64,iVBORw0KGgo='
 const html='<h2>标题</h2><p>段落<strong>加粗</strong></p><p><img src="first"></p><pre><code>print(1)</code></pre>'
 const article={taskId:'demo',title:'标题核对',html,images:[{source,marker:'first'}]}
 
+test('Weibo can read the account before images finish loading, without writing during navigation',async t=>{
+  const {calls,tabs}=page(t,'weibo',url=>{
+    if(url.pathname.endsWith('/create'))return {code:'100000',data:{id:'42'}}
+    if(url.pathname.endsWith('/save'))return {code:'100000'}
+    throw Error('unexpected request')
+  })
+  document.defaultView.history.replaceState(null,'','/article/v5/editor')
+  let polls=0
+  chrome.tabs.get=async()=>({url:tabs[0].url,status:'loading',pendingUrl:++polls===1?tabs[0].url:undefined})
+  const result=await columnDraft({...article,platform:'weibo',html:'<p>正文</p>',images:[]},()=>{},async()=>{})
+  assert.equal(result.url,columnLink('weibo','42'))
+  assert.ok(polls>1)
+  assert.equal(calls.length,2)
+})
+
 test('Weibo uploads once, keeps large IDs intact, stores the checkpoint before saving and opens only on request',async t=>{
   const id='5633333333333333333'
   let checkpoint,fields

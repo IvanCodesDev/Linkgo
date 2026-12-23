@@ -197,7 +197,7 @@ export async function personalDraft(article,progress,checkpoint){
       if(!result.url)throw Error(pending+(result.exists?'。已找到同名文档，未读取到直达链接':'。归我所有列表未找到匹配的文档'))
       return {url:checkedDocumentLink('feishu',result.url)}
     }
-    if(!article.word?.startsWith('UEsDB'))throw Error('飞书文档未生成，请刷新工作台后重试')
+    if(!article.word?.startsWith('UEsDB'))throw Error('飞书文档未生成，请刷新文章编辑器后重试')
     progress(45,'选择飞书个人文件夹')
     if((await call('find',{title})).exists)throw Error('飞书已有同名记录，请修改标题后再导入')
     await call('prepare',{title})

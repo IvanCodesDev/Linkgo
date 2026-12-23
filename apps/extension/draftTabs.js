@@ -11,6 +11,22 @@ export async function editTab(change){
   }
 }
 
+// A writer may keep loading ads or images after its DOM is usable. Probe
+// only the committed document. Never replay a writer operation as a probe.
+export async function draftDocumentReady(tabId,current,origin){
+  if(current.pendingUrl||!current.url?.startsWith(origin+'/'))return false
+  if(current.status==='complete')return true
+  if(current.status!=='loading')return false
+  try{
+    const [frame]=await chrome.scripting.executeScript({target:{tabId},args:[current.url],
+      func:href=>location.href===href&&document.readyState!=='loading'&&!!document.body})
+    return frame?.result===true
+  }catch(error){
+    if(/frame.*removed|no frame|document.*unloaded|cannot access contents/i.test(error.message))return false
+    throw error
+  }
+}
+
 // Work in an inactive tab in the existing browser window. Creating even a
 // minimized window briefly shows a separate taskbar item on Windows.
 export async function withDraftTab(url, work) {
@@ -18,7 +34,7 @@ export async function withDraftTab(url, work) {
   let revealed = false
   try {
     async function reveal(windowId) {
-      if (!Number.isInteger(windowId) || windowId < 0) throw new Error('找不到工作台窗口')
+      if (!Number.isInteger(windowId) || windowId < 0) throw new Error('找不到文章编辑器窗口')
       if (tab.windowId !== windowId) await editTab(()=>chrome.tabs.move(tab.id,{windowId,index:-1}))
       await editTab(()=>chrome.tabs.update(tab.id,{active:true}))
       revealed = true

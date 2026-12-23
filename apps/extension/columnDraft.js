@@ -1,5 +1,5 @@
 import {checkExcerpt} from './draftExcerpt.js'
-import {withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {uploadCache} from './uploadCache.js'
 import {columnLink} from './columnLinks.mjs'
@@ -312,8 +312,8 @@ export async function columnDraft(article,report,checkpoint){
     const origin=new URL(address).origin
     for(let n=0;;n++){
       const current=await chrome.tabs.get(tab.id)
-      if(current.status==='complete'&&current.url?.startsWith(origin+'/'))break
-      if(current.status==='complete'&&n>5&&(!current.url||/login|passport/.test(current.url)))throw Error(login)
+      if(!current.pendingUrl&&n>5&&(!current.url||/\/(?:passport|login|newlogin|signin)(?:[./?#]|$)/i.test(current.url)))throw Error(login)
+      if(await draftDocumentReady(tab.id,current,origin))break
       if(n>=100)throw Error(name+'写作页未就绪')
       await delay(250)
     }

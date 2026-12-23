@@ -27,6 +27,12 @@ function fixture(t,platform){
   const realFetch=fetch
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     if(url.startsWith('data:'))return realFetch(url,opts)
+    if(url.startsWith('/mpbp/bp/account/list')&&ctx.redirectLogin){
+      window.history.replaceState(null,'','/')
+      ctx.tabs[0].url=location.href
+      document.body.innerHTML='<div>平台公告</div><span>登录 / 注册</span>'
+      throw Error('request aborted')
+    }
     if(url.startsWith('/mpbp/bp/account/list'))return Response.json({data:{data:[{accounts:ctx.accounts}]}})
     if(url==='/commons/front/outerUpload/image/file?accountId=12'){
       ctx.uploads++
@@ -66,6 +72,7 @@ function fixture(t,platform){
       return
     }
     const [subject,summary]=document.querySelectorAll('textarea')
+    if(ctx.summarySetup)ctx.summarySetup(summary)
     const body=document.querySelector('div')
     if(url!==writer&&ctx.article){
       subject.value=ctx.article.title
@@ -91,12 +98,29 @@ function fixture(t,platform){
   globalThis.chrome={tabs:{
     async create({active,url}){
       assert.equal(active,false)
-      const tab={url,id:ctx.tabs.length+1,status:'complete',windowId:3}
-      ctx.tabs.push(tab);page(url,tab);return tab
+      const tab={url:url===writer&&ctx.route||url,id:ctx.tabs.length+1,status:ctx.loading?'loading':'complete',windowId:3}
+      ctx.tabs.push(tab);page(url,tab)
+      if(tab.url!==url)window.history.replaceState(null,'',tab.url)
+      if(ctx.management&&url===writer){
+        tab.url=sohu?writer.replace('/addarticle',''):writer.replace('article-publish','content-manage')
+        window.history.replaceState(null,'',tab.url)
+        document.body.innerHTML='<input placeholder="搜索标题关键字"><a href="'+ctx.management+'">图文</a>'
+      }
+      return tab
     },
-    async get(id){return ctx.tabs[id-1]},async update(id){ctx.revealed.push(id)},async remove(){}
+    async get(id){return ctx.tabs[id-1]},async update(id,opts){
+      if(opts.url){
+        assert.deepEqual(opts,{url:writer})
+        const tab=ctx.tabs[id-1]
+        tab.url=writer
+        ctx.routed=(ctx.routed||0)+1
+        page(writer,tab)
+      }else ctx.revealed.push(id)
+    },async remove(){}
   },scripting:{async executeScript({func,args}){
-    return [{result:func===mediaPage?await func(...args):undefined}]
+    if(ctx.errorPage)throw Error('Frame with ID 0 is showing error page')
+    if(func===mediaPage&&args[0]==='import'&&ctx.lost){await func(...args);throw Error('frame removed')}
+    return [{result:func===mediaPage||args?.length===1?await func(...args):undefined}]
   }},storage:{local:{
     async get(k){return {[k]:ctx.storage[k]}},async set(record){Object.assign(ctx.storage,structuredClone(record))},
     async remove(k){delete ctx.storage[k]}
@@ -109,7 +133,53 @@ function fixture(t,platform){
   return ctx
 }
 
+test('NetEase accepts menu parameters on a blank writer and clips a summary only between graphemes',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.management=neteaseWriter.replace('#','?source=menu#')+'/?from=nav'
+  ctx.summarySetup=summary=>{summary.maxLength=7}
+  const result=await ctx.send({excerpt:'自定摘要 👩‍💻 的尾段'})
+  assert.equal(result.url,mediaEditor('netease',idFor('netease')),result.error)
+  assert.equal(ctx.routed,1)
+  assert.equal(ctx.article.brief,'自定摘要')
+  assert.equal(ctx.writes,1)
+  assert.equal(ctx.posts,0)
+})
+
+test('NetEase leaves two competing summary controls untouched',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.summarySetup=summary=>summary.after(summary.cloneNode())
+  await ctx.send()
+  assert.equal(ctx.article.brief,'')
+  assert.equal(ctx.posts,0)
+})
+
 for(const platform of ['sohu','netease']){
+  test(platform+' returns to a known blank writer once after a management redirect, without focus',async t=>{
+    const ctx=fixture(t,platform)
+    ctx.management=platform==='netease'?neteaseWriter:sohuWriter
+    const result=await ctx.send()
+    assert.equal(result.url,mediaEditor(platform,idFor(platform)),result.error)
+    assert.equal(ctx.routed,1)
+    assert.equal(ctx.writes,1)
+    assert.equal(ctx.posts,0)
+    assert.deepEqual(ctx.revealed,[])
+  })
+  test(platform+' never follows a management link to another document',async t=>{
+    const ctx=fixture(t,platform)
+    ctx.management=mediaEditor(platform,idFor(platform))
+    assert.match((await ctx.send()).error,/未进入新建图文页/)
+    assert.equal(ctx.routed,undefined)
+    assert.equal(ctx.writes+ctx.posts+ctx.uploads,0)
+  })
+  test(platform+' uses a committed interactive writer while assets are loading',async t=>{
+    const ctx=fixture(t,platform)
+    ctx.loading=true
+    ctx.route=platform==='netease'?neteaseWriter.replace('#','?source=menu#')+'/?from=nav':sohuWriter+'/?accountId=12'
+    const saved=await ctx.send()
+    assert.equal(saved.url,mediaEditor(platform,idFor(platform)),saved.error)
+    assert.equal(ctx.writes,1)
+    assert.equal(ctx.posts,0)
+  })
   test(platform+' verifies a separate editor, keeps the excerpt and opens only by request',async t=>{
     const ctx=fixture(t,platform)
     const result=await ctx.send()
@@ -142,6 +212,9 @@ for(const platform of ['sohu','netease']){
   test(platform+' rejects links for other platforms and ambiguous IDs',()=>{
     const url=mediaEditor(platform,idFor(platform))
     assert.equal(draftLink(platform,url).id,idFor(platform))
+    const tracked=platform==='netease'?url.replace('#','?from=home#').replace('publish?','publish/?'):url.replace('article?','article/?')
+    assert.equal(draftLink(platform,tracked).url,url)
+    if(platform==='netease')assert.throws(()=>draftLink(platform,url.replace('#','?docId=other#')))
     assert.throws(()=>draftLink(platform,url.replace('https:','http:')))
     assert.throws(()=>draftLink(platform,url+'&id=5'))
     assert.throws(()=>draftLink(platform,url.replace('https://','https://example.org@')))
@@ -149,6 +222,18 @@ for(const platform of ['sohu','netease']){
     assert.throws(()=>draftLink(platform,platform==='sohu'?sohuWriter+'?contentStatus=1&id=8':neteaseWriter))
   })
 }
+test('Sohu recognizes the guest homepage after navigation interrupts the account request',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.redirectLogin=true
+  assert.match((await ctx.send()).error,/请登录搜狐号/)
+  assert.equal(ctx.uploads+ctx.writes+ctx.posts,0)
+})
+test('NetEase reports a browser error page before attempting import',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.errorPage=true
+  assert.match((await ctx.send()).error,/网易号网页加载失败/)
+  assert.equal(ctx.uploads+ctx.writes+ctx.posts,0)
+})
 test('Sohu flags flattened code and never promotes a broken picture to a saved draft',async t=>{
   const ctx=fixture(t,'sohu')
   ctx.flatten=true
@@ -179,6 +264,22 @@ test('Sohu recovers from a lost reply by matching a unique draft and checking th
   assert.ok((await ctx.send({verifyOnly:true})).url)
   assert.equal(ctx.writes,1)
 })
+for(const route of [neteaseWriter+'?draftId=23',neteaseWriter.replace('#','?doc%49d=17#'),sohuWriter+'?id=5']){
+  test('Refuses an existing document on '+route,async t=>{
+    const ctx=fixture(t,route.startsWith(sohuWriter)?'sohu':'netease')
+    ctx.route=route
+    assert.match((await ctx.send()).error,/其他稿件/)
+    assert.equal(ctx.uploads+ctx.writes+ctx.posts,0)
+  })
+}
+test('NetEase treats a missing Word import reply as uncertain, never repeats the import',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.lost=true
+  assert.match((await ctx.send()).error,/导入回执中断.*核对草稿箱/)
+  assert.equal(ctx.uploads,1)
+  assert.equal(ctx.writes+ctx.posts,0)
+})
+
 test('NetEase does not overwrite an existing editor or fall back to Publish',async t=>{
   const ctx=fixture(t,'netease')
   ctx.occupied=true
