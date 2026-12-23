@@ -23,7 +23,7 @@ test('identity checks require platform-specific evidence, not a successful respo
 })
 
 test('checks cover every target using allowed sites without navigation or arbitrary requests',async t=>{
-  assert.deepEqual([...accountPlatforms].sort(),Object.keys(targets).sort())
+  assert.deepEqual([...accountPlatforms].sort(),Object.keys(targets).filter(id=>id!=='obsidian').sort())
   const manifest=JSON.parse(readFileSync(new URL('../../extension/manifest.json',import.meta.url),'utf8'))
   const calls=[]
   globalThis.chrome={tabs:{query:async()=>[]}}

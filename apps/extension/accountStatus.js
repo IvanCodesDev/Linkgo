@@ -1,3 +1,4 @@
+import {notionStatus} from './notionDraft.js'
 import {editTab} from './draftTabs.js'
 
 // Only fixed, read-only routes. Never accept a caller-provided URL, open an
@@ -21,7 +22,7 @@ const sites={
   netease:['mp.163.com'],oschina:['my.oschina.net'],
   feishu:['my.feishu.cn']
 }
-export const accountPlatforms=Object.keys(sites)
+export const accountPlatforms=[...Object.keys(sites),'notion']
 // Keep automatic checks in the actual distribution path limited to the
 // four previously supported services. Account inspection is opt-in.
 export const loginChecks=['juejin','aliyun','volcengine','xiaohongshu']
@@ -317,7 +318,7 @@ async function tabStatus(platform,openTabs){
 // When the user switched directly to an existing site, re-read visible UI
 // without issuing another network scan or exposing tab URLs to Studio.
 export async function openAccountStates(ids){
-  const wanted=accountPlatforms.filter(id=>Array.isArray(ids)&&ids.includes(id))
+  const wanted=accountPlatforms.filter(id=>id!=='notion'&&Array.isArray(ids)&&ids.includes(id))
   if(!wanted.length)return {}
   const tabs=await chrome.tabs.query({url:wanted.flatMap(id=>siteOrigins(id).map(o=>o+'/*'))})
   const updates={}
@@ -511,6 +512,7 @@ async function readDashboard(platform,response){
 
 const checking=new Map()
 export async function accountStatus(platform){
+  if(platform==='notion')return notionStatus()
   if(typeof platform!=='string'||!Object.hasOwn(sites,platform))return 'unknown'
   if(checking.has(platform))return checking.get(platform)
   const pending=checkIdentity(platform,true).then(async state=>{

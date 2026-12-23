@@ -10,7 +10,7 @@ import {openMicrosoftForum} from './microsoftForum.js'
 import {draftLink} from './draftLinks.mjs'
 
 export async function openLinkedDraft(platform, address, windowId, title, excerpt, review) {
-  if(platform==='yuque'||platform==='feishu'){
+  if(platform==='yuque'||platform==='feishu'||platform==='notion'){
     const url=checkedDocumentLink(platform,address)
     await editTab(()=>chrome.tabs.create({windowId,url,active:true}))
     return {opened:true}
@@ -47,7 +47,7 @@ export async function openLinkedDraft(platform, address, windowId, title, excerp
       })
       if (snapshot?.result) {
         await reveal(windowId)
-        if(['infoq','zhihu','toutiao','aliyun','huawei'].includes(platform))
+        if(['51cto','infoq','zhihu','toutiao','aliyun','huawei'].includes(platform))
           return onEditorOpen(page,page.url,title,excerpt,platform,review)
         return {opened:true}
       }

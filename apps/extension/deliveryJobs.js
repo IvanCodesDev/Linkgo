@@ -19,13 +19,13 @@ function sameDraft(platform,id,url){
     // A personal Feishu import uses a task-bound lookup tag until the
     // document becomes visible. The adapter verifies that tag and account.
     if(platform==='feishu'&&id.startsWith('web_'))return checkedDocumentLink(platform,url)===url
-    if(platform==='yuque'||platform==='feishu')return documentLink(platform,id)===url
+    if(platform==='yuque'||platform==='feishu'||platform==='notion')return documentLink(platform,id)===url
     return draftLink(platform,url).id===id
   }catch{return false}
 }
 
 function jobKey(origin, platform, taskId) {
-  if (!['yuque','feishu','weibo','bilibili','oschina','douyin','x','juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'].includes(platform) ||
+  if (!['yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'].includes(platform) ||
       typeof taskId !== 'string' || !/^[\w-]{1,80}$/.test(taskId)) throw new Error('分发任务编号无效')
   return ['delivery', origin, platform, taskId].join(':')
 }
@@ -48,7 +48,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
     return
   }
   const attempt=attemptOf(message)
-  const documentTarget=message.platform==='yuque'||message.platform==='feishu'
+  const documentTarget=message.platform==='yuque'||message.platform==='feishu'||message.platform==='notion'
   const column=documentTarget||message.platform==='weibo'||message.platform==='bilibili'
   const job = {...attempt,progress:{percent:30,label:message.verifyOnly?'准备核对原稿':'准备分发'}}
   let savedDraft,uploadHash,bodyDigest
@@ -263,7 +263,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
     }
     // These adapters track remote IDs independently and always verify a
     // saved ID first. A login failure during readback must allow login retry.
-    const loginRequired=(column||['oschina','x','douyin','huaweidev','googledev','microsoft','sohu','netease'].includes(message.platform))&&/^请登录/.test(result?.error||'')
+    const loginRequired=(column||['oschina','x','douyin','huaweidev','googledev','microsoft','sohu','netease'].includes(message.platform))&&/^(?:请登录|请连接 Notion)/.test(result?.error||'')
     const needsCheck=Boolean(!loginRequired&&result?.error && (unconfirmed || message.verifyOnly || message.repair || /核对.*草稿箱|尚未确认|未确认保存|未收到.*草稿编号/.test(result.error)))
     const record={...attempt,result,needsCheck,...(bodyDigest&&result?.error?{bodyDigest}:{}),...(uploadHash&&result?.error?{uploadHash}:{}),...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}
     if(result?.url||result?.mediaId)await saveConfirmed(key,record)

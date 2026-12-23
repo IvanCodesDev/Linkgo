@@ -4,7 +4,7 @@ const number=/^[1-9]\d*$/
 const longId=/^[1-9]\d{0,24}$/
 const invalid='任务记录中缺少这篇文章的编辑地址'
 
-const tracked=new Set(['yuque','feishu','weibo','bilibili','primebot','toutiao','baijiahao','tencent','juejin'])
+const tracked=new Set(['yuque','feishu','notion','weibo','bilibili','primebot','toutiao','baijiahao','tencent','juejin'])
 export function usesBodyDigest(platform){return platform==='csdn'||platform==='huawei'||platform==='huaweidev'||platform==='googledev'||platform==='microsoft'||platform==='sohu'||platform==='netease'}
 export const sohuWriter='https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle'
 export const neteaseWriter='https://mp.163.com/subscribe_v4/index.html#/article-publish'
@@ -91,13 +91,16 @@ export function draftLink(platform,address){
   }
   switch(platform){
     case 'sohu':{
-      if(origin+path!==sohuWriter||url.hash||searchParams.getAll('contentStatus').length!==1||searchParams.get('contentStatus')!=='2')break
+      if(origin+path.replace(/\/$/,'')!==sohuWriter||url.hash||searchParams.getAll('contentStatus').length!==1||searchParams.get('contentStatus')!=='2')break
       const id=param('id',longId)
       return {id,url:mediaEditor(platform,id),direct:false}
     }
     case 'netease':{
-      if(!url.href.startsWith(neteaseWriter+'?'))break
-      const candidates=[...new URLSearchParams(url.hash.slice(url.hash.indexOf('?')+1))].filter(([key])=>/^(?:id|docId|articleId|draftId|postId)$/i.test(key))
+      const [route,...query]=url.hash.split('?')
+      if(origin+path+route.replace(/\/$/,'')!==neteaseWriter||query.length!==1)break
+      const identifiesDoc=key=>/^(?:id|(?:doc|article|draft|post|content|news)_?id)$/i.test(key)
+      if([...searchParams.keys()].some(identifiesDoc))break
+      const candidates=[...new URLSearchParams(query[0])].filter(([key])=>identifiesDoc(key))
       if(candidates.length!==1)break
       const id=candidates[0].join('=')
       const editor=mediaEditor(platform,id)

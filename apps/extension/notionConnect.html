@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>连接 Notion · LinkGo</title>
+  <link rel="stylesheet" href="notionConnect.css">
+  <script type="module" src="notionConnect.js"></script>
+</head>
+<body>
+  <main>
+    <header><img src="icons/linkgo-48.png" width="24" height="24" alt="">LinkGo</header>
+    <h1>连接 Notion</h1>
+    <p id="current" hidden></p>
+    <form autocomplete="off">
+      <label for="token">个人访问令牌 <a href="https://www.notion.so/developers/tokens" target="_blank" rel="noreferrer">在 Notion 创建令牌 ↗</a></label>
+      <input id="token" type="password" autocomplete="off" placeholder="粘贴已启用 Notion API 的令牌" spellcheck="false" required>
+      <p>令牌仅保存在本次浏览器会话中，重启浏览器或重新加载扩展后需再次连接。</p>
+      <label for="parent">父页面链接 <small>选填</small></label>
+      <input id="parent" type="url" placeholder="留空则新建私人页面" spellcheck="false">
+      <p>填写后，新页面将沿用父页面的共享权限。请确认你有编辑权限。</p>
+      <footer><button type="submit">确认连接</button><button type="button" hidden id="disconnect">断开连接</button></footer>
+    </form>
+    <p role="status" id="status"></p>
+  </main>
+</body>
+</html>

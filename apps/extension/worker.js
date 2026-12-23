@@ -20,6 +20,7 @@ import {googleForumDraft} from './googleForum.js'
 import {microsoftForumDraft} from './microsoftForum.js'
 import {huaweiDeveloperDraft} from './huaweiDeveloperDraft.js'
 import {huaweiDraft} from './huaweiDraft.js'
+import {notionDraft,notionFolders} from './notionDraft.js'
 import {yuqueDraft,yuqueFolders,addYuqueEntry} from './yuque.js'
 import {personalDraft,personalFolders} from './feishuWeb.js'
 import {feishuDraft,feishuFolders} from './feishu.js'
@@ -79,6 +80,7 @@ function deliverArticle(message,report=()=>{},checkpoint){
 
 async function runArticle(message,report,checkpoint){
   switch(message.platform??'juejin'){
+    case 'notion':return notionDraft(message,report,checkpoint)
     case 'yuque':return yuqueDraft(message,report,checkpoint)
     case 'feishu':return (message.destination?.id==='personal-drive'?personalDraft:feishuDraft)(message,report,checkpoint)
     case 'weibo':
@@ -190,12 +192,16 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
       .then(tabs=>reply({boards:[...new Set(tabs.map(tab=>microsoftBoard(tab.url?.replace(/\/create\/?(?:[?#].*)?$/i,''))).filter(Boolean))]}),()=>reply({boards:[]}))
     return true
   }
-  if(message.type==='documentFolders'&&['yuque','feishu'].includes(message.platform)){
-    const list=message.platform==='yuque'?yuqueFolders(message.parent):message.personal?personalFolders():feishuFolders(message.access,message.parent)
+  if(message.type==='connectNotion'){
+    chrome.tabs.create({url:chrome.runtime.getURL('notionConnect.html')}).then(()=>reply({opened:true}),()=>reply({error:'无法打开 Notion 连接页'}))
+    return true
+  }
+  if(message.type==='documentFolders'&&['yuque','feishu','notion'].includes(message.platform)){
+    const list=message.platform==='notion'?notionFolders():message.platform==='yuque'?yuqueFolders(message.parent):message.personal?personalFolders():feishuFolders(message.access,message.parent)
     list.then(reply,error=>reply({error:error.message}))
     return true
   }
-  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,loginChecks:[...loginChecks],accountPlatforms:[...accountPlatforms],reviewPlatforms:[...reviewPlatforms],platforms:['yuque','feishu','weibo','bilibili','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'],articleExcerpt:true,baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
+  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,loginChecks:[...loginChecks],accountPlatforms:[...accountPlatforms],reviewPlatforms:[...reviewPlatforms],platforms:['yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'],articleExcerpt:true,baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
   if(message.type==='ctoCancelWait'&&message.platform==='51cto'){
     startDelivery(message,sender.origin,deliverArticle,{cancelWait:true})
       .then(()=>reply({cancelled:true}),error=>reply({error:error.message}))
