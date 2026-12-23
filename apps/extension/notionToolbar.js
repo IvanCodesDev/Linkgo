@@ -88,7 +88,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
   let current,view='',catalog,chosen=new Set(),loading=false,revision=0,reading
   let options={cover:'',excerpt:''}
   const jobs=new Map()
-  function error(e){note.textContent=e?.message||'请检查工作台连接后重试'}
+  function error(e){note.textContent=e?.message||'请检查文章编辑器连接后重试'}
   function button(label,action,cls='',glyph=''){
     const b=el('button',cls,label)
     b.type='button'
@@ -107,7 +107,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
   async function request(action,fields={}){
     if(!chrome.runtime?.id)throw Error('扩展已更新，请刷新 Notion 页面')
     const reply=await chrome.runtime.sendMessage({type:'notion',action,page:current,...fields})
-    if(reply?.error||!reply)throw Error(reply?.error||'工作台连接失败')
+    if(reply?.error||!reply)throw Error(reply?.error||'文章编辑器连接失败')
     return reply
   }
   function position(){
@@ -169,7 +169,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
   }
   function menu(){
     const job=jobs.get(current)
-    const send=button('发送到工作台',async()=>{
+    const send=button('发送到文章编辑器',async()=>{
       const article=await readArticle(notionDocument.current())
       if(!article)return
       const rev=revision
@@ -198,6 +198,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
     const source=notionDocument.current()
     if(!source)throw Error('请等待页面加载完成')
     const filter=el('label','search'),query=el('input'),list=el('div','list')
+    query.type='text'
     query.placeholder='搜索平台'
     query.setAttribute('aria-label','搜索平台')
     filter.append(icon('search',15),query)
@@ -267,7 +268,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
       if(!content)return
       const article={...content,...settingsSnapshot}
       const page=current
-      const job={title:article.title,status:{message:'连接工作台…'}}
+      const job={title:article.title,status:{message:'连接文章编辑器…'}}
       const previous=jobs.get(page)
       jobs.set(page,job)
       loading=true
@@ -280,7 +281,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
         setTimeout(()=>{
           if(!job.connected&&jobs.get(page)===job){
             job.finished=true
-            job.status={message:'未连接工作台，请确认 LinkGo 已启动后查看任务',review:true}
+            job.status={message:'未连接文章编辑器，请确认 LinkGo 已启动后查看任务',review:true}
             if(current===page&&view==='result')result(job)
           }
         },15000)
@@ -330,7 +331,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
         const row=el('div','row result')
         row.append(logo(platform[2]),platform[1])
         if(open){
-          const link=button(id==='yuque'||id==='feishu'?'打开文档 ↗':'打开草稿 ↗',async()=>{
+          const link=button(id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'?'打开文档 ↗':'打开草稿 ↗',async()=>{
             link.disabled=true
             try{await request('open',{ticket,platform:id})}finally{setTimeout(()=>link.disabled=false,1500)}
           },'link')
@@ -340,7 +341,7 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
       }
       body.append(list)
     }
-    const details=button(status.review?'前往工作台处理 →':'查看任务详情 →',()=>request('details',{ticket}),'link footer')
+    const details=button(status.review?'前往文章编辑器处理 →':'查看任务详情 →',()=>request('details',{ticket}),'link footer')
     const offset=panel.querySelector('.list')?.scrollTop||0
     show('result',rows.length&&!status.running?'分发结果':'分发进度',body,details)
     if(offset&&rows.length)body.querySelector('.list').scrollTop=offset
@@ -356,10 +357,26 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
   document.addEventListener('pointerdown',e=>{
     if(view&&!e.composedPath().some(el=>el===host||el===floating))close()
   },true)
-  document.addEventListener('keydown',e=>{
-    if(view&&e.key==='Escape'){e.stopPropagation();close();trigger.focus()}
-  },true)
+  // Notion handles clipboard shortcuts in capture, before a shadow root can
+  // stop bubbling. Register at document_start and leave native editing intact.
+  function guardEditing(event){
+    if(!view)return
+    if(event.type==='keydown'&&event.key==='Escape'&&!event.isComposing){
+      event.stopImmediatePropagation()
+      close()
+      trigger.focus()
+      return
+    }
+    // Outside the closed shadow tree the event target is the panel host.
+    if(event.target===floating&&root.activeElement?.matches('textarea,input[type=text]')){
+      event.stopImmediatePropagation()
+    }
+  }
+  for(const type of ['keydown','keypress','keyup','copy','cut','paste','beforeinput','compositionstart','compositionupdate','compositionend']){
+    window.addEventListener(type,guardEditing,true)
+  }
   floating.addEventListener('keydown',e=>e.stopPropagation())
+  root.addEventListener('input',e=>e.stopPropagation())
   window.addEventListener('resize',position)
   function refresh(){
     const doc=notionDocument.current()
@@ -381,7 +398,11 @@ h3{font-size:15px;line-height:1.5;margin:0 0 10px;overflow-wrap:anywhere}
   const observer=new MutationObserver(()=>{
     timer??=setTimeout(()=>{timer=undefined;refresh()},180)
   })
-  observer.observe(document.body,{childList:true,subtree:true})
-  window.addEventListener('popstate',refresh)
-  refresh()
+  function start(){
+    observer.observe(document.body,{childList:true,subtree:true})
+    window.addEventListener('popstate',refresh)
+    refresh()
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true})
+  else start()
 })()

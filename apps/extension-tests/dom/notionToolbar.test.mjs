@@ -25,6 +25,85 @@ const {platforms}=await import('../../studio/src/data.ts')
 const {isTarget}=await import('../../studio/src/deliveryTargets.ts')
 after(()=>{ui.window.close();hooks.deregister()})
 
+test('Notion capture handlers cannot redirect toolbar edits to the article',async t=>{
+  const extension=file=>readFileSync(new URL('../../extension/'+file,import.meta.url),'utf8')
+  const script=JSON.parse(extension('manifest.json')).content_scripts.find(entry=>entry.js.includes('notionToolbar.js'))
+  assert.equal(script.run_at,'document_start')
+  const roots=[],seen=[],requests=[]
+  const page=new JSDOM('<header class="notion-topbar"><button>分享</button></header><main contenteditable="true">原文</main>',{
+    url,runScripts:'outside-only',beforeParse(win){
+      const attach=win.Element.prototype.attachShadow
+      win.Element.prototype.attachShadow=function(opts){
+        const root=attach.call(this,opts)
+        roots.push(root)
+        return root
+      }
+      win.CSSStyleSheet.prototype.replaceSync??=()=>{}
+      win.chrome={runtime:{id:'test',onMessage:{addListener(){}},async sendMessage(msg){
+        requests.push(msg)
+        return {rows:[['csdn','CSDN',''],['juejin','掘金','']],selected:['csdn'],ticket:'test'}
+      }}}
+      win.notionDocument={current:()=>({id}),read:async()=>({title:'测试',html:win.document.querySelector('main').innerHTML})}
+      win.eval(extension('notionToolbar.js'))
+      // Simulate host shortcuts and clipboard handlers registered during page boot.
+      for(const type of ['keydown','keyup','copy','cut','paste','beforeinput','compositionstart','compositionend']){
+        win.addEventListener(type,event=>{
+          seen.push(type)
+          event.preventDefault()
+          if(type==='paste')win.document.querySelector('main').append('误粘贴')
+        },true)
+      }
+      win.document.addEventListener('input',()=>seen.push('input'))
+    }
+  })
+  const win=page.window
+  t.after(()=>win.close())
+  await new Promise(resolve=>win.addEventListener('load',resolve,{once:true}))
+  const [bar,panel]=roots,body=win.document.querySelector('main')
+  const click=node=>node.onclick({isTrusted:true})
+  const open=async()=>{
+    await click(bar.querySelector('button'))
+    await click([...panel.querySelectorAll('button')].find(node=>node.textContent==='一键分发'))
+    return panel.querySelector('textarea')
+  }
+  const dispatch=(node,type,init={})=>{
+    const Event=type.startsWith('key')?win.KeyboardEvent:win.Event
+    return node.dispatchEvent(new Event(type,{bubbles:true,composed:true,cancelable:true,...init}))
+  }
+  function paste(field,text){
+    assert.ok(dispatch(field,'paste'))
+    assert.ok(dispatch(field,'beforeinput'))
+    // jsdom does not implement native clipboard insertion.
+    field.setRangeText(text,field.selectionStart,field.selectionEnd,'end')
+    dispatch(field,'input')
+  }
+  body.focus()
+  const intro=await open()
+  await click(panel.querySelector('[aria-expanded]'))
+  assert.equal(panel.activeElement,intro)
+  assert.ok(dispatch(intro,'keydown',{key:'v',ctrlKey:true}))
+  paste(intro,'开头 原简介 末尾')
+  dispatch(intro,'keyup',{key:'v',ctrlKey:true})
+  intro.setSelectionRange(3,6)
+  paste(intro,'新简介\n第二行')
+  for(const type of ['copy','cut','compositionstart','compositionend'])assert.ok(dispatch(intro,type))
+  const search=panel.querySelector('input[aria-label="搜索平台"]')
+  search.focus()
+  paste(search,'掘金')
+  assert.equal(panel.querySelectorAll('.row').length,1)
+  dispatch(search,'keydown',{key:'Escape'})
+  const restored=await open()
+  assert.equal(restored.value,'开头 新简介\n第二行 末尾')
+  await click(panel.querySelector('.primary'))
+  const {article}=requests.at(-1)
+  assert.equal(article.excerpt,restored.value)
+  assert.equal(article.html,'原文')
+  assert.deepEqual(seen,[])
+  body.focus()
+  assert.equal(dispatch(body,'paste'),false)
+  assert.deepEqual(seen,['paste'])
+})
+
 function capture(body){
   const page=new JSDOM('<aside>不得导入</aside><main><img class="notion-page-cover" src="/image/cover"><div class="notion-page-block" data-block-id="'+id+'"><h1>测试标题</h1></div><div class="notion-page-content">'+body+'</div></main>',{url,runScripts:'outside-only'})
   const win=page.window
@@ -69,6 +148,52 @@ test('Notion extracts the current page only and localizes cover and repeated med
   assert.equal(draft.body.match(/image\/def/g).length,2)
 })
 
+test('Notion web import ignores empty mirrors of the same block, keeping numbered steps, code and images',async()=>{
+  const step=(id,label)=>'<div class="notion-numbered_list-block" data-block-id="'+id+'">'+
+    '<div><div><div><div contenteditable="false"><span></span></div><div>'+
+    '<div><div contenteditable="true"><div><span>'+label+'</span></div></div><div></div></div>'+
+    '<div class="notion-numbered_list-block" data-block-id="'+id+'"></div></div></div></div></div></div>'
+  const article=capture('<div class="notion-quote-block" data-block-id="intro"><p>导读</p>'+
+    '<div data-block-id="intro" class="notion-quote-block"></div></div>'+
+    '<h3>三个步骤</h3>'+step('a','安装')+step('b','生成 <code>workflow.py</code>')+step('c','核对结果')+
+    '<hr><h2>下一节</h2><div class="notion-image-block"><img src="/image/graph"></div><p><i>图注</i></p>')
+  const draft=await prepareNotion(article,'steps',new Map(),()=>{},new AbortController().signal,
+    async()=>new Blob(['img'],{type:'image/png'}),async()=>'/_linkgo/files/image/abc')
+  const doc=document.createElement('template')
+  doc.innerHTML=draft.body
+  assert.equal(doc.content.querySelectorAll('blockquote').length,1)
+  assert.equal(doc.content.querySelectorAll('ol').length,1)
+  assert.deepEqual([...doc.content.querySelectorAll('ol > li')].map(el=>el.textContent.trim()),['安装','生成 workflow.py','核对结果'])
+  assert.equal(doc.content.querySelector('li code').textContent,'workflow.py')
+  assert.equal(doc.content.querySelector('h2').textContent,'下一节')
+  assert.equal(doc.content.querySelector('img').getAttribute('src'),'/_linkgo/files/image/abc')
+  assert.equal(doc.content.querySelector('em').textContent,'图注')
+})
+
+test('Notion clipboard keeps actual nested lists and nonempty descendants, including repeated block IDs',async()=>{
+  const {notionPaste}=await import('../../studio/src/notionPaste.ts')
+  const {renderMarkdown}=await import('../../studio/src/markdown.ts')
+  const item=(id,body)=>'<div class="notion-bulleted-list-block" data-block-id="'+id+'">'+body+'</div>'
+  const html=item('top','正文'+item('child','子项'+item('child','\u200b'))+item('top','另一项'))+item('next','末项')
+  const work=notionPaste({types:['text/html'],getData:key=>key==='text/html'?html:'',files:[]})
+  const result=await work(new AbortController().signal,()=>{})
+  const doc=document.createElement('template')
+  doc.innerHTML=renderMarkdown(result.source,new Map())
+  assert.deepEqual([...doc.content.querySelectorAll('li > ul > li')].map(el=>el.textContent.trim()),['子项','另一项'])
+  assert.equal(doc.content.querySelectorAll('li').length,4)
+  assert.equal(doc.content.textContent.replace(/\s/g,''),'正文子项另一项末项')
+})
+
+test('a different empty list still fails verification and identifies the location without leaking text',async()=>{
+  const article=capture('<div class="notion-numbered_list-block" data-block-id="a">私密段落'+
+    '<div class="notion-numbered_list-block" data-block-id="b"></div></div>')
+  await assert.rejects(prepareNotion(article,'invalid',new Map(),()=>{},new AbortController().signal),error=>{
+    assert.match(error.message,/第 2 个有序列表未能完整还原/)
+    assert.doesNotMatch(error.message,/私密段落/)
+    return true
+  })
+})
+
 test('Notion import keeps literal HTML and repeated labels with separate link destinations',async()=>{
   const article=capture('<p>示例 &lt;table&gt;保留&lt;/table&gt;，<a href="/a">原文</a>、<a href="/b">原文</a></p>')
   const draft=await prepareNotion(article,'literal',new Map(),()=>{},new AbortController().signal)
@@ -77,6 +202,59 @@ test('Notion import keeps literal HTML and repeated labels with separate link de
   assert.equal(doc.content.textContent.trim(),'示例 <table>保留</table>，原文、原文')
   assert.deepEqual([...doc.content.querySelectorAll('a')].map(a=>a.href),[origin+'/a',origin+'/b'])
   assert.equal(doc.content.querySelector('table'),null)
+})
+
+test('Notion keeps a multiline bias variance equation as one display expression through distribution',async()=>{
+  const tex=String.raw`\mathbb{E}_{D,\epsilon}\!\left[(y-\hat f_D(x))^2\mid x\right]
+=
+\underbrace{(m(x)-g(x))^2}_{\text{偏差平方}}
++
+\underbrace{\mathbb{E}_D[(\hat f_D(x)-m(x))^2]}_{\text{方差}}
++
+\underbrace{\sigma^2(x)}_{\text{不可约噪声}}`
+  const article=capture('<p>推导开始</p><div class="notion-equation-block"><span class="katex"><math><annotation encoding="application/x-tex">'+tex+'</annotation></math><span aria-hidden="true">duplicate</span></span></div><p>推导结束</p>')
+  const draft=await prepareNotion(article,'disp',new Map(),()=>{},new AbortController().signal)
+  const doc=ui.window.document.createElement('template')
+  doc.innerHTML=draft.body
+  assert.equal(doc.content.querySelector('.article-formula')?.textContent,'$$'+tex+'$$',draft.body)
+  assert.equal(doc.content.querySelector('li,h1,em'),null)
+  assert.ok(draft.markdown.includes('$$'+tex+'$$'))
+  const {taskBodies}=await import('../../studio/src/sendDraft.ts')
+  const {renderedMathMarkdown,distributionMarkdown,renderMarkdown}=await import('../../studio/src/markdown.ts')
+  // Old imports can retain broken HTML alongside an intact Markdown source.
+  const prepare=taskBodies({...draft,body:'<h1>旧缓存</h1>'})
+  const raw=await prepare()
+  assert.equal(distributionMarkdown(draft.markdown,raw),draft.markdown)
+  for(const target of ['wechat','primebot','oschina']){
+    const body=await prepare(target)
+    doc.innerHTML=body
+    assert.equal(doc.content.querySelectorAll('img.math-display').length,1)
+    const svg=decodeURIComponent(doc.content.querySelector('img').getAttribute('src').split(',')[1])
+    for(const label of ['偏差平方','方差','不可约噪声'])assert.ok(svg.replace(/<[^>]+>/g,'').includes(label),label)
+    assert.doesNotMatch(doc.content.textContent,/旧缓存|underbrace|mathbb|\$\$/)
+    if(target==='oschina'){
+      doc.content.querySelector('img').setAttribute('src','linkgoasset1')
+      const md=renderedMathMarkdown(draft.markdown,doc.innerHTML)
+      assert.match(md,/!\[数学公式\]\(linkgoasset1\)/)
+      assert.doesNotMatch(md,/underbrace|mathbb|\$\$/)
+    }
+  }
+  const mixed=['普通标题','===','','记 $x_i$ 和 $y$。','','$$x_i^2$$','',draft.markdown,'','~~~tex',tex,'~~~'].join('\n')
+  const prepared=await taskBodies({...draft,markdown:mixed})('markdown')
+  doc.innerHTML=prepared
+  assert.equal(doc.content.querySelector('h1').textContent,'普通标题')
+  assert.equal(doc.content.querySelectorAll('img.math-display').length,1)
+  doc.content.querySelector('img').setAttribute('src','linkgoasset2')
+  assert.equal(renderedMathMarkdown(mixed,doc.innerHTML),mixed.replace('$$'+tex+'$$','![数学公式](linkgoasset2)'))
+  for(const [left,right] of [['$$','$$'],['\\[','\\]']]){
+    const formula=left+'\n'+tex+'\n'+right
+    const text=['前段',formula,'后段','','~~~tex',formula,'~~~'].join('\n')
+    doc.innerHTML=renderMarkdown(text,new Map())
+    assert.equal(doc.content.querySelectorAll('.article-formula').length,1)
+    assert.equal(doc.content.querySelector('.article-formula').textContent,formula)
+    assert.equal(doc.content.querySelector('pre').textContent.trim(),formula)
+    assert.equal(doc.content.querySelector('li,h1,em'),null)
+  }
 })
 
 test('Notion inline wrappers stay in the sentence and preserve actual code blocks',async()=>{

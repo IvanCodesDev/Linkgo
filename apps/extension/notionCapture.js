@@ -34,7 +34,7 @@ const notionDocument=(()=>{
       throw Error('正文尚未全部加载，请浏览完整篇文章后再试')
     if(copy.querySelector('.notion-toggle-block [aria-expanded="false"]'))throw Error('请展开折叠内容后再试')
     if(copy.querySelector('.notion-collection_view-block,.notion-video-block,.notion-audio-block,.notion-file-block,.notion-pdf-block,video,audio,iframe'))
-      throw Error('页面含数据库、媒体或附件，请先在工作台处理这些内容')
+      throw Error('页面含数据库、媒体或附件，请先在文章编辑器处理这些内容')
     for(const item of copy.querySelectorAll('button,[role=button]:not([contenteditable]),.notion-block-handle,.notion-presence-container,.notion-selectable-halo,.notion-page-icon,script,style,svg:not(.katex *)')){
       if(!item.querySelector('[contenteditable=true],[data-block-id],.katex,img,a[href]')&&!item.matches('a[href],img'))item.remove()
     }

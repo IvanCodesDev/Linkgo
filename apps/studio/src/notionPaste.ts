@@ -61,6 +61,15 @@ export function normalizeHtml(root:DocumentFragment){
   }
   for(const block of Array.from(root.querySelectorAll('[class*="notion-"][class*="-block"]')).reverse()){
     const type=[...block.classList].map(c=>/^notion-([\w-]+)-block$/.exec(c)?.[1]).find(Boolean)
+    // The web editor can repeat a block's ID on an empty child container.
+    // Retagging it would invent a nested list or quote which Markdown drops.
+    const id=block.getAttribute('data-block-id')
+    if(id&&block.localName==='div'&&!block.childElementCount&&!block.textContent.replace(/[\s\u200b\ufeff]/g,'')&&
+      !block.matches('[role=checkbox],[data-tex],[data-latex],[data-formula]')&&
+      block.parentElement?.closest('[data-block-id]')?.getAttribute('data-block-id')===id){
+      block.remove()
+      continue
+    }
     const heading=({header:1,'sub-header':2,sub_header:2,'sub-sub-header':3,sub_sub_header:3} as Record<string,number>)[type||'']
     if(heading && !block.querySelector('h1,h2,h3,h4,h5,h6,[role=heading]')){
       const text=block.querySelector('[contenteditable=true]')||block

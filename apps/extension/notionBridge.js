@@ -47,7 +47,7 @@ export async function notionRequest(msg,sender){
   const session=await chrome.storage.session.get(null)
   const entry=Object.entries(session).find(([key,row])=>key.startsWith('notion-link:')&&
     row.ticket===msg.ticket&&row.tab===sender.tab.id&&row.page===page)
-  if(!entry)throw Error('工作台标签已关闭，请从分发记录查看')
+  if(!entry)throw Error('文章编辑器标签已关闭，请从分发记录查看')
   const [key,binding]=entry
   if(msg.action==='details'){
     const tab=await chrome.tabs.update(Number(key.split(':')[1]),{active:true})
