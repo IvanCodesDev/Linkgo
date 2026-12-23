@@ -1,7 +1,8 @@
 import {Zip,ZipPassThrough} from 'fflate'
 import {canRestoreFile,digest,filePath,matchesAsset,openFileCache,originalName} from './articleFiles'
-import {articleResources} from './editorResources'
-import {linkDestination,markdownParser} from './markdown'
+import {articleResources,unescapeText} from './editorResources'
+import {linkDestination,markdownFormulaRanges,markdownParser} from './markdown'
+import {isDisplay} from './formulaSyntax'
 import {archiveAssets,markdownBytes,markdownHeader,pictureBytes} from './markdownMetadata'
 import {payloadLimit} from './storedArchive'
 
@@ -17,7 +18,7 @@ class CapacityError extends Error{}
 const sample='/assets/city-walk.webp'
 const inlineImage=/^data:image\/(?:png|jpe?g|gif|webp|avif|bmp)[;,]/i
 
-function safeName(title:string){
+export function safeName(title:string){
   const clean=Array.from(title.replace(/[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'_')).slice(0,60).join('').trim().replace(/[. ]+$/,'')
   if(/^(con|aux|prn|nul|com\d|lpt\d)(\.|$)/i.test(clean))return '_'+clean
   return clean||'未命名文章'
@@ -79,10 +80,47 @@ export function archive(signal:AbortSignal,limitMessage=tooLarge){
   }
 }
 
-export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progress:Progress,read=fileReader()){
+// Typora requires the two display fences on separate lines. Keep the TeX
+// editable, including any existing alignment, and never split a table cell.
+function portableMath(source:string,tree:ReturnType<typeof markdownParser.parse>){
+  if(!/\$\$|\\[[(]/.test(source))return source
+  const parts:string[]=[]
+  let cursor=0
+  for(const {start,length} of markdownFormulaRanges(source,tree)){
+    const end=start+length
+    const raw=source.slice(start,end)
+    let replacement:string
+    if(isDisplay(raw)){
+      const prefix=source.slice(source.lastIndexOf('\n',start-1)+1,start)
+      if(!/^(?:[ \t]*>)*[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?$/.test(prefix)||
+        !/^[ \t]*(?:\r?\n|$)/.test(source.slice(end)))continue
+      const indent=prefix.replace(/(?:[-+*]|\d+[.)])(?=[ \t]+$)/,mark=>' '.repeat(mark.length))
+      const tex=raw.slice(2,-2)
+      if(!tex.trim())continue
+      const newline='\n'+indent
+      const open=/^[ \t]*\r?\n/.test(tex)?'':newline
+      const close=tex.endsWith(newline)||/\n[ \t]*$/.test(tex)?'':newline
+      replacement='$$'+open+tex+close+'$$'
+    }else if(raw.startsWith('\\(')){
+      const tex=raw.slice(2,-2).trim()
+      // A dollar followed by a digit is currency in several Markdown readers.
+      if(!tex||/\d|\$/.test(source.charAt(end))||source[start-1]==='$'||/(^|[^\\])\$/.test(tex))continue
+      replacement='$'+tex+'$'
+    }else continue
+    if(raw===replacement)continue
+    parts.push(source.slice(cursor,start),replacement)
+    cursor=end
+  }
+  return cursor?parts.join('')+source.slice(cursor):source
+}
+
+type NoteOutput={folder:string,files:Map<string,Blob>,picture:(src:string,signal:AbortSignal)=>Promise<Blob>}
+export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progress:Progress,read=fileReader(),note?:NoteOutput){
   signal.throwIfAborted()
-  const {source,cover,images}=snapshot
-  if(!source.trim())throw new Error('请先填写正文。')
+  const {cover,images}=snapshot
+  if(!snapshot.source.trim())throw new Error('请先填写正文。')
+  const original=markdownParser.parse(snapshot.source)
+  const source=portableMath(snapshot.source,original)
   const title=snapshot.title.trim()
   const base=safeName(title)
   const resolve=(url:string)=>{
@@ -93,7 +131,10 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   const assets=new Map<string,string>()
   function collect(url:string,label:string){
     const src=resolve(url)
-    if(filePath(src)||src===sample||inlineImage.test(src)){
+    if(note&&!filePath(src)&&src!==sample&&!inlineImage.test(src)&&!/^https:\/\//i.test(src)){
+      throw Error('请先补齐「'+label.slice(0,50)+'」的图片或文件')
+    }
+    if(note||filePath(src)||src===sample||inlineImage.test(src)){
       if(!assets.has(src))assets.set(src,label)
     }else if(images.has(url)||/^data:image\//i.test(src)){
       throw new Error('「'+label.slice(0,50)+'」的图片格式暂不支持导出，请更换为 PNG 或 JPG。')
@@ -101,7 +142,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       throw new Error('「'+label.slice(0,50)+'」缺少可导出的本地文件，请重新选择。')
     }
   }
-  const tree=markdownParser.parse(source)
+  const tree=source===snapshot.source?original:markdownParser.parse(source)
   const resources=articleResources(source,tree)
   const embedded=resources.filter(item=>item.html&&item.address)
   let pos=0
@@ -135,27 +176,33 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   for(const {url} of standalone.values())collect(url,'正文附件')
   if(cover)collect(cover,'封面')
   const warnings:string[]=[]
-  const zip=assets.size?archive(signal):undefined
+  const zip=assets.size&&!note?archive(signal):undefined
+  let remaining=payloadLimit
   const paths=new Map<string,string>()
-  if(zip){
+  if(zip||note){
     for(const [src,label] of assets){
       signal.throwIfAborted()
       const index=paths.size+1
       progress('正在导出文件 '+index+' / '+assets.size)
-      const blob=await read(src,signal,zip.remaining).catch(reason=>{
+      const remote=note&&/^https:\/\//i.test(src)
+      const blob=await (remote?note.picture(src,signal):read(src,signal,remaining)).catch(reason=>{
         if(reason instanceof CapacityError)throw reason
         return undefined
       })
       signal.throwIfAborted()
       if(!blob?.size)throw new Error('无法读取「'+label.slice(0,50)+'」，请补回原文件后再导出。')
       const type=blob.type.split(';')[0]
-      const image=src===coverSrc||src.startsWith('/_linkgo/files/image/')||src===sample||inlineImage.test(src)
+      remaining-=blob.size
+      if(remaining<0)throw new CapacityError(tooLarge)
+      const image=remote||src===coverSrc||src.startsWith('/_linkgo/files/image/')||src===sample||inlineImage.test(src)
       if(image&&(!type.startsWith('image/')||!formats[type])){
         throw new Error('「'+label.slice(0,50)+'」的图片格式暂不支持导出。')
       }
       if(image&&blob.size>pictureBytes&&!warnings.length)warnings.push('单张图片超过 24 MB')
-      const name=(src===coverSrc?'cover':'assets/file-'+index)+'.'+extension(blob,label)
-      await zip.add(name,blob)
+      const stem=src===coverSrc?'cover':'file-'+index
+      const name=(note?note.folder+'/':src===coverSrc?'':'assets/')+stem+'.'+extension(blob,label)
+      if(note)note.files.set(name,blob)
+      else await zip!.add(name,blob)
       paths.set(src,name)
     }
   }
@@ -165,8 +212,14 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   // GFM autolinks turn URLs/emails into anchors, causing import to treat
   // the exported title as an authored heading and prepend it to the body.
   const heading=title.replace(/[\r\n]/g,' ').replace(/[\\[\]*_\x60<>~&|#$.@:]/g,c=>'&#'+c.charCodeAt(0)+';')
-  const parts=[markdownHeader(snapshot.excerpt,!title)]
-  if(title)parts.push('# '+heading+'\n\n')
+  const parts:string[]=[]
+  if(note){
+    const properties={title,description:snapshot.excerpt?.trim()||undefined,cover:coverSrc?paths.get(coverSrc):undefined}
+    parts.push('---\n')
+    for(const [name,value] of Object.entries(properties))if(value)parts.push(name+': '+JSON.stringify(value)+'\n')
+    parts.push('---\n\n')
+  }else parts.push(markdownHeader(snapshot.excerpt,!title))
+  if(title&&!note)parts.push('# '+heading+'\n\n')
   pos=0
   if(paths.size)tree.iterate({enter(node){
     if(node.name==='HTMLBlock'){
@@ -183,7 +236,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
     const url=source.slice(node.from,node.to).replace(/^<(.+)>$/,'$1')
     const parent=node.node.parent
     if((parent?.name==='Image'||parent?.name==='Link')&&linkDestination(parent)?.from!==node.from)return
-    const path=paths.get(resolve(url))
+    const path=paths.get(resolve(unescapeText(url)))
     if(!path)return
     const bare=standalone.get(node.from)
     if(bare){
@@ -199,8 +252,9 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   if(markdown.size>markdownBytes)warnings.push('正文文件超过 5 MB')
   // Keep Markdown downloads available for other editors. Only advertise
   // a restorable backup when the workbench can read the output itself.
-  const warning=warnings.length?warnings.join('，')+'，无法直接导回工作台。需要完整恢复时请用文章库备份。':
-    assets.size>archiveAssets?'素材超过 10000 个，导回工作台时请先解压，再选择文章目录。':undefined
+  const warning=warnings.length?warnings.join('，')+'，无法直接导回文章编辑器。需要完整恢复时请用文章库备份。':
+    assets.size>archiveAssets?'素材超过 10000 个，导回文章编辑器时请先解压，再选择文章目录。':undefined
+  if(note&&markdown.size>remaining)throw new CapacityError(tooLarge)
   if(!zip)return {filename:base+'.md',blob:markdown,warning}
   await zip.add(base+'.md',markdown)
   return {filename:base+'.zip',blob:zip.finish(),warning}

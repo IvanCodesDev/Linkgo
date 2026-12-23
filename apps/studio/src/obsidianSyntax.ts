@@ -15,13 +15,11 @@ function protectedSpans(source:string){
   return protectedRanges.sort((a,b)=>a.from-b.from)
 }
 
-// Work outside code examples, URLs and formulas. Recalculate offsets after
-// each pass so comments and links can also occur inside a highlighted phrase.
-function replaceInProse(source:string,tokens:RegExp,replace:(match:RegExpExecArray)=>string){
-  const spans=protectedSpans(source)
-  const chunks:string[]=[]
-  let offset=0,i=0
+function* proseMatches(source:string,tokens:RegExp){
+  let spans:ReturnType<typeof protectedSpans>|undefined
+  let i=0
   for(let match; (match=tokens.exec(source));){
+    spans??=protectedSpans(source)
     const start=match.index
     while(i<spans.length&&spans[i].to<=start)i++
     if(spans[i]?.from<=start){
@@ -32,8 +30,25 @@ function replaceInProse(source:string,tokens:RegExp,replace:(match:RegExpExecArr
       tokens.lastIndex=start+2
       continue
     }
-    chunks.push(source.slice(offset,start),replace(match))
-    offset=tokens.lastIndex
+    yield match
+  }
+}
+
+// A selected subfolder may not include the vault's .obsidian directory.
+// Only use syntax in prose as evidence, never examples inside code or equations.
+export function hasObsidianSyntax(source:string){
+  const markers=/!?\[\[[^\]\n]+\]\](?!\()|%%[\s\S]+?%%|(?<![=])==(?=\S)[^=\n]+(?<!\s)==(?!=)/g
+  return !proseMatches(source,markers).next().done
+}
+
+// Work outside code examples, URLs and formulas. Recalculate offsets after
+// each pass so comments and links can also occur inside a highlighted phrase.
+function replaceInProse(source:string,tokens:RegExp,replace:(match:RegExpExecArray)=>string){
+  const chunks:string[]=[]
+  let offset=0
+  for(const match of proseMatches(source,tokens)){
+    chunks.push(source.slice(offset,match.index),replace(match))
+    offset=match.index+match[0].length
   }
   return chunks.join('')+source.slice(offset)
 }
@@ -44,7 +59,7 @@ export function convertObsidian(body:string,image:(path:string)=>string){
     if(match[0].length<4)throw Error('笔记中有未闭合的 %% 注释，请检查后再导入')
     return ''
   })
-  if(body.includes('[['))body=replaceInProse(body,/(!?)\[\[([^\]\n]+)\]\]/g,match=>{
+  if(body.includes('[['))body=replaceInProse(body,/(!?)\[\[([^\]\n]+)\]\](?!\()/g,match=>{
     const [raw,alias]=match[2].replace(/\\\|/g,'|').split('|')
     const target=raw.trim()
     if(match[1]){

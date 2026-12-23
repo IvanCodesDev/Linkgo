@@ -1,5 +1,6 @@
 import {isMap,parseDocument} from 'yaml'
-import {convertObsidian} from './obsidianSyntax'
+import {convertObsidian,hasObsidianSyntax} from './obsidianSyntax'
+import {readMarkdownHeader} from './markdownMetadata'
 import {inspectMarkdownSource,readMarkdownFile,relativeName,resolvePath,validatePicture} from './markdownImport'
 
 function properties(source:string){
@@ -64,8 +65,19 @@ function vaultImages(note:File,files:File[],supplements:Map<string,File>){
   return {find,relative,index,ambiguous}
 }
 
-export async function inspectObsidian(file:File,selection:File[],supplements=new Map<string,File>(),signal?:AbortSignal){
-  const meta=properties(await readMarkdownFile(file,signal))
+export async function inspectFolderMarkdown(file:File,selection:File[],supplements=new Map<string,File>(),signal?:AbortSignal){
+  const source=await readMarkdownFile(file,signal)
+  const pathToNote=localName(file)
+  // Only consult file names. A neighbouring vault must not affect unrelated articles.
+  const inVault=selection.some(item=>{
+    const name=localName(item)
+    const marker=name.indexOf('/.obsidian/')
+    return marker>=0&&pathToNote.startsWith(name.slice(0,marker+1))
+  })
+  if(readMarkdownHeader(source).source!==source||(!inVault&&!hasObsidianSyntax(source))){
+    return inspectMarkdownSource(source,file,selection,supplements)
+  }
+  const meta=properties(source)
   const vault=vaultImages(file,selection,supplements)
   const {body,links}=convertObsidian(meta.body,path=>vault.relative(vault.find(path)))
   const coverName=meta.cover?.replace(/^!?\[\[([^\]|]+)(?:\|[^\]]*)?\]\]$/,'$1')

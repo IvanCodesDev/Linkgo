@@ -110,12 +110,12 @@ export async function inspectLibrary(file:Blob,signal:AbortSignal,progress:Progr
   signal.throwIfAborted()
   if(file.size>archiveLimit)throw new Error(tooLarge)
   if(file.size<22)throw new Error(invalid)
-  const single='这是单篇 Markdown 备份，请在创作工作台选择「导入」。'
+  const single='这是单篇 Markdown 备份，请在文章编辑器选择「导入」。'
   try{
     const entries=await storedArchive(file,signal,maxFiles+2,name=>{
       if(/^(?:assets\/file-\d+\.|cover\.|[^/\\]+\.md$)/i.test(name))throw new Error(single)
       if(name!==manifest&&name!==checksum&&!/^files\/[1-9]\d{0,4}$/.test(name))throw new Error(invalid)
-    },false)
+    },'library')
     const data=(name:string)=>{
       const entry=entries.get(name)
       if(!entry)throw new Error(invalid)

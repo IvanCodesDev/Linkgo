@@ -10,26 +10,25 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
   const dialog=useRef<HTMLDialogElement>(null)
   const picker=useRef<HTMLInputElement>(null)
   const folder=useRef<HTMLInputElement>(null)
-  const vault=useRef<HTMLInputElement>(null)
   const replacement=useRef<HTMLInputElement>(null)
   const supplements=useRef(new Map<string,File>())
   const current=useRef<AbortController|null>(null)
   const [files,setFiles]=useState<File[]>([])
-  const [obsidian,setObsidian]=useState(false)
   const [query,setQuery]=useState('')
   const [selected,setSelected]=useState<File>()
   const [plan,setPlan]=useState<MarkdownPlan>()
   const [error,setError]=useState('')
   const [progress,setProgress]=useState('')
-  const supported=(item:File)=>isMarkdown(item)||/\.(?:docx|html?)$/i.test(item.name)
-  const documents=files.filter(obsidian?isMarkdown:supported)
+  const supported=(item:File)=>(isMarkdown(item)||/\.(?:docx|html?)$/i.test(item.name))&&
+    !item.webkitRelativePath?.split('/').slice(1).some(part=>part.startsWith('.'))
+  const documents=files.filter(supported)
   const matches=query?documents.filter(file=>relativeName(file).toLowerCase().includes(query.toLowerCase())):documents
   useEffect(()=>{
     dialog.current?.showModal()
     return ()=>current.current?.abort()
   },[])
 
-  async function inspect(selection:File[],file?:File,keepSupplements=false,fromVault=obsidian){
+  async function inspect(selection:File[],file?:File,keepSupplements=false){
     current.current?.abort()
     if(!keepSupplements)supplements.current.clear()
     const controller=current.current=new AbortController()
@@ -39,7 +38,7 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
     setSelected(file)
     setFiles(selection)
     try{
-      if(!fromVault&&selection[0]?.webkitRelativePath&&selection.some(isMarkdown)){
+      if(selection[0]?.webkitRelativePath&&selection.some(isMarkdown)){
         const {inspectBackupFolder}=await import('./markdownArchive')
         const backup=await inspectBackupFolder(selection,controller.signal,supplements.current)
         if(controller.signal.aborted)return
@@ -50,19 +49,18 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
         }
       }
       if(!file){
-        if(fromVault&&!selection.some(isMarkdown))setError('所选文件夹内没有 Markdown 笔记')
-        else if(!selection.some(supported))setError('请选择 Markdown、Word（.docx）或 HTML 文件')
+        if(!selection.some(supported))setError('请选择 Markdown、Word（.docx）或 HTML 文件')
         return
       }
-      const result=fromVault?await (await import('./obsidianImport')).inspectObsidian(file,selection,supplements.current,controller.signal):
-        isMarkdown(file)?await inspectMarkdown(file,selection,supplements.current,controller.signal):
-        await (await import('./documentImport')).inspectDocument(file,selection,supplements.current,controller.signal)
+      const inspectFile=!isMarkdown(file)?(await import('./documentImport')).inspectDocument:
+        file.webkitRelativePath?(await import('./obsidianImport')).inspectFolderMarkdown:inspectMarkdown
+      const result=await inspectFile(file,selection,supplements.current,controller.signal)
       if(!controller.signal.aborted)setPlan(result)
     }catch(e){
       if(!controller.signal.aborted)setError(e instanceof Error?e.message:'读取文件失败，请重新选择')
     }
   }
-  async function inspectBackup(file:File){
+  async function inspectZip(file:File){
     current.current?.abort()
     const controller=current.current=new AbortController()
     supplements.current.clear()
@@ -70,34 +68,29 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
     setSelected(undefined)
     setPlan(undefined)
     setError('')
-    setProgress('正在检查备份…')
+    setProgress('正在检查 ZIP…')
     try{
-      const {inspectArchive}=await import('./markdownArchive')
-      const result=await inspectArchive(file,controller.signal,percent=>{
-        if(!controller.signal.aborted)setProgress(percent===100?'正在读取正文…':'正在校验备份 '+percent+'%')
+      const {openArticleZip}=await import('./markdownArchive')
+      const result=await openArticleZip(file,controller.signal,percent=>{
+        if(!controller.signal.aborted)setProgress(percent===100?'正在读取正文…':'正在校验 ZIP '+percent+'%')
       })
-      if(!controller.signal.aborted)setPlan(result)
+      if(!controller.signal.aborted){
+        setFiles(result.files)
+        setSelected(result.selected)
+        setPlan(result.plan)
+      }
     }catch(e){
-      if(!controller.signal.aborted)setError(e instanceof Error?e.message:'读取备份失败，请重新选择')
+      if(!controller.signal.aborted)setError(e instanceof Error?e.message:'读取 ZIP 失败，请重新选择')
     }finally{
       if(!controller.signal.aborted)setProgress('')
     }
   }
-  function choose(list:FileList|null,fromVault=false){
+  function choose(list:FileList|null){
     if(!list?.length||progress)return
     let selection=Array.from(list)
     setQuery('')
-    if(fromVault){
-      setObsidian(true)
-      selection=selection.filter(file=>!relativeName(file).split('/').slice(1).some(part=>part.startsWith('.'))&&
-        (isMarkdown(file)||/\.(?:png|jpe?g|webp|gif|avif|bmp)$/i.test(file.name)))
-      const notes=selection.filter(isMarkdown)
-      void inspect(selection,notes.length===1?notes[0]:undefined,false,true)
-      return
-    }
     if(selection.length===1&&/\.zip$/i.test(selection[0].name)){
-      setObsidian(false)
-      void inspectBackup(selection[0])
+      void inspectZip(selection[0])
       return
     }
     const articles=selection.filter(supported)
@@ -107,8 +100,7 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
       selection=[...files.filter(f=>!paths.has(relativeName(f))),...selection]
       void inspect(selection,selected,true)
     }else{
-      setObsidian(false)
-      void inspect(selection,articles.length===1?articles[0]:undefined,false,false)
+      void inspect(selection,articles.length===1?articles[0]:undefined)
     }
   }
   async function save(){
@@ -132,11 +124,10 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
   return <dialog className="markdown-import" ref={dialog} aria-labelledby="import-heading" onCancel={close}
     onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();choose(event.dataTransfer.files)}}>
     <div className="modal-head"><h2 id="import-heading">导入文章</h2><button aria-label="关闭" onClick={close}><X/></button></div>
-    <p className="muted">支持 Markdown、Word（.docx）、HTML 和单篇备份 ZIP。配图位于子目录时请选择文件夹。</p>
+    <p className="muted">支持 Markdown、Word（.docx）和 HTML。Markdown 和配图可直接选择 ZIP 或文件夹导入，含多篇时可选择其中一篇。</p>
     <div className="import-pickers">
       <button disabled={!!progress} onClick={()=>picker.current?.click()}><FileText/>选择文件</button>
       <button disabled={!!progress} onClick={()=>folder.current?.click()}><FolderOpen/>选择文件夹</button>
-      <button disabled={!!progress} onClick={()=>vault.current?.click()}><img src="/assets/platforms/obsidian.svg" width="18" height="18" alt=""/>Obsidian</button>
     </div>
     <input hidden multiple type="file" ref={picker} accept=".md,.markdown,.html,.htm,.docx,.zip,.bmp,.jpg,.jpeg,.png,.webp,.gif,.avif" onChange={e=>{choose(e.target.files);e.target.value=''}}/>
     <input hidden multiple type="file" ref={folder} {...{webkitdirectory:''}} onChange={e=>{choose(e.target.files);e.target.value=''}}/>
@@ -147,8 +138,6 @@ export function MarkdownImportDialog({workspace,onClose,onSaved}:Props){
       supplements.current.set(path,file)
       void inspect(files,selected,true)
     }}/>
-    <input hidden multiple type="file" ref={vault} {...{webkitdirectory:''}} onChange={e=>{choose(e.target.files,true);e.target.value=''}}/>
-    {obsidian&&<p className="muted">仅导入所选笔记和引用的图片，原文件保持不变。</p>}
     {documents.length>8&&!plan?.archive&&!progress&&<input type="search" aria-label="搜索文章" placeholder="搜索文章名称或路径"
       value={query} onChange={e=>{
         current.current?.abort()

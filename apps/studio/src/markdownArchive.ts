@@ -1,10 +1,11 @@
-import {archiveLimit,storedArchive} from './storedArchive'
+import {archiveLimit,storedArchive,ZipCapacityError} from './storedArchive'
 import {formats} from './markdownExport'
-import {archiveAssets,pictureBytes} from './markdownMetadata'
-import {inspectMarkdown} from './markdownImport'
+import {archiveAssets,pictureBytes,readMarkdownHeader} from './markdownMetadata'
+import {inspectMarkdownSource,isMarkdown,readMarkdownFile} from './markdownImport'
 import {linkDestination,markdownParser} from './markdown'
+import {hasObsidianSyntax} from './obsidianSyntax'
 
-const invalid='无法读取 LinkGo 备份，请检查文件完整性，或解压后选择文章目录。'
+const invalid='无法读取 ZIP，请检查压缩包或备份是否完整，或解压后选择文章目录。'
 const mime=new Map(Object.entries(formats).map(([type,ext])=>[ext,type]))
 const asset=/^assets\/file-[1-9]\d*\.[a-z0-9]+$/
 const cover=/^cover\.(?:jpg|png|webp|gif|avif|bmp)$/
@@ -13,7 +14,7 @@ const documentName=/^[^/\\:\x00-\x1f]+\.md$/i
 // Folder selection includes the parent directory. Normalize paths and MIME
 // types to the same shape as ZIP entries without reading large media into JS.
 function backupEntry(path:string,part:BlobPart){
-  const type=mime.get(path.split('.').at(-1)!)??'application/octet-stream'
+  const type=mime.get(path.split('.').at(-1)!.toLowerCase())??'application/octet-stream'
   const entry=new File([part],path.split('/').at(-1)!,{type})
   Object.defineProperty(entry,'webkitRelativePath',{value:path})
   return entry
@@ -22,7 +23,7 @@ function backupEntry(path:string,part:BlobPart){
 export async function inspectBackupFolder(files:File[],signal:AbortSignal,supplements=new Map<string,File>()){
   signal.throwIfAborted()
   const root=/^[^/]+\//.exec(files[0]?.webkitRelativePath)?.[0]
-  if(!root||files.length<2)return
+  if(!root)return
   const byName=new Map<string,File>()
   const docs:string[]=[],covers:string[]=[]
   for(const file of files){
@@ -38,42 +39,63 @@ export async function inspectBackupFolder(files:File[],signal:AbortSignal,supple
   // Only the exact, single-article layout can supply an independent cover.
   // Loose files, normal article folders and multi-document selections keep
   // their existing import workflow.
-  if(docs.length!==1||byName.size<2)return
+  if(docs.length!==1)return
   if(covers.length>1)throw new Error('备份目录含多个封面，请只保留一张。')
+  // A note and its cover.png can look exactly like an extracted backup.
+  const source=await readMarkdownFile(byName.get(docs[0])!,signal)
+  if(byName.size===1&&!source.includes('assets/file-'))return
+  if(byName.size===1+covers.length&&readMarkdownHeader(source).source===source&&hasObsidianSyntax(source))return
   for(const [path,file] of byName)byName.set(path,backupEntry(path,file))
-  return planBackup(byName,docs[0],covers[0],signal,supplements)
+  return planBackup(byName,docs[0],covers[0],source,supplements)
 }
 
-// Only accept the flat document + numbered assets emitted by LinkGo. Never
-// unpack paths to disk or inflate arbitrary compressed data from a drop.
-export async function inspectArchive(file:File,signal:AbortSignal,progress?:(percent:number)=>void){
+// Supply the same virtual root as a folder picker. This permits ../images
+// from a nested article without allowing references outside the archive.
+export async function openArticleZip(file:File,signal:AbortSignal,progress?:(percent:number)=>void){
   signal.throwIfAborted()
   const library='这是文章库备份，请在「我的文章」中选择「备份与恢复」。'
   if(file.size>archiveLimit&&/^LinkGo-文章库-.*\.zip$/i.test(file.name))throw new Error(library)
-  if(file.size>archiveLimit)throw new Error('大于 256 MB 的备份请先解压，再选择文章目录。')
+  if(file.size>archiveLimit)throw new Error('大于 256 MB 的 ZIP 请先解压，再选择文章目录。')
   let entries
   try{
     entries=await storedArchive(file,signal,archiveAssets+1,name=>{
       if(name==='linkgo-library.json'||/^files\/\d+$/.test(name))throw new Error(library)
-      if(!documentName.test(name)&&!asset.test(name)&&!cover.test(name))throw new Error(invalid)
-    },true,progress)
+      if(name==='./')return
+      if(/[:\x00-\x1f]/.test(name)||name.replace(/\/$/,'').split('/').some(part=>!part||part==='.'||part==='..'))throw new Error(invalid)
+    },'article',progress)
   }catch(error){
     signal.throwIfAborted()
-    if(error instanceof Error&&error.message===library)throw error
+    if(error instanceof ZipCapacityError||error instanceof Error&&error.message===library)throw error
     throw new Error(invalid)
   }
-  const docs=[...entries.keys()].filter(name=>documentName.test(name))
-  const covers=[...entries.keys()].filter(name=>cover.test(name))
-  if(docs.length!==1||covers.length>1)throw new Error(invalid)
-  const byName=new Map<string,File>()
-  for(const [path,data] of entries)byName.set(path,backupEntry(path,data))
-  return planBackup(byName,docs[0],covers[0],signal)
+  const root=(file.name.replace(/\.zip$/i,'')||'ZIP')+'/'
+  const files:File[]=[]
+  for(const [path,data] of entries){
+    if(path.endsWith('/')||path.split('/').some(part=>part==='__MACOSX'||part.startsWith('.')&&part!=='.obsidian'))continue
+    if(asset.test(path)||/\.(?:md|markdown|jpe?g|png|webp|bmp|gif|avif)$/i.test(path)){
+      files.push(backupEntry(root+path,data))
+    }
+  }
+  const docs=files.filter(f=>isMarkdown(f)&&!f.webkitRelativePath.includes('/.obsidian/'))
+  if(!docs.length)throw new Error('ZIP 中没有找到 .md 或 .markdown 文章，请检查所选文件。')
+  const backup=await inspectBackupFolder(files,signal)
+  if(backup)return {files,selected:docs.find(f=>f.webkitRelativePath.slice(root.length)===f.name),plan:backup}
+  if(docs.length>1)return {files}
+  const {inspectFolderMarkdown}=await import('./obsidianImport')
+  const plan=await inspectFolderMarkdown(docs[0],files,new Map(),signal)
+  return {files,selected:docs[0],plan}
 }
 
-async function planBackup(byName:Map<string,File>,doc:string,coverName:string|undefined,signal:AbortSignal,supplements?:Map<string,File>){
-  const plan=await inspectMarkdown(byName.get(doc)!,[...byName.values()],supplements,signal)
-  signal.throwIfAborted()
-  if(!supplements&&plan.missing.length)throw new Error('备份中缺少正文图片，请重新导出或解压后补选。')
+// Non-interactive restores must never choose a manuscript or skip a missing image.
+export async function inspectArchive(file:File,signal:AbortSignal,progress?:(percent:number)=>void){
+  const {plan}=await openArticleZip(file,signal,progress)
+  if(!plan)throw new Error('备份包含多篇文章，请在导入窗口选择一篇。')
+  if(plan.missing.length)throw new Error('备份中缺少正文图片，请在导入窗口补选。')
+  return plan
+}
+
+function planBackup(byName:Map<string,File>,doc:string,coverName:string|undefined,source:string,supplements:Map<string,File>){
+  const plan=inspectMarkdownSource(source,byName.get(doc)!,[...byName.values()],supplements)
   const image=coverName?byName.get(coverName):undefined
   if(image&&!image.size)throw new Error('封面文件为空，请检查备份。')
   if(image&&image.size>pictureBytes)throw new Error('封面超过 24 MB，请压缩后再试。')
