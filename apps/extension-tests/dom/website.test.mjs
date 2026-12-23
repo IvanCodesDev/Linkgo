@@ -18,14 +18,70 @@ test('quick start links to the tested archive and both browser install paths',t=
   assert.match(site('install/index.html'),/加载解压缩的扩展/)
 })
 function catalog(t,hash=''){
-  const dom=new JSDOM(site('platforms/index.html'),{url:'https://example.org/platforms/'+hash,runScripts:'outside-only'})
+  return guidePage(t,'platforms/',hash)
+}
+function guidePage(t,path,hash='',compact){
+  const dom=new JSDOM(site(path+'index.html'),{url:'https://example.org/'+path+hash,runScripts:'outside-only'})
   t.after(()=>dom.window.close())
   const {window}=dom
+  if(compact) window.matchMedia=()=>compact
   window.HTMLElement.prototype.scrollIntoView=()=>{}
+  // Outside-only evaluation does not set the script URL used for site-relative links.
+  Object.defineProperty(window.document,'currentScript',{
+    value:window.document.querySelector('script[src$="platforms/catalog.js"]')
+  })
   window.eval(site('platforms/catalog.js'))
   return window.document
 }
 const visible=doc=>[...doc.querySelectorAll('.catalog li:not([hidden])')].map(el=>el.id)
+
+test('guide switches keep the shell and restore article controls without duplicates',async t=>{
+  const doc=guidePage(t,'docs/')
+  const win=doc.defaultView
+  const sidebar=doc.querySelector('.guide-sidebar')
+  const search=doc.querySelector('.docs-search input')
+  win.scrollTo=()=>{}
+  win.fetch=async url=>({ok:true,text:async()=>site(url.pathname.slice(1)+'index.html')})
+  async function open(path){
+    doc.querySelector(`#guide-nav > a[href$="/${path}"]`).click()
+    await new Promise(resolve=>win.setTimeout(resolve,0))
+    assert.equal(win.location.pathname,'/'+path)
+    assert.equal(doc.querySelector('.guide-sidebar'),sidebar)
+    assert.equal(doc.querySelector('.docs-search input'),search)
+    assert.equal(doc.querySelectorAll('#guide-nav > a[aria-current]').length,1)
+    assert.equal(doc.querySelectorAll('#chapter-sheet').length,1)
+  }
+  await open('install/')
+  await open('docs/quick-start/')
+  assert.equal(doc.querySelectorAll('.code-sample').length,0)
+  await open('install/')
+  assert.equal(doc.querySelectorAll('.code-sample button').length,1)
+})
+
+test('mobile docs reuse search and chapter links when switching back to desktop',t=>{
+  const compact=Object.assign(new EventTarget(),{matches:true})
+  const overview=guidePage(t,'docs/','',compact)
+  assert.ok(overview.querySelector('main .docs-search'))
+  const doc=guidePage(t,'docs/quick-start/','',compact)
+  const button=doc.querySelector('.toc-toggle')
+  const sheet=doc.getElementById('chapter-sheet')
+  sheet.showModal=()=>{sheet.open=true}
+  sheet.close=()=>{sheet.open=false}
+  const toc=doc.querySelector('#guide-nav .guide-toc')
+  assert.equal(button.textContent,'本页目录')
+  assert.equal(button.childElementCount,0)
+  button.click()
+  assert.ok(sheet.open && sheet.contains(toc))
+  assert.equal(toc.querySelectorAll('a').length,doc.querySelectorAll('main > h2').length)
+  compact.matches=false
+  compact.dispatchEvent(new Event('change'))
+  assert.equal(sheet.open,false)
+  assert.ok(doc.querySelector('#guide-nav').contains(toc))
+  for(const page of [overview,doc]){
+    assert.equal(page.querySelectorAll('.docs-search').length,1)
+    assert.ok(page.querySelector('.guide-tools .docs-search'))
+  }
+})
 
 test('public platform list, home links and studio match actual extension capabilities',async t=>{
   let receive,capabilities
@@ -57,7 +113,7 @@ test('public platform list, home links and studio match actual extension capabil
     assert.equal(receive({type:'checkLogin',platform:'juejin'},other,()=>assert.fail('wrong origin')),undefined)
   }
   assert.equal(reads.length,4)
-  assert.deepEqual(capabilities.accountPlatforms.slice().sort(),Object.keys(targets).sort())
+  assert.deepEqual(capabilities.accountPlatforms.slice().sort(),Object.keys(targets).filter(id=>id!=='obsidian').sort())
   responses.push(Response.json({data:{user_id:'889988',name:'private'}}))
   const probe={type:'accountStatus',platform:'juejin'}
   assert.deepEqual(await new Promise(resolve=>receive(probe,sender,resolve)),{status:'in'})
@@ -65,16 +121,86 @@ test('public platform list, home links and studio match actual extension capabil
     assert.equal(receive(probe,other,()=>assert.fail('wrong origin')),undefined)
   }
   assert.equal(reads.length,5)
-  const active=[...doc.querySelectorAll('[data-kind=draft],[data-kind=document]')].map(el=>el.id).sort()
+  const active=[...doc.querySelectorAll('[data-kind=draft],[data-kind=document],[data-kind=local]')].map(el=>el.id).sort()
   assert.deepEqual(active,Object.keys(targets).sort())
-  assert.deepEqual(active,[...capabilities.platforms].sort())
-  assert.deepEqual(active,Object.keys(mockReceipts('coverage')).sort())
+  assert.deepEqual(active.filter(id=>id!=='obsidian'),[...capabilities.platforms].sort())
+  assert.deepEqual(active.filter(id=>id!=='obsidian'),Object.keys(mockReceipts('coverage')).sort())
   const listed=platforms.map(([id])=>id).sort()
   assert.deepEqual([...doc.querySelectorAll('.catalog li')].map(el=>el.id).sort(),listed)
   assert.deepEqual([...home.window.document.querySelectorAll('.platform-group a')].map(a=>a.hash.slice(1)).sort(),listed)
-  assert.deepEqual(listed.filter(id=>!active.includes(id)),['notion','obsidian'])
-  assert.equal(doc.querySelector('[data-extension-version]').textContent,capabilities.version)
+  assert.deepEqual(listed.filter(id=>!active.includes(id)),[])
+  assert.equal(capabilities.version,manifest.version)
+  assert.equal(doc.querySelector('[data-extension-version]').textContent,manifest.version_name??manifest.version)
   assert.doesNotMatch(home.window.document.body.textContent,/待填写|即将上线|地址待配置/)
+})
+
+test('release pages share one display name and group earlier releases without patch numbers',t=>{
+  const manifest=JSON.parse(file('extension/manifest.json'))
+  const history=guidePage(t,'changelog/')
+  const home=new JSDOM(site('index.html'))
+  t.after(()=>home.window.close())
+  const guides=['docs/','install/','docs/quick-start/','platforms/','privacy/']
+  for(const doc of [history,home.window.document,...guides.map(path=>guidePage(t,path))]){
+    assert.deepEqual([...doc.querySelectorAll('[data-extension-version]')].map(el=>el.textContent),[manifest.version_name??manifest.version])
+    assert.doesNotMatch(doc.body.textContent,/\b0\.\d+\.\d+\b/)
+  }
+  assert.equal(history.querySelectorAll('main > h2').length,2)
+  assert.equal(history.querySelectorAll('main > ul:last-of-type > li').length,3)
+})
+
+test('beta feature navigation covers the six topics and separates import sources from destinations',t=>{
+  const history=guidePage(t,'changelog/')
+  const topics=['import','editor','settings','destinations','delivery','library']
+  assert.deepEqual([...history.querySelectorAll('.guide-toc .subchapter')].map(a=>a.hash),topics.map(id=>'#'+id))
+  for(const id of topics)assert.equal(history.getElementById(id)?.tagName,'H3')
+  const platforms=catalog(t)
+  const list=history.querySelector('#destinations + ul').textContent
+  const targets=platforms.querySelectorAll('[data-kind=draft],[data-kind=document],[data-kind=local]')
+  assert.ok(history.getElementById('beta').nextElementSibling.nextElementSibling.textContent.includes(targets.length+' 个分发目标'))
+  for(const item of targets){
+    const name=item.querySelector('strong').textContent
+    assert.ok(list.includes(name),name)
+  }
+  assert.match(list,/Obsidian/)
+})
+
+test('Notion and Obsidian delivery guides are separate from import and reachable from the index, directory and chapters',t=>{
+  const index=guidePage(t,'docs/')
+  const platforms=guidePage(t,'platforms/')
+  const guide=guidePage(t,'docs/quick-start/')
+  for(const id of ['notion','obsidian']){
+    const hash='#'+id+'-delivery'
+    const heading=guide.querySelector('main h2'+hash)
+    assert.ok(heading)
+    assert.ok(heading.nextElementSibling.nextElementSibling.querySelectorAll('li').length>=4)
+    assert.equal(guide.querySelector('.guide-toc a[href="'+hash+'"]').textContent,heading.textContent)
+    const url=new URL('/docs/quick-start/'+hash,guide.defaultView.location).href
+    assert.equal(index.querySelector('.guide-links a[href$="'+hash+'"]').href,url)
+    assert.equal(platforms.querySelector('#'+id+' a[href$="'+hash+'"]').href,url)
+  }
+})
+
+test('beta guide search links to startup, export and release notes by section',async t=>{
+  const doc=guidePage(t,'docs/')
+  const win=doc.defaultView
+  win.fetch=async url=>new Response(site(url.pathname.slice(1)+'index.html'))
+  const input=doc.querySelector('.docs-search input')
+  input.focus()
+  for(const [query,path,hash] of [
+    ['start.cmd','install/','studio'],
+    ['Typora','docs/quick-start/','export'],
+    ['父页面链接','docs/quick-start/','notion-delivery'],
+    ['仓库根目录','docs/quick-start/','obsidian-delivery'],
+    ['分发、核对与重试','changelog/','delivery'],
+    ['稿件管理','changelog/','早期版本回顾']
+  ]){
+    input.value=query
+    input.dispatchEvent(new win.Event('input'))
+    const target=guidePage(t,path).getElementById(hash)
+    assert.ok(target?.matches('h2,h3'))
+    const href=new URL('/'+path+'#'+hash,win.location).href
+    await t.waitFor(()=>assert.ok([...doc.querySelectorAll('#guide-results a')].some(a=>a.href===href),query))
+  }
 })
 
 test('platform directory filters, searches aliases, handles empty results and resets pagination',t=>{
@@ -86,11 +212,11 @@ test('platform directory filters, searches aliases, handles empty results and re
   doc.querySelector('[data-filter=source]').click()
   assert.deepEqual(visible(doc),['wechat','csdn','notion'])
   assert.equal(doc.querySelector('.pager').hidden,true)
-  doc.querySelector('[data-filter=other]').click()
-  assert.deepEqual(visible(doc),['notion','obsidian'])
+  doc.querySelector('[data-filter=local]').click()
+  assert.deepEqual(visible(doc),['obsidian'])
   doc.querySelector('[data-filter=document]').click()
-  assert.deepEqual(visible(doc),['feishu','yuque'])
-  const search=doc.querySelector('input')
+  assert.deepEqual(visible(doc),['feishu','yuque','notion'])
+  const search=doc.querySelector('#filters input')
   search.value='b站'
   search.dispatchEvent(new doc.defaultView.Event('input'))
   assert.equal(visible(doc).length,0)
@@ -118,6 +244,83 @@ test('home reserves the title size and defers offscreen images without depending
     if(img.alt)assert.ok(img.width>0&&img.height>0,img.src)
   }
   assert.equal(doc.querySelectorAll('.creator-art img[loading=lazy]').length,3)
+})
+
+test('mobile navigation supports touch dismissal, keyboard focus and leaving the menu',t=>{
+  const dom=new JSDOM(site('index.html'),{runScripts:'outside-only'})
+  t.after(()=>dom.window.close())
+  const {window}=dom,doc=window.document
+  window.matchMedia=()=>new window.EventTarget()
+  window.ResizeObserver=class{observe(){}}
+  window.eval(site('home.js'))
+  const toggle=doc.querySelector('.menu-toggle')
+  const menu=doc.getElementById(toggle.getAttribute('aria-controls'))
+  const first=menu.querySelector('a')
+  const open=()=>toggle.getAttribute('aria-expanded')==='true'
+  toggle.dispatchEvent(new window.MouseEvent('click',{bubbles:true,detail:1}))
+  assert.ok(open())
+  assert.notEqual(doc.activeElement,first)
+  menu.click()
+  assert.ok(open())
+  doc.body.click()
+  assert.ok(!open())
+  toggle.click()
+  assert.equal(doc.activeElement,first)
+  doc.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape'}))
+  assert.ok(!open())
+  assert.equal(doc.activeElement,toggle)
+  toggle.click()
+  doc.querySelector('header .repo').focus()
+  assert.ok(!open())
+})
+
+test('mobile platform groups expose counts, toggle independently and restore the desktop tree',t=>{
+  const dom=new JSDOM(site('index.html'),{runScripts:'outside-only'})
+  t.after(()=>dom.window.close())
+  const {window}=dom,doc=window.document
+  const mobile=new window.EventTarget()
+  mobile.matches=true
+  window.matchMedia=query=>query.includes('max-width')?mobile:new window.EventTarget()
+  window.ResizeObserver=class{observe(){}}
+  const groups=[...doc.querySelectorAll('.platform-group')]
+  const expanded=()=>groups.map(group=>!group.querySelector('ul').hidden)
+  assert.ok(expanded().every(Boolean))
+  window.eval(site('home.js'))
+  assert.deepEqual(expanded(),[true,false,false,false])
+  for(const group of groups){
+    const button=group.querySelector('h3 button')
+    const list=group.querySelector('ul')
+    assert.equal(button.getAttribute('aria-controls'),list.id)
+    assert.equal(button.textContent,String(list.children.length))
+    assert.equal(button.getAttribute('aria-expanded'),String(!list.hidden))
+  }
+  groups[2].querySelector('button').click()
+  assert.deepEqual(expanded(),[true,false,true,false])
+  groups[0].querySelector('button').click()
+  assert.deepEqual(expanded(),[false,false,true,false])
+  mobile.matches=false
+  mobile.dispatchEvent(new window.Event('change'))
+  assert.ok(expanded().every(Boolean))
+  assert.equal(doc.querySelectorAll('.platform-group button').length,0)
+  mobile.matches=true
+  mobile.dispatchEvent(new window.Event('change'))
+  assert.deepEqual(expanded(),[false,false,true,false])
+})
+
+test('scrolling into the footer keeps the last section active',t=>{
+  const dom=new JSDOM(site('index.html'),{runScripts:'outside-only'})
+  t.after(()=>dom.window.close())
+  const {window}=dom,doc=window.document
+  window.matchMedia=()=>new window.EventTarget()
+  window.ResizeObserver=class{observe(){}}
+  Object.defineProperty(doc.documentElement,'scrollHeight',{value:6000})
+  doc.querySelectorAll('main section').forEach((section,i)=>{
+    section.getBoundingClientRect=()=>({top:900*i-window.scrollY})
+  })
+  window.eval(site('home.js'))
+  window.scrollY=4500
+  window.dispatchEvent(new window.Event('scroll'))
+  assert.equal(doc.querySelector('nav [aria-current]').hash,'#how-to')
 })
 
 test('home pauses offscreen animations and coalesces pointer updates, including leave before paint',t=>{

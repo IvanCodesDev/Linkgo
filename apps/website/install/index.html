@@ -4,29 +4,53 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="../assets/linkgo-mark.svg">
-  <title>安装插件 · LinkGo</title>
+  <title>安装与更新 · LinkGo</title>
   <link rel="stylesheet" href="../guide.css">
+  <script defer src="../platforms/catalog.js"></script>
 </head>
 <body>
   <main>
-    <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / 安装插件</nav>
-    <h1>安装 LinkGo 浏览器扩展</h1>
-    <p>使用桌面版 Chrome 或 Edge 手动加载扩展。已经装好扩展，可以直接看<a href="#studio">工作台启动步骤</a>或<a href="../docs/quick-start/">首次使用教程</a>。</p>
-    <a class="guide-action" href="../downloads/linkgo-extension.zip" download>下载扩展 <span data-extension-version>0.6.72</span></a>
-    <h2>加载扩展</h2>
-    <p>解压 ZIP，保留整个文件夹。使用项目源码时可以直接选择 <code>apps/extension</code>。</p>
-    <details open><summary>Chrome</summary><p>在地址栏打开 <code>chrome://extensions/</code>，打开「开发者模式」，点「加载未打包的扩展程序」。部分版本显示为「加载已解压的扩展程序」。选中包含 <code>manifest.json</code> 的文件夹。</p></details>
-    <details><summary>Edge</summary><p>在地址栏打开 <code>edge://extensions/</code>，在左侧打开「开发人员模式」。窗口较窄时先展开左上角的「扩展」菜单，开启后收起菜单。点「加载解压缩的扩展」，选中包含 <code>manifest.json</code> 的文件夹。</p></details>
-    <p>在浏览器工具栏的扩展菜单中固定 LinkGo。手机端请改用电脑完成安装和分发。</p>
-    <h2 id="studio">启动本地工作台</h2>
-    <p>扩展与工作台需要配合使用。准备好 Node.js 24 和 npm，下载并解压<a href="https://github.com/IvanCodesDev/Linkgo">项目源码</a>，在包含根目录 <code>package.json</code> 的文件夹打开终端。</p>
-    <pre><code>npm run setup
+    <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
+    <h1>安装与更新</h1>
+    <p>LinkGo <span data-extension-version>1.0 Beta</span> 内测包已包含文章编辑器和浏览器扩展。首次使用请准备桌面版 Chrome 或 Edge，以及 Node.js 24.13 或更高版本。已经安装过的用户可以直接看<a href="#update">如何更新</a>。</p>
+    <h2 id="studio">启动文章编辑器</h2>
+    <ol>
+      <li>将收到的内测包完整解压到固定文件夹。通过 GitHub Releases 下载时，在「Assets」中选择文件名以 <code>-beta.zip</code> 结尾的内测包。「Source code」是项目源码。解压内测包后应能看到 <code>start.cmd</code> 和 <code>apps</code> 文件夹。</li>
+      <li>在 Windows 上双击 <code>start.cmd</code>。也可以在解压目录打开终端，运行 <code>npm start</code>。内测包无需另装项目依赖。</li>
+      <li>保持终端运行，在浏览器中<a href="http://127.0.0.1:5176/">打开文章编辑器</a>。使用结束后，在终端按 <code>Ctrl+C</code> 停止服务。</li>
+    </ol>
+    <details>
+      <summary>从项目源码启动</summary>
+      <p>下载并解压 <a href="https://github.com/IvanCodesDev/Linkgo">LinkGo 源码</a>，在项目根目录运行 <code>npm start</code>。首次启动会联网安装缺少的依赖。需要手动安装时，依次运行以下命令。</p>
+      <pre><code>npm run setup
 npm run dev</code></pre>
-    <p>首次安装或依赖变化时运行第一条命令。平时只需运行第二条。保持终端运行，在启用扩展的同一浏览器中<a href="http://127.0.0.1:5176/">打开本地工作台</a>。</p>
+    </details>
+    <h2 id="extension">加载浏览器扩展</h2>
+    <p>在打开文章编辑器的浏览器中，按下面的步骤选择解压目录里的 <code>apps/extension</code> 文件夹。选到能看到 <code>manifest.json</code> 的这一层即可。</p>
+    <details open><summary>Chrome</summary>
+      <p>在地址栏打开 <code>chrome://extensions/</code>，打开「开发者模式」，点「加载未打包的扩展程序」。部分版本显示为「加载已解压的扩展程序」。选中包含 <code>manifest.json</code> 的文件夹。</p>
+      <figure class="guide-shot">
+        <a href="../assets/guide/chrome-install.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+          <img src="../assets/guide/chrome-install.png" width="896" height="504" alt="Chrome 扩展程序页，开发者模式已开启，左上方显示「加载未打包的扩展程序」">
+        </a>
+      </figure>
+    </details>
+    <details><summary>Edge</summary>
+      <p>在地址栏打开 <code>edge://extensions/</code>，打开左下角的「开发人员模式」。窗口较窄时先展开左上角的「扩展」菜单，开启后收起菜单。点右上方的「加载解压缩的扩展」，选中包含 <code>manifest.json</code> 的文件夹。</p>
+      <figure class="guide-shot">
+        <a href="../assets/guide/edge-install.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+          <img src="../assets/guide/edge-install.png" width="1232" height="693" alt="Edge 扩展页左下角的开发人员模式开关和右上角的「加载解压缩的扩展」按钮" loading="lazy">
+        </a>
+      </figure>
+    </details>
+    <p>如果只缺扩展，可单独下载并解压，按上面的步骤加载。这个 ZIP 只包含扩展。</p>
+    <a class="guide-action" href="../downloads/linkgo-extension.zip" download>单独下载浏览器扩展</a>
+    <h2 id="check">检查连接</h2>
+    <p>在工具栏固定 LinkGo。刷新文章编辑器，点「目标平台」旁的「设置」，再点「重新检测」。看到「扩展已连接」后，就可以<a href="../docs/quick-start/#example">用示例稿试一次分发</a>。</p>
+    <p>如果仍提示未连接，先检查扩展是否已启用，再确认文章编辑器和扩展使用的是同一个浏览器用户配置。请在独立标签页中打开编辑器。</p>
     <h2 id="update">更新与排查</h2>
-    <p>等分发结束后，将新版解压到原来的扩展目录，进入扩展管理页重新加载 LinkGo，再刷新工作台。使用源码时，请同时更新工作台和扩展。</p>
-    <p>如果工作台仍提示安装，请确认当前浏览器用户已启用 LinkGo，检查是否还加载了旧目录，再对照<a href="../changelog/">更新记录</a>查看版本。</p>
-    <a class="guide-action" href="../docs/quick-start/">开始第一次分发 →</a>
+    <p>等当前分发结束，先<a href="../docs/quick-start/#backup">备份文章库</a>。停止旧服务，将新版内测包完整解压到原目录，再启动编辑器。若只更新扩展，将扩展 ZIP 解压到原扩展目录。</p>
+    <p>在扩展管理页重新加载 LinkGo，刷新文章编辑器并<a href="#check">检查连接</a>。如果仍显示旧版，请核对浏览器加载的文件夹和<a href="../changelog/">当前版本</a>。保留原有浏览器配置和站点数据，以便继续查看原稿和分发记录。</p>
   </main>
 </body>
 </html>
