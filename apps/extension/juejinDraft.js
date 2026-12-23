@@ -74,12 +74,22 @@ async function fingerprint(markdown){
   return Array.from(new Uint8Array(digest)).join(',')
 }
 
-async function editorBody(tabId,id,title){
-  const [check]=await chrome.scripting.executeScript({target:{tabId},world:'MAIN',args:[title,id],func:(t,draft)=>{
-    if(location.origin!=='https://juejin.cn'||location.pathname.replace(/\/$/,'')!=='/editor/drafts/'+draft)return null
-    if(document.querySelector('input.title-input')?.value!==t)return null
-    return document.querySelector('.CodeMirror')?.CodeMirror?.getValue()||null
-  }})
+// The publish panel generates a body preview when the saved brief is empty.
+// Check the draft behind the header before that panel opens, without editing it.
+export function readJuejinEditor(title,id,excerpt){
+  if(location.origin!=='https://juejin.cn'||location.pathname.replace(/\/$/,'')!=='/editor/drafts/'+id)return null
+  const input=document.querySelector('input.title-input')
+  if(input?.value!==title)return null
+  const markdown=document.querySelector('.CodeMirror')?.CodeMirror?.getValue()||null
+  if(!markdown||!excerpt)return markdown
+  const post=input.closest('header.editor-header')?.__vue__?.post
+  if(!post||String(post.id)!==id||post.title!==title)return markdown
+  const normalize=s=>String(s??'').trim().replace(/\s+/g,' ')
+  return {markdown,excerptMatches:normalize(post.brief_content)===normalize(excerpt)}
+}
+
+async function editorBody(tabId,id,title,excerpt=''){
+  const [check]=await chrome.scripting.executeScript({target:{tabId},world:'MAIN',args:[title,id,excerpt],func:readJuejinEditor})
   return check?.result
 }
 
@@ -136,7 +146,8 @@ export async function checkJuejin({id,expected,version},title,markdown,report,{c
           throw Error('掘金草稿编号不一致，已停止核对')
         continue
       }
-      const actual=await editorBody(tab.id,id,title)
+      const snapshot=await editorBody(tab.id,id,title,excerpt)
+      const actual=snapshot?.markdown??snapshot
       if(!actual)continue
       const body=version===2?juejinBody(actual):actual
       let matches=await fingerprint(body)===expected
@@ -151,7 +162,11 @@ export async function checkJuejin({id,expected,version},title,markdown,report,{c
       if(matches||!version&&juejinBody(actual,true)===juejinBody(markdown,true)){
         const current=await chrome.tabs.get(tab.id)
         if(!current.pendingUrl&&current.url?.split(/[?#]/)[0].replace(/\/$/,'')===url){
-          if(onMismatch&&(await checkExcerpt(tab,current.url,title,excerpt)).excerptMismatch)onMismatch()
+          if(onMismatch&&excerpt){
+            const mismatch=typeof snapshot.excerptMatches==='boolean'?!snapshot.excerptMatches:
+              (await checkExcerpt(tab,current.url,title,excerpt,true)).excerptMismatch
+            if(mismatch)onMismatch()
+          }
           return url
         }
       }else if(candidate&&page.status==='complete'&&i>=6)return null
@@ -276,13 +291,22 @@ async function recordDraft(key,id,expected,recordId,firstImage){
 
 // Only the new, empty Markdown writer created by this attempt is writable.
 // Never click a publish control or reuse a tab restored from a prior session.
-export function fillJuejinEditor(title,markdown){
+export function fillJuejinEditor(title,markdown,excerpt){
   if(location.origin!=='https://juejin.cn'||location.pathname!=='/editor/drafts/new')return {blocked:true}
   const input=document.querySelector('input.title-input')
   const cm=document.querySelector('.CodeMirror')?.CodeMirror
   if(!input||!cm?.setValue||!cm.getValue||input.disabled||input.readOnly||cm.getOption?.('readOnly'))return {waiting:true}
   if(input.value||cm.getValue())return {blocked:true}
   if(input.maxLength>0&&title.length>input.maxLength)return {tooLong:true}
+  // Title/body changes schedule the first native save. The summary textarea
+  // is not mounted yet, but the same reactive draft is used by both forms.
+  if(excerpt){
+    const post=input.closest('header.editor-header')?.__vue__?.post
+    if(post){
+      if(post.id||post.title||post.markdown||post.brief_content)return {blocked:true}
+      post.brief_content=excerpt
+    }
+  }
   input.value=title
   input.dispatchEvent(new Event('input',{bubbles:true}))
   cm.setValue(markdown)
@@ -313,7 +337,7 @@ async function autosave({key,title,markdown,coverUrl,coverFirst,checkpoint,onFir
           prepared=true
         }
         started=true
-        const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:fillJuejinEditor,args:[title,markdown]})
+        const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:fillJuejinEditor,args:[title,markdown,excerpt||'']})
         if(frame?.result?.waiting||frame?.result?.blocked||frame?.result?.tooLong){
           started=false
           await chrome.storage.local.set({[key]:checkpoint||{}})

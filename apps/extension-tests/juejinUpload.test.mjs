@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {runInNewContext} from 'node:vm'
 import test from 'node:test'
 import {distributeJuejin} from '../extension/juejinUpload.js'
-import {createJuejinDraft,fillJuejinEditor,juejinMath} from '../extension/juejinDraft.js'
+import {createJuejinDraft,fillJuejinEditor,readJuejinEditor,juejinMath} from '../extension/juejinDraft.js'
 
 const constraints=[
   'q_{\\min}\\le q_t+\\Delta q_t\\le q_{\\max},\\qquad',
@@ -98,6 +98,7 @@ function setup(t){
         assert.equal(page.url,'https://juejin.cn/editor/drafts/new?v=2')
         if(batch.busy)return [{result:{blocked:true}}]
         batch.fills=(batch.fills||0)+1
+        batch.nativeExcerpt=args[2]
         batch.documents=new Map([['1212',args[1]]])
         page.url='https://juejin.cn/editor/drafts/1212?v=2'
         return [{result:{filled:true}}]
@@ -172,7 +173,7 @@ test('Juejin refreshes an early expiring object once for both occurrences and th
   const root='https://p0-xt.juejin.cn/'
   let reads=0
   batch.links=uri=>{
-    const expiring=root+uri+'?x-expires=1800000090'
+    const expiring=root+uri+'?x-expires=1800099999&x-orig-expires=1800000090'
     if(uri.endsWith('/1')&&++reads===1)return {main_url:expiring}
     if(uri.endsWith('/2'))now+=90000
     return {main_url:expiring,backup_url:[root+uri+'?Expires=1',root+uri+'?x-expires=1800000700']}
@@ -506,6 +507,51 @@ test('Juejin only fills an empty Markdown writer on the new article route',t=>{
   assert.equal(input.value,'标题')
   assert.deepEqual(fill(),{blocked:true})
   assert.deepEqual(events,['input'])
+})
+
+test('Juejin includes the custom brief in the first native autosave before the publish panel exists',t=>{
+  globalThis.location=new URL('https://juejin.cn/editor/drafts/new?v=2')
+  const post={title:'',markdown:'',brief_content:''}
+  const excerpt='原稿自定义摘要，与正文开头不同'
+  const input={value:'',closest:selector=>selector==='header.editor-header'?{__vue__:{post}}:null,
+    dispatchEvent(){post.title=this.value;assert.equal(post.brief_content,excerpt)}}
+  const cm={getValue:()=>post.markdown,setValue:value=>{post.markdown=value}}
+  globalThis.document={querySelector:q=>q==='input.title-input'?input:{CodeMirror:cm}}
+  t.after(()=>{delete globalThis.document;delete globalThis.location})
+  const fill=()=>fillJuejinEditor('标题','第一段正文',excerpt)
+  post.brief_content='保留手工编辑'
+  assert.deepEqual(fill(),{blocked:true})
+  assert.equal(post.brief_content,'保留手工编辑')
+  post.brief_content=''
+  assert.deepEqual(fill(),{filled:true})
+  post.id='1234567890123456789'
+  location.pathname='/editor/drafts/'+post.id
+  const read=()=>readJuejinEditor('标题',post.id,excerpt)
+  assert.deepEqual(read(),{markdown:'第一段正文',excerptMatches:true})
+  for(const brief of ['','第一段正文','手动修改后的简介']){
+    post.brief_content=brief
+    assert.deepEqual(read(),{markdown:'第一段正文',excerptMatches:false})
+    assert.equal(post.brief_content,brief)
+  }
+  assert.equal(readJuejinEditor('标题','123',excerpt),null)
+})
+
+test('Juejin passes the excerpt through native fallback and flags unconfirmed metadata without another save',async t=>{
+  const batch=setup(t)
+  batch.forbidden=true
+  let different=0
+  const job={taskId:'native-brief',title:'标题',markdown:'正文开头',excerpt:'自定义摘要',images:[]}
+  const send=()=>distributeJuejin(job,()=>{},undefined,undefined,()=>different++)
+  assert.equal(await send(),'https://juejin.cn/editor/drafts/1212')
+  assert.equal(batch.nativeExcerpt,job.excerpt)
+  assert.equal(different,1)
+  batch.documents.set('1212',{markdown:job.markdown,excerptMatches:true})
+  await send()
+  assert.equal(different,1)
+  batch.documents.set('1212',{markdown:job.markdown,excerptMatches:false})
+  await send()
+  assert.equal(different,2)
+  assert.equal(batch.fills,1)
 })
 
 test('Juejin uses a fresh native editor on HTTP 403 and checks the original on later retries',async t=>{

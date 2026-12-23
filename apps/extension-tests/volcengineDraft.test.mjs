@@ -97,6 +97,14 @@ test('Volcengine accepts summary line wrapping without modifying the submitted t
   assert.equal(s.creates,1)
 })
 
+test('a missing summary on the reopened Volcengine draft is not proof of a match',async t=>{
+  const s=setup(t)
+  const result=await s.run({excerpt:'用户填写的简介'})
+  assert.equal(result.excerptMismatch,true)
+  assert.equal(result.url,url)
+  assert.equal(s.creates,1)
+})
+
 test('a different saved summary retains the verified Volcengine draft without another write',async t=>{
   const s=setup(t)
   s.summary='平台生成的摘要'

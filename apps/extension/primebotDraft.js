@@ -57,7 +57,7 @@ export async function primebotEditor(action, payload) {
       if (!!data.coverUrl!==!!payload.cover || (!payload.recovery && payload.cover && new URL(data.coverUrl,location.origin).href!==payload.cover))
         throw new Error('封面未完整保存')
       const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
-      const mismatch=payload.excerpt&&data.summary!==undefined&&compact(data.summary)!==compact(payload.excerpt)
+      const mismatch=payload.excerpt&&compact(data.summary)!==compact(payload.excerpt)
       return {verified:true,...(mismatch?{excerptMismatch:true}:{})}
     }
     if (action==='upload') {

@@ -44,8 +44,14 @@ export function watchExcerpt(address,title,excerpt,mode,review){
       el.parentElement?.closest(editable)||el.matches(headings)||
       [el.name,el.id].some(key=>/^(?:body|content|markdown|editor|comment|bio|signature|(?:user|author|profile|collection)[_-]?(?:intro|bio|description|summary|excerpt))$/i.test(key)))return false
     const labels=Array.from(el.labels||[],label=>label.textContent).join(' ')
-    const group=el.closest('.el-form-item,.ant-form-item,.arco-form-item,.byte-form-item')
-    const label=[el.placeholder,el.getAttribute('data-placeholder'),el.getAttribute('aria-placeholder'),accessibleLabel(el),labels,group?.querySelector('label')?.textContent].join(' ')
+    const group=el.closest('.el-form-item,.ant-form-item,.arco-form-item,.byte-form-item,.form-item,.summary-box,.ivu-form-item')
+    // A publisher can render a label next to the input without a "for" link.
+    // Never borrow another control's label or search the entire settings panel.
+    const caption=group?.querySelector(':scope > label,:scope > .label,:scope > .form-label')||
+      (group?.querySelectorAll('label').length===1?group.querySelector('label'):null)
+    const localLabel=caption&&(!caption.htmlFor||caption.htmlFor===el.id)&&
+      group.querySelectorAll('textarea,input:not([type=hidden]),'+editable).length===1?caption.textContent:''
+    const label=[el.placeholder,el.getAttribute('data-placeholder'),el.getAttribute('aria-placeholder'),accessibleLabel(el),labels,localLabel].join(' ')
     // The article field says “吸引用户阅读”. Keep rejecting profile fields
     // containing 用户, even on the same page.
     const scopedLabel=location.origin==='https://creator.douyin.com'&&
@@ -97,14 +103,21 @@ export function watchExcerpt(address,title,excerpt,mode,review){
   function inspect(field){
     if(!field)return
     const initial=compare(field)
-    if(initial.matches)return initial
     const value=text(field),size=limit(field)
-    // The body may be ready before the platform restores its metadata.
-    // Require the same discrepancy in the same field after hydration.
+    const sameField=()=>location.href===address&&locate()===field&&limit(field)===size
+    // A framework can first echo our text and then hydrate its own automatic
+    // abstract. An initial match alone must not clear an existing warning.
     return new Promise(resolve=>setTimeout(()=>{
-      if(location.href!==address||locate()!==field||limit(field)!==size)return resolve()
+      if(!sameField())return resolve()
       const current=compare(field)
-      resolve(current.matches||text(field)===value?current:undefined)
+      if(current.matches||text(field)===value)return resolve(current)
+      if(!initial.matches)return resolve()
+      const replacement=text(field)
+      setTimeout(()=>{
+        if(!sameField())return resolve()
+        const final=compare(field)
+        resolve(final.matches||text(field)===replacement?final:undefined)
+      },350)
     },600))
   }
   if(mode==='verify'){
@@ -117,6 +130,22 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     },450))
   }
   if(typeof mode!=='boolean')return
+  // Only a writer that was blank before this transaction can have a generated
+  // prefix replaced. Never attempt this on a reopened or restored draft.
+  const initialField=fresh?Array.from(document.querySelectorAll('textarea,input,'+editable)).filter(isSummary):[]
+  const richBody='.ProseMirror[contenteditable=true],.ql-editor[contenteditable=true],.public-DraftEditor-content[contenteditable=true],.tiptap[contenteditable=true]'
+  const wasBlank=fresh&&initialField.length<=1&&initialField.every(el=>!text(el))&&
+    Array.from(document.querySelectorAll(headings+','+richBody)).every(el=>!text(el))
+  function automaticPrefix(field){
+    if(!wasBlank||!field.matches('textarea,input')||field.contains(document.activeElement))return ''
+    const value=text(field)
+    const compact=s=>s.replace(/[\s\u200b\ufeff]+/g,'')
+    const prefix=compact(value)
+    if(prefix.length<20||compare(field).matches)return ''
+    const bodies=[...document.querySelectorAll(richBody)].filter(visible)
+    if(bodies.length!==1||!compact(text(bodies[0])).startsWith(prefix))return ''
+    return value
+  }
   let timer,expiry,hydration,receivedTitle=false,hydrationChecks=0
   let stopped=false,checking=false
   // Only report text already present in the editor. A local input event
@@ -158,7 +187,8 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     }
     // A panel may appear minutes after opening this page. An explicit
     // acknowledgement in any studio tab wins over pending automatic fills.
-    const occupied=()=>field.contains(document.activeElement)||!!text(field)||limit(field)===0
+    const generated=fresh?automaticPrefix(field):''
+    const occupied=()=>field.contains(document.activeElement)||text(field)!==generated||limit(field)===0
     if(!fresh){
       if(field.contains(document.activeElement)||limit(field)===0)return stop()
       const value=text(field)
@@ -189,11 +219,11 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     // A native input can also be controlled by a framework. Give it the
     // same cancellation and remount guarantees as a contenteditable field.
     const plain=field.matches(editable)
-    const empty=()=>!occupied()&&(!plain||[...field.children].every(n=>n.tagName==='BR'))
-    if(!empty())return
+    const writable=()=>!occupied()&&(!generated||automaticPrefix(field)===generated)&&(!plain||[...field.children].every(n=>n.tagName==='BR'))
+    if(!writable())return
     const init={inputType:'insertText',data:value,bubbles:true}
     if(!field.dispatchEvent(new InputEvent('beforeinput',{...init,cancelable:true}))||
-      location.href!==address||field!==locate()||!empty()||fieldValue(field)!==value)return
+      location.href!==address||field!==locate()||!writable()||fieldValue(field)!==value)return
     if(plain)field.textContent=value
     else{
       const proto=field.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype
@@ -264,9 +294,9 @@ async function boundedRead(read){
   finally{clearTimeout(deadline)}
 }
 
-export async function checkExcerpt(tab,url,title,excerpt){
+export async function checkExcerpt(tab,url,title,excerpt,requireMatch=false){
   const result=await boundedRead(prepareExcerpt(tab,url,title,excerpt,'verify'))
-  return result?.matches===false?{excerptMismatch:true}:{}
+  return result?.matches===false||requireMatch&&result?.matches!==true?{excerptMismatch:true}:{}
 }
 
 // An editor has already been revealed. Slow loads still get their normal

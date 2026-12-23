@@ -19,10 +19,10 @@ test('the original excerpt remains intact, including emoji and line breaks',()=>
   const source='  '+('文'.repeat(29))+'🌿\n第二段  '
   assert.equal(articleExcerpt('douyin',source).value,'文'.repeat(29)+'🌿')
   assert.equal(articleExcerpt('huawei',source).value,source.trim().replace('\n',' '))
-  for(const [site,n] of Object.entries({juejin:100,wechat:120,csdn:256})){
-    assert.equal(articleExcerpt(site,'🌏'.repeat(n+1)).value,'🌏'.repeat(n))
-    assert.equal(articleExcerpt(site,'🌏'.repeat(n)).truncated,false)
-  }
+  assert.equal(articleExcerpt('juejin','🌏'.repeat(51)).value,'🌏'.repeat(50))
+  assert.equal(articleExcerpt('juejin','文'.repeat(99)+'🌏').value,'文'.repeat(99))
+  assert.equal(articleExcerpt('wechat','🌏'.repeat(121)).value,'🌏'.repeat(120))
+  assert.equal(articleExcerpt('wechat','🌏'.repeat(120)).truncated,false)
   for(const site of ['x','baijiahao','feishu','yuque'])assert.equal(articleExcerpt(site,source).value,'')
   assert.equal(articleExcerpt('oschina','  \n ').needsUpdate,false)
 })
@@ -51,13 +51,15 @@ test('platform limits never leave a partial joined emoji, flag or combining acce
   }
 })
 
-test('Huawei obeys the native 200-unit limit while leaving the full source available for other platforms',()=>{
+test('Huawei and Tencent obey the native 200-unit limit while leaving the full source available for other platforms',()=>{
   const prefix='🌿'.repeat(99)+'字'
   assert.equal(prefix.length,199)
   for(const cluster of ['👩‍💻','🇨🇳','e\u0301','👍🏼','🌿']){
     const source=prefix+cluster+'尾段'
     assert.equal(articleExcerpt('huawei',source).value,prefix)
     assert.equal(articleExcerpt('huawei',source).truncated,true)
+    assert.equal(articleExcerpt('tencent',source).value,prefix)
+    assert.equal(articleExcerpt('tencent',source).truncated,true)
     assert.equal(articleExcerpt('csdn',source).value,source)
     assert.equal(articleExcerpt('aliyun',source).value,source)
   }
@@ -91,7 +93,7 @@ test('verification reads only an unambiguous summary, never writes to an empty f
   assert.equal((await read(url,title,'🌿示例','verify')).matches,false)
   field.maxLength=3
   field.value='字'
-  assert.equal(read(url,title,'字👩‍💻测试','verify').matches,true)
+  assert.equal((await read(url,title,'字👩‍💻测试','verify')).matches,true)
   field.removeAttribute('maxlength')
   assert.equal(await inspect(),false)
   field.value='平台自动生成'
@@ -123,6 +125,31 @@ test('a background check ignores transient discrepancies, replaced controls and 
     if(action==='地址变化')w.history.pushState({},'','/draft/456')
     settle()
     assert.equal((await pending)?.matches,action==='恢复原值'?true:action==='未恢复'?false:undefined)
+  }
+})
+
+test('a short-lived match cannot hide an automatic prefix restored by the platform',async t=>{
+  const w=new JSDOM('<input placeholder="文章标题"><textarea name="summary"></textarea>',{url,runScripts:'outside-only'}).window
+  t.after(()=>w.close())
+  w.HTMLElement.prototype.getClientRects=()=>[{}]
+  const heading=w.document.querySelector('input')
+  heading.value=title
+  const field=w.document.querySelector('textarea')
+  const read=w.eval('('+watchExcerpt.toString()+')')
+  const timers=[]
+  w.setTimeout=fn=>timers.push(fn)
+  for(const action of ['stable','restored','changing','different draft']){
+    field.value=excerpt
+    const pending=read(url,title,excerpt,'verify')
+    field.value='正文第一段自动生成的摘要'
+    timers.shift()()
+    if(action==='restored')field.value=excerpt
+    if(action==='changing')field.value='还在更新'
+    if(action==='different draft')heading.value='另一篇文章'
+    timers.shift()()
+    assert.equal((await pending)?.matches,action==='stable'?false:action==='restored'?true:undefined)
+    if(action==='stable')assert.equal(field.value,'正文第一段自动生成的摘要')
+    assert.deepEqual(timers,[])
   }
 })
 
@@ -170,7 +197,7 @@ test('rendered line breaks in an editable excerpt count as whitespace, not missi
   const field=w.document.querySelector('div')
   field.innerText='第一行\n第二行'
   const read=w.eval('('+watchExcerpt.toString()+')')
-  assert.equal(read(url,title,'第一行 第二行','verify').matches,true)
+  assert.equal((await read(url,title,'第一行 第二行','verify')).matches,true)
 })
 
 test('a frozen background metadata check cannot block a confirmed article',async t=>{
@@ -201,6 +228,44 @@ test('a fresh writer gets the summary only after accepting this title, with fram
   write()
   await wait()
   assert.equal(input.value,'手工编辑')
+})
+
+test('only a newly generated body prefix in a blank writer is replaced, never restored summaries',async t=>{
+  const prefix='正文开头的这句话足够长，平台把它自动提取为文章简介。'
+  const html='<div class="ProseMirror" contenteditable="true"></div><div class="form-item"><span class="label">编辑摘要</span><div><textarea></textarea></div></div>'
+  for(const kind of ['generated','previous','author','edited','focused','reopened','bodyChanged','different']){
+    const initial=kind==='previous'?html.replace('<textarea></textarea>','<textarea>'+prefix+'</textarea>'):html
+    const {doc,write,wait}=page(t,initial,kind!=='reopened')
+    const field=doc.querySelector('textarea'),body=doc.querySelector('.ProseMirror')
+    const summary=kind==='author'?'作者自己写的独立简介':prefix
+    body.textContent=kind==='different'?'另一篇的正文':prefix+'下一段'
+    field.value=summary
+    if(kind==='focused')field.focus()
+    if(kind==='edited')field.onbeforeinput=()=>{field.value='手工改写'}
+    if(kind==='bodyChanged')field.onbeforeinput=()=>{body.textContent='另一篇正文'}
+    if(kind!=='reopened')write()
+    await wait()
+    assert.equal(field.value,kind==='generated'?excerpt:kind==='edited'?'手工改写':summary,kind)
+    assert.ok(!body.textContent.includes(excerpt))
+  }
+})
+
+test('Tencent fills a late article summary after the settings form opens without clicking a publish button',async t=>{
+  const address='https://cloud.tencent.com/developer/article/write-new?draftId=747'
+  const dom=new JSDOM('<textarea placeholder="请输入标题"></textarea><button>确认发布</button>',{url:address,runScripts:'outside-only'})
+  const w=dom.window
+  t.after(()=>w.close())
+  w.HTMLElement.prototype.getClientRects=()=>[{}]
+  const doc=w.document
+  doc.querySelector('textarea').value=title
+  let clicks=0
+  doc.querySelector('button').onclick=()=>clicks++
+  const value=articleExcerpt('tencent','文'.repeat(199)+'🌱尾段').value
+  w.eval('('+watchExcerpt.toString()+')')(address,title,value,false)
+  doc.body.insertAdjacentHTML('beforeend','<div role="dialog" aria-label="发布文章"><textarea placeholder="请输入文章摘要" maxlength="200"></textarea></div>')
+  const summary=doc.querySelector('[maxlength]')
+  await t.waitFor(()=>assert.equal(summary.value,'文'.repeat(199)))
+  assert.equal(clicks,0)
 })
 
 test('native excerpt controls respect beforeinput, hydration, length changes and post-input remounts',async t=>{
@@ -642,15 +707,29 @@ test('Primebot tolerates summary wrapping, but still detects lost spaces and che
   assert.deepEqual({...await verify()},{verified:true})
   data.summary='图文记录'
   assert.deepEqual({...await verify()},{verified:true,excerptMismatch:true})
+  delete data.summary
+  assert.deepEqual({...await verify()},{verified:true,excerptMismatch:true})
   data.body='<h2>小节</h2>'
   assert.match((await verify()).error,/正文文字未完整保存/)
 })
 
-test('CSDN sends plain description separately and reports changed readback without losing the receipt',async t=>{
+test('CSDN fits the native 256 UTF-16 unit field without splitting an emoji',()=>{
+  const prefix='文'.repeat(254)
+  assert.equal(articleExcerpt('csdn',prefix+'🌏').truncated,false)
+  assert.equal(articleExcerpt('csdn',prefix+'🌏尾').value,prefix+'🌏')
+  assert.equal(articleExcerpt('csdn',prefix+'字🌏').value,prefix+'字')
+  assert.equal(articleExcerpt('csdn',prefix+'👩‍💻').value,prefix)
+})
+
+test('CSDN writes Description but reads description, preserving the draft on mismatch',async t=>{
   const payload={title,excerpt,markdown:'## 正文',html:'<h2>正文</h2>'}
-  let saved
+  let saved,posted
   const client={request:async({method,body})=>{
-    if(method==='POST')saved={...body,id:'123'}
+    if(method==='POST'){
+      posted=body
+      saved={article_id:'123',title:body.title,markdowncontent:body.markdowncontent,description:body.Description??'自动提取的正文'}
+      return {body:{code:200,data:{id:saved.article_id}}}
+    }
     return {body:{code:200,data:saved}}
   }}
   const load=Object.assign(()=>({A:client}),{m:{58230:true}})
@@ -659,7 +738,10 @@ test('CSDN sends plain description separately and reports changed readback witho
   t.after(()=>{delete globalThis.location;delete globalThis.window})
   const receipt=await csdnEditor('save',payload)
   assert.equal(receipt.id,'123')
-  assert.equal(saved.description,excerpt)
+  assert.equal(posted.Description,excerpt)
+  assert.equal('description' in posted,false)
+  assert.equal(posted.pubStatus,'draft')
+  assert.equal(posted.content,payload.html)
   assert.equal(saved.markdowncontent,payload.markdown)
   assert.deepEqual(await csdnEditor('verify',{...payload,...receipt}),{verified:true})
   saved.description='  '+excerpt.replaceAll(' ','\n  ')+' '
@@ -667,5 +749,6 @@ test('CSDN sends plain description separately and reports changed readback witho
   saved.description=''
   assert.deepEqual(await csdnEditor('verify',{...payload,...receipt}),{verified:true,excerptMismatch:true})
   await csdnEditor('save',{...payload,excerpt:''})
-  assert.equal('description' in saved,false)
+  assert.equal('Description' in posted,false)
+  assert.equal('description' in posted,false)
 })

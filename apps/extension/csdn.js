@@ -56,8 +56,9 @@ export async function csdnEditor(action,payload){
       return {...(mismatch?{excerptMismatch:true}:{}),verified}
     }
     if(action!=='save')return {error:'CSDN 草稿操作无效'}
+    // CSDN's Markdown editor writes Description but getArticle returns description.
     const res=await client.request({method:'POST',url:base+'mdeditor/saveArticle',withCredentials:true,body:{
-      id:'',title:payload.title,...(payload.excerpt?{description:payload.excerpt}:{}),markdowncontent:payload.markdown,content:payload.html,
+      id:'',title:payload.title,...(payload.excerpt?{Description:payload.excerpt}:{}),markdowncontent:payload.markdown,content:payload.html,
       status:2,pubStatus:'draft',source:'pc_mdeditor',is_new:1,not_auto_saved:'1',
       readType:'public',type:'original',tags:'',categories:'',cover_images:[],cover_type:0
     }},false)

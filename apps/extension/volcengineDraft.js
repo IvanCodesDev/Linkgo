@@ -168,7 +168,7 @@ async function verify(tab,{id,expected,version},title,report,original,excerpt){
     else if(await digest(volcengineBody(content))===expected||
       (!version&&volcengineBody(content,true)===volcengineBody(original,true))){
       const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
-      const mismatch=excerpt&&draft.summary!==undefined&&compact(draft.summary)!==compact(excerpt)
+      const mismatch=excerpt&&compact(draft.summary)!==compact(excerpt)
       return {url:site+'/articles/draft/'+id,...(mismatch?{excerptMismatch:true}:{})}
     }else{
       const lines=volcengineBody(content,true).split('\n')
