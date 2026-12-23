@@ -4,12 +4,13 @@ import {Choice} from './Choice'
 import {CoverUpload} from './CoverUpload'
 import type {Draft} from './data'
 import type {Variant} from './variants'
-import {articleExcerpt,excerptGroup} from './articleExcerpt'
+import {articleExcerpt,excerptCounter,excerptGroup} from './articleExcerpt'
+import {titleMeasure} from './preflight'
 import {targets,isTarget} from './deliveryTargets'
 
 import {checkExtension} from './sendDraft'
 import {type Groups,readGroups,saveGroups,exportGroups,importGroups} from './platformGroups'
-declare const __LINKGO_VERSION__:string
+import {extensionLabel,extensionRelease,olderPackage} from './extensionRelease'
 function ExtensionStatus(){
   const [status,setStatus]=useState<Awaited<ReturnType<typeof checkExtension>>>()
   const [attempt,setAttempt]=useState(0)
@@ -19,15 +20,14 @@ function ExtensionStatus(){
     return ()=>{active=false}
   },[attempt])
   const current=status?.state==='connected'?status.version:undefined
-  const latest=typeof __LINKGO_VERSION__==='string'?__LINKGO_VERSION__:''
-  const newer=latest.split('.').map((part,i)=>Number(part)-Number(current?.split('.')[i]||0)).find(Boolean)??0
+  const updateAvailable=olderPackage(current)
   const edge=/Edg\//.test(navigator.userAgent)
   return <>
-    <div className="option-line"><small role="status">{!status?'正在连接扩展…':status.state==='wrongPage'?'请从本机工作台打开':status.state==='unreachable'?'未连接 LinkGo 扩展':'扩展已连接 '+(current??'')+(newer>0?' · 可更新至 '+latest:'')}</small>
+    <div className="option-line"><small role="status">{!status?'正在连接扩展…':status.state==='wrongPage'?'请从本机文章编辑器打开':status.state==='unreachable'?'未连接 LinkGo 扩展':'扩展已连接 '+(extensionLabel(current)??'')+(updateAvailable?' · 可更新至 '+extensionRelease:'')}</small>
       <button disabled={!status} onClick={()=>{setStatus(undefined);setAttempt(i=>i+1)}}>重新检测</button></div>
-    {status&&status.state!=='wrongPage'&&(!current||newer>0)&&<details>
+    {status&&status.state!=='wrongPage'&&(!current||updateAvailable)&&<details>
       <summary>{current?'更新':'安装'}扩展</summary>
-      <p><a href="/downloads/linkgo-extension.zip" download>下载 LinkGo {latest}</a> 并解压。在 {edge?'edge://extensions':'chrome://extensions'} 开启开发者模式，{current?'替换原扩展目录里的文件后点重新加载':'加载解压后的文件夹'}。回到工作台重新检测。</p>
+      <p><a href="/downloads/linkgo-extension.zip" download>下载 LinkGo {extensionRelease}</a> 并解压。在 {edge?'edge://extensions':'chrome://extensions'} 开启开发者模式，{current?'替换原扩展目录里的文件后点重新加载':'加载解压后的文件夹'}。回到文章编辑器重新检测。</p>
     </details>}
   </>
 }
@@ -85,6 +85,7 @@ export function PlatformOptions({article,update,close}:{article:Draft,update:(ch
     })
   }
   const intro=isTarget(active)&&excerptGroup(active)!=='none'?articleExcerpt(active,current.excerpt??article.excerpt):null
+  const title=isTarget(active)&&titleMeasure(active,current.title?.trim()||article.title)
   return <dialog ref={ref} className="studio-options" aria-label="平台设置" onCancel={e=>{if(busy)e.preventDefault();else close()}}>
     <div className="modal-head"><h2>平台设置</h2><button disabled={busy} onClick={close} aria-label="关闭"><X/></button></div>
     <div className="options-body">
@@ -116,10 +117,12 @@ export function PlatformOptions({article,update,close}:{article:Draft,update:(ch
       <div inert={busy}><Choice label="选择平台" options={ids.map(id=>[id,targets[id].name+(variants[id]?' · 已调整':'')])}
         value={active} onChange={setActive}/></div>
       <label>文章标题<input placeholder={article.title||'使用通用标题'} value={current.title??''} onChange={e=>change({title:e.target.value||undefined})}/></label>
+      {title&&<small role="status">{title.invalid?'标题需为 '+title.min+' 至 '+title.max+' 个'+title.unit+'，当前 '+title.size:title.size+' / '+title.max}</small>}
       {intro&&<><label>文章简介<textarea rows={3} placeholder={current.excerpt===''?'不发送简介':article.excerpt||'使用通用简介'} value={current.excerpt??''}
         onChange={e=>change({excerpt:e.target.value||undefined})}/></label>
-        <div className="option-line"><small>{intro.truncated?'将保留前 '+Array.from(intro.value).length+' 字':''}</small>
-        <button onClick={()=>change({excerpt:current.excerpt===''?undefined:''})}>{current.excerpt===''?'恢复通用简介':'不发送简介'}</button></div></>}
+        <div className="option-line"><small role="status">{isTarget(active)&&excerptCounter(active,current.excerpt??article.excerpt)}</small>
+        <button onClick={()=>change({excerpt:current.excerpt===''?undefined:''})}>{current.excerpt===''?'恢复通用简介':'不发送简介'}</button></div>
+        {intro.truncated&&intro.value&&<details><summary>查看将发送的简介</summary><p>{intro.value}</p></details>}</>}
       {active!=='baijiahao'&&<div className="option-line">
         <CoverUpload key={active} cover={(current.cover??article.cover)||undefined} onBusy={setBusy} onChange={cover=>change({cover:cover??''})}/>
         {current.cover!==undefined&&<button disabled={busy} onClick={()=>change({cover:undefined})}>恢复通用封面</button>}

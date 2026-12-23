@@ -65,17 +65,26 @@ export function useDeliveryProgress(taskId:string,task?:LocalTask|TaskSummary){
   return combined
 }
 
-// A worker can stay reachable but return the very same progress indefinitely.
-// Retain the receipt lookup, while letting the user check a stalled draft.
+// A worker may alternate between the same upload and retry messages. Only
+// a higher percentage or a new step can extend the deadline. Real image
+// batches often share a percentage, so keep numbered steps distinct.
 export function progressDeadline(){
-  let previous:DeliveryProgress|undefined
-  let since=0
+  let peak=-1,since=0
+  const steps=new Set<string>()
   return (tick:DeliveryProgress)=>{
-    if(previous?.percent!==tick.percent||previous.label!==tick.label){
-      previous=tick
-      since=Date.now()
+    const now=Date.now()
+    if(tick.percent>peak){
+      peak=tick.percent
+      steps.clear()
     }
-    return Date.now()-since>(tick.percent>=80?180000:600000)
+    const step=tick.percent+' '+tick.label
+    if(!steps.has(step)||now<since){
+      since=now
+      // Bound memory even if a third-party editor reports many steps.
+      if(steps.size>=128)steps.delete(steps.values().next().value!)
+      steps.add(step)
+    }
+    return now-since>(peak>=80?180000:600000)
   }
 }
 

@@ -111,11 +111,21 @@ function verifyClipboardJob(m){
     assert.ok([...root.querySelectorAll('sup')].some(node=>node.textContent==='2'),p)
     assert.deepEqual([...root.querySelectorAll('pre')].map(node=>node.textContent),['sample()\n\n    record()','if (a < b) {\n  f()\n}','if ready:\n\n    finish()'],p)
     const table=root.querySelector('table')
-    assert.equal(table.rows[0].cells[0].colSpan,2,p)
-    assert.equal(table.rows[1].cells[0].rowSpan,3,p)
     assert.ok(table.rows[1].cells[1].querySelector('img'),p)
-    assert.ok(table.rows[3].cells[0].querySelector('br'),p)
-    assert.equal(table.rows[3].cells[0].getAttribute('align'),'right',p)
+    if(p==='51cto'&&root!==doc){
+      assert.doesNotMatch(m.markdown,/<table\b/i)
+      assert.deepEqual([...table.rows].map(row=>[...row.cells].map(cell=>cell.textContent)),[
+        ['测量记录',''],['观测值',''],['','表内代码 1'],['','乙 / 复测']
+      ])
+      assert.equal(table.rows[3].cells[1].getAttribute('align'),'right')
+      assert.equal(table.nextElementSibling.textContent,'表内代码 1')
+      assert.equal(table.nextElementSibling.nextElementSibling.tagName,'PRE')
+    }else{
+      assert.equal(table.rows[0].cells[0].colSpan,2,p)
+      assert.equal(table.rows[1].cells[0].rowSpan,3,p)
+      assert.ok(table.rows[3].cells[0].querySelector('br'),p)
+      assert.equal(table.rows[3].cells[0].getAttribute('align'),'right',p)
+    }
     assert.deepEqual([...root.querySelectorAll('ol')].map(list=>[list.start,list.children.length]),[[4,2],[1,1],[9,1],[6,2],[3,1],[2,1]],p)
     assert.deepEqual([...root.querySelectorAll('blockquote li .md-check')].map(el=>el.textContent),['☑','☐'],p)
     assert.equal(root.querySelector('blockquote ul li ol + p')?.textContent,'返回上层',p)
@@ -192,16 +202,24 @@ async function run(){
     [code,'> 雨后采样\n> 第二行','| 时段 | 计数 |\n| --- | ---: |\n| 上午 | 12 |','1. 第一项\n   - 嵌套项\n2. 第二项'][i%4]
   ].join('\n\n'))
   const clipboard=rounds%4===0
-  const markdown=[...(clipboard?[await pastedArticle()]:[...chapters,'$$\n\\bar{x}=\\frac{1}{n}\\sum_{i=1}^n x_i\n$$']),'核对结束 '+id].join('\n\n')
+  const fragile=rounds%4===2
+  const equation=fragile?'$$\\mathbb{E}_{D,\\epsilon}\\!\\left[y^2\\mid x\\right]\n=\n\\underbrace{a^2}_{\\text{偏差平方}}\n+\n\\underbrace{\\sigma^2}_{\\text{噪声}}$$':'$$\n\\bar{x}=\\frac{1}{n}\\sum_{i=1}^n x_i\n$$'
+  const markdown=[...(clipboard?[await pastedArticle()]:[...chapters,equation]),'核对结束 '+id].join('\n\n')
   const prefix='🌿'.repeat(99)+'字'
   const long=prefix+'👩‍💻'+'末'.repeat(180)
   const variant=(rounds-1)%3
   const excerpt=['  骑行数据简介\n🌲 & <采样>  ','  '+long+'  ',' \r\n '][variant]
-  const expected={douyin:'🌿'.repeat(30),huawei:prefix,huaweidev:prefix,juejin:prefix,
-    wechat:prefix+'👩‍💻'+'末'.repeat(17),csdn:prefix+'👩‍💻'+'末'.repeat(153)}
+  const expected={douyin:'🌿'.repeat(30),huawei:prefix,huaweidev:prefix,tencent:prefix,juejin:'🌿'.repeat(50),
+    wechat:prefix+'👩‍💻'+'末'.repeat(17),csdn:prefix+'👩‍💻'+'末'.repeat(52)}
   const article={id,excerpt,title:'模拟骑行观测 '+id,targets,markdown,body:renderMarkdown(markdown,new Map()),
-    cover:'/_linkgo/files/image/2000',destinations:{microsoft:{id:'https://techcommunity.microsoft.com/category/azure/discussions/azure',account:'',label:'Azure'},feishu:{id:'personal-drive',account:'local'},yuque:{id:'1',account:'local'}}}
+    cover:'/_linkgo/files/image/2000',destinations:{notion:{account:'local',id:'private',label:'私人页面'},microsoft:{id:'https://techcommunity.microsoft.com/category/azure/discussions/azure',account:'',label:'Azure'},feishu:{id:'personal-drive',account:'local'},yuque:{id:'1',account:'local'}}}
   if(clipboard)delete article.cover
+  const custom=rounds%5===3
+  if(custom)article.variants={
+    juejin:{title:'掘金专用 '+id,excerpt:'单独摘要'.repeat(25)+'🌿',cover:''},
+    tencent:{excerpt:'  单独摘要\n腾讯云  ',cover:''},
+    wechat:{excerpt:''},baijiahao:{title:'百家专用 '+id,excerpt:'不应发送',cover:'/_linkgo/files/image/2001'}
+  }
   await saveTask({id,created:Date.now(),article})
   const [task]=await readTasks(id)
   assert.equal(task.article.markdown,markdown)
@@ -234,6 +252,7 @@ async function run(){
   for(const p of targets)assert.equal(stored[p]?.state,'created',p+' '+JSON.stringify(stored[p]))
   assert.deepEqual(unsentTargets(stored),[])
   assert.equal(stored.article.excerpt,excerpt)
+  assert.deepEqual(stored.article.variants,article.variants)
   assert.equal(stored.article.markdown,markdown)
   assert.equal(jobs.length,targets.length)
   assert.deepEqual(reads.sort(),[...targets].sort())
@@ -241,26 +260,53 @@ async function run(){
     const m=jobs.find(j=>j.platform===p)
     assert.equal(m?.taskId,id,p)
     assert.equal(m.type,p==='wechat'?'wechatStart':'deliveryStart')
-    const omitted=['x','baijiahao','yuque','feishu','googledev','microsoft'].includes(p)||variant===2
-    assert.equal(m.excerpt,omitted?undefined:variant===0?'骑行数据简介 🌲 & <采样>':expected[p]??long,p)
-    assert.doesNotMatch(m.html+m.markdown,/骑行数据简介|🌿/)
+    const omitted=['x','baijiahao','yuque','feishu','notion','googledev','microsoft'].includes(p)||variant===2
+    assert.equal(m.title,article.variants?.[p]?.title??article.title,p)
+    const override=custom&&article.variants[p]
+    const overridden={juejin:'单独摘要'.repeat(25),tencent:'单独摘要 腾讯云'}
+    assert.equal(m.excerpt,override?overridden[p]:omitted?undefined:variant===0?'骑行数据简介 🌲 & <采样>':expected[p]??long,p)
+    assert.doesNotMatch(m.html+m.markdown,/骑行数据简介|🌿|单独摘要|不应发送/)
     assert.ok(m.html.includes('核对结束 '+id))
     assert.doesNotMatch(m.html,/\/_linkgo\/files|data:image/)
+    if(p==='notion'){
+      assert.equal(m.destination.id,'private')
+      assert.equal(m.blocks.filter(b=>b.type==='image').length,m.html.match(/<img\b/g)?.length)
+      assert.equal(m.blocks.at(-1).paragraph.rich_text.at(-1).text.content.trim(),'核对结束 '+id)
+      if(!clipboard){
+        assert.equal(m.blocks.filter(b=>b.type==='equation').length,1)
+        assert.equal(m.blocks.filter(b=>b.type==='code').length,3)
+        assert.equal(m.blocks.filter(b=>b.type==='table').length,3)
+      }
+    }
     if(clipboard){verifyClipboardJob(m);continue}
     assert.equal(m.html.match(/<pre\b/g)?.length,3)
     assert.equal(m.html.match(/<table\b/g)?.length,3)
     assert.equal(m.html.match(/站点 /g)?.length,12)
-    assert.equal(!!m.cover,p!=='baijiahao')
+    const hasCover=p!=='baijiahao'&&override?.cover!==''
+    assert.equal(!!m.cover,hasCover,p)
     const first=['netease','sohu','googledev','microsoft','csdn','tencent','51cto','infoq','zhihu','aliyun','volcengine','oschina','xiaohongshu','bilibili','yuque','feishu'].includes(p)
-    assert.equal(stored[p].coverPlacement,p==='baijiahao'?undefined:first?'firstImage':'native',p)
-    const formulas=p==='wechat'?25:Number(['netease','sohu','googledev','microsoft','huaweidev','oschina','feishu','weibo','bilibili','primebot','toutiao','baijiahao','infoq','xiaohongshu','douyin','x'].includes(p))
-    assert.equal(m.html.match(/<img\b/g)?.length,12+Number(first)+formulas,p)
+    assert.equal(stored[p].coverPlacement,!hasCover?undefined:first?'firstImage':'native',p)
+    const formulas=p==='wechat'?25:Number(fragile&&p!=='notion'||['netease','sohu','googledev','microsoft','huaweidev','oschina','feishu','weibo','bilibili','primebot','toutiao','baijiahao','infoq','xiaohongshu','douyin','x'].includes(p))
+    if(fragile){
+      if(p==='notion')assert.equal(m.blocks.find(b=>b.type==='equation').equation.expression,equation.slice(2,-2))
+      else{
+        const sent=document.createElement('template')
+        sent.innerHTML=m.html
+        assert.doesNotMatch(m.markdown+sent.content.textContent,/\\underbrace|\\mathbb/,p)
+        assert.equal((m.html.match(/class="math-display"/g)||[]).length,1,p)
+        if(['csdn','juejin','tencent','51cto','volcengine','aliyun','huawei','zhihu','yuque','oschina','huaweidev','googledev'].includes(p)){
+          assert.match(m.markdown,/!\[数学公式\]\(linkgoasset/,p)
+          if(!['oschina','huaweidev','googledev'].includes(p))assert.ok(m.markdown.includes('$\\Delta x$'),p)
+        }
+      }
+    }
+    assert.equal(m.html.match(/<img\b/g)?.length,12+Number(first&&hasCover)+formulas,p)
     if(p==='feishu'||p==='netease'){
       assert.equal(m.images.length,0)
       assert.ok(Buffer.from(m.word,'base64').subarray(0,2).equals(Buffer.from('PK')))
     }else{
       assert.equal(new Set(m.images.map(i=>i.marker)).size,m.images.length)
-      assert.equal(m.images.filter(i=>!i.formula).length,p==='baijiahao'?11:12,p)
+      assert.equal(m.images.filter(i=>!i.formula).length,hasCover?12:11,p)
       for(const i of m.images)assert.ok(m.html.includes(i.marker)||i.marker===m.cover)
     }
     if(p==='oschina'||p==='huaweidev'||p==='googledev'){

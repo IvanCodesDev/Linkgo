@@ -1,14 +1,15 @@
+import {animatedImage,headerLimit} from '../../extension/imageMetadata.mjs'
 import {articleExcerpt} from './articleExcerpt'
 import {articleLines} from './articleLines'
 import {forTarget} from './variants'
 import type {Draft} from './data'
 import type {Target} from './tasks'
 import {canRestoreImage,digest,filePath,isLocalImage,openFileCache} from './articleFiles'
-import {assetMarker,coverMarkdown,distributionMarkdown,renderDraftBody,startsWithCover} from './markdown'
+import {assetMarker,compactDeliveryTables,coverMarkdown,distributionMarkdown,renderDraftBody,startsWithCover} from './markdown'
 import {hasFormula} from './formulaSyntax'
 
 type Issue={platform?:Target,message:string}
-export type Preflight={blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],covers?:Partial<Record<Target,string>>}
+export type Preflight={blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>}
 
 export function distributionCover(cover:string|undefined,targets:readonly string[]=[]){
   return targets.length&&targets.every(id=>id==='baijiahao')?undefined:cover
@@ -17,7 +18,16 @@ export function distributionCover(cover:string|undefined,targets:readonly string
 // Mirror only limits enforced by our writers. Account-dependent constraints
 // are still checked in the destination editor at the time of the write.
 const titleRules:Partial<Record<Target,[number,number,'字'|'字符']>>={
-  douyin:[1,30,'字'],toutiao:[2,30,'字'],primebot:[1,80,'字'],volcengine:[1,50,'字符'],huawei:[1,60,'字符'],huaweidev:[1,120,'字符']
+  notion:[1,2000,'字符'],douyin:[1,30,'字'],toutiao:[2,30,'字'],primebot:[1,80,'字'],volcengine:[1,50,'字符'],huawei:[1,60,'字符'],huaweidev:[1,120,'字符']
+}
+
+export function titleMeasure(platform:Target,title:string){
+  const rule=titleRules[platform]
+  if(!rule)return
+  const [min,max,unit]=rule
+  const text=title.trim()
+  const size=unit==='字'?Array.from(text).length:text.length
+  return {min,max,unit,size,invalid:size<min||size>max}
 }
 
 // Shared by the preview and the final handoff. The latter may be resuming
@@ -59,7 +69,7 @@ function volcengineLength(article:Draft,render:()=>string){
   const prepend=article.cover&&!startsWithCover(fragment.content,article.cover)
   const marker=assetMarker('0'.repeat(32))
   for(const image of fragment.content.querySelectorAll('img'))image.setAttribute('src',marker)
-  return distributionMarkdown(article.markdown,fragment.innerHTML).length+(prepend?coverMarkdown(marker).length:0)
+  return compactDeliveryTables(distributionMarkdown(article.markdown,fragment)).length+(prepend?coverMarkdown(marker).length:0)
 }
 
 function checkDouyinLength(render:()=>string,blocked:Issue[],changes:Issue[]){
@@ -89,20 +99,27 @@ export function inspectArticle(article:Draft,selected:Target[],info?:BodyInfo,re
   if(info.missingNotion)blocked.push({message:'有 '+info.missingNotion+' 张 Notion 图片未导入。请回到编辑器，在「管理文件」中补选原图。'})
   if(info.missingClipboard)blocked.push({message:'有 '+info.missingClipboard+' 处粘贴的图片未导入。请回到编辑器，在「管理文件」中补选原图。'})
   if(info.files){
-    blocked.push({message:'稿件包含本地音视频或附件，目标平台无法读取。请改为公开链接或移除。'})
+    const message='稿件包含本地音视频或附件，目标平台无法读取。请改为公开链接或移除。'
+    if(!selected.includes('obsidian'))blocked.push({message})
+    else for(const platform of selected)if(platform!=='obsidian')blocked.push({platform,message})
   }
   for(const platform of selected){
     const outgoing=forTarget(article,platform)
     const title=outgoing.title.trim()
     if(!visibleText(title)&&hasTitle)blocked.push({platform,message:'请填写平台标题或使用原文标题'})
-    const rule=titleRules[platform]
-    if(title&&rule){
-      const [min,max,unit]=rule
-      const size=unit==='字'?Array.from(title).length:title.length
-      if(size<min||size>max)blocked.push({platform,message:'标题需为 '+min+' 至 '+max+' 个'+unit+'，当前 '+size+' 个'+unit})
+    const rule=titleMeasure(platform,title)
+    if(title&&rule?.invalid){
+      const {min,max,unit,size}=rule
+      blocked.push({platform,message:'标题需为 '+min+' 至 '+max+' 个'+unit+'，当前 '+size+' 个'+unit})
     }
     const {value:excerpt,truncated}=articleExcerpt(platform,outgoing.excerpt)
     if(truncated)changes.push({platform,message:excerpt?'简介将保留前 '+Array.from(excerpt).length+' 个字':'首个字符超过平台限制，将不发送简介'})
+    if(platform==='notion'){
+      const fragment=document.createElement('template')
+      fragment.innerHTML=render()
+      if(fragment.content.querySelector('h4,h5,h6'))changes.push({platform,message:'四至六级标题将保留为加粗段落'})
+      if(fragment.content.querySelector('table img'))changes.push({platform,message:'表格中的图片将移至表格下方，原单元格保留图号'})
+    }
     if(platform==='volcengine'){
       try{
         const length=volcengineLength(outgoing,render)
@@ -119,7 +136,13 @@ export function inspectArticle(article:Draft,selected:Target[],info?:BodyInfo,re
   }
   const allowed=selected.filter(id=>!blocked.some(item=>!item.platform||item.platform===id))
   const covers=article.variants?Object.fromEntries(allowed.map(id=>[id,id==='baijiahao'?'':forTarget(article,id).cover||''])):undefined
-  return {blocked,changes:changes.filter(item=>item.platform&&allowed.includes(item.platform)),allowed,pictures,...(covers?{covers}:{})}
+  return {blocked,changes:changes.filter(item=>item.platform&&allowed.includes(item.platform)),allowed,pictures,...(info.missingClipboard||info.missingNotion?{missingPictures:true}:{}),...(covers?{covers}:{})}
+}
+
+// Keep the inspection result in memory. Never put signed image URLs in the route.
+export function pictureResults(pictures:string[],failed:string[]){
+  const broken=new Set(failed)
+  return new Map(pictures.map(src=>[src,!broken.has(src)]))
 }
 
 export function imageProblems(pictures:string[],cover:string|undefined,failed:string[]){
@@ -131,7 +154,12 @@ export function imageProblems(pictures:string[],cover:string|undefined,failed:st
   return problems
 }
 
-type PictureInfo={type:string,bytes?:number,width:number,height:number}
+type PictureInfo={type:string,bytes?:number,width:number,height:number,animated?:boolean}
+const animationContainer=/^image\/(?:webp|a?png|avif)$/i
+const limitsMB:Partial<Record<Target,number>>={
+  tencent:3,googledev:4,microsoft:4,oschina:5,volcengine:5,huaweidev:5,x:5,douyin:5,sohu:5,notion:5,
+  weibo:8,bilibili:8,yuque:8
+}
 function loadImage(src:string,signal:AbortSignal,measure?:(image:HTMLImageElement)=>void){
   if(!src||signal.aborted)return Promise.resolve(false)
   return new Promise<boolean>(resolve=>{
@@ -162,7 +190,7 @@ function loadImage(src:string,signal:AbortSignal,measure?:(image:HTMLImageElemen
 function pictureLoader(metadata?:Map<string,PictureInfo>){
   let local:Promise<Cache>|undefined
   return async (src:string,signal:AbortSignal)=>{
-    let type='',bytes:number|undefined
+    let type='',bytes:number|undefined,animated=false
     if(isLocalImage(src)){
       try{
         local??=openFileCache()
@@ -180,17 +208,26 @@ function pictureLoader(metadata?:Map<string,PictureInfo>){
           signal.throwIfAborted()
           if(!blob.size||!blob.type.startsWith('image/')||!path.endsWith('/'+await digest(blob,signal)))return false
           bytes=blob.size
+          if(metadata&&animationContainer.test(type)){
+            animated=animatedImage(new Uint8Array(await blob.slice(0,headerLimit).arrayBuffer()))
+          }
         }
       }catch{return false}
     }else if(metadata){
       const prefix=/^data:(image\/[\w.+-]+);base64,/i.exec(src)
       if(prefix){
         type=prefix[1]
+        if(animationContainer.test(type)){
+          try{
+            const head=src.slice(prefix[0].length,prefix[0].length+Math.ceil(headerLimit/3)*4)
+            animated=animatedImage(Uint8Array.from(atob(head),char=>char.charCodeAt(0)))
+          }catch{/* The decoder below reports invalid image data. */}
+        }
         bytes=Math.floor((src.length-prefix[0].length)*3/4)-(src.endsWith('==')?2:src.endsWith('=')?1:0)
       }
     }
     return loadImage(src,signal,ifLoaded=>{
-      metadata?.set(src,{type:type.toLowerCase(),bytes,width:ifLoaded.naturalWidth,height:ifLoaded.naturalHeight})
+      metadata?.set(src,{type:type.toLowerCase(),bytes,animated,width:ifLoaded.naturalWidth,height:ifLoaded.naturalHeight})
     })
   }
 }
@@ -206,7 +243,7 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
   })
   for(const platform of plan.allowed){
     const groups=new Map<string,{blocked:boolean,cover:boolean,body:number[]}>()
-    for(const [src,{bytes,type,width,height}] of metadata){
+    for(const [src,{bytes,type,width,height,animated}] of metadata){
       const body=positions.get(src)||[]
       const isCover=platform!=='baijiahao'&&src===(plan.covers?.[platform]??cover)
       if(!body.length&&!isCover)continue
@@ -216,22 +253,29 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
         if(!onlyCover)group.body.push(...body)
         groups.set(message,group)
       }
+      const coverOnly=platform==='primebot'&&isCover
+      const limit=coverOnly?3:limitsMB[platform]
+      const tooLarge=!!(limit&&bytes&&(bytes>limit*1024*1024||platform==='huaweidev'&&bytes===limit*1024*1024))
+      const pad=platform==='douyin'&&width&&height&&Math.min(width,height)<110
+      const portable=limit||platform==='primebot'||platform==='baijiahao'
+      if(animated&&portable&&(tooLarge||pad||!/^image\/png$/i.test(type))){
+        note('转换后会丢失动画，请换用 GIF 或静态图片',true)
+        continue
+      }
       const gif=type==='image/gif'
       if(platform==='huaweidev'&&gif){
         if(isCover)note('为 GIF，华为开发者社区封面只支持 JPG 或 PNG',true,true)
         if(body.length&&bytes&&bytes>=5*1024*1024)note('为 GIF，请更换为小于 5 MB 的图片以保留动画',true)
       }
-      if(platform==='douyin'&&width&&height&&Math.min(width,height)<110){
+      if(pad){
         if(gif)note('为 GIF，短边不足 110 像素，请更换图片以保留动画',true)
         else if(!type)note('短边不足 110 像素，静态图将补白，GIF 需要更换')
         else note('短边不足 110 像素，将补白至 110 像素')
       }
-      const coverOnly=platform==='primebot'&&isCover
-      const column=platform==='weibo'||platform==='bilibili'
-      const limit=column?8:platform==='tencent'||coverOnly?3:['oschina','volcengine','huaweidev','x','douyin'].includes(platform)?5:0
-      if(limit&&bytes&&bytes>limit*1024*1024){
+      if(tooLarge){
         if(!gif)note('超过 '+limit+' MB，将压缩为 JPEG，透明区域会变白',false,coverOnly)
         else if(coverOnly)note('为 GIF，超过 3 MB，请更换封面',true,true)
+        else if(platform==='notion')note('为 GIF，超过 5 MB，请更换图片以保留动画',true)
         else if(platform==='bilibili')note('为 GIF，超过 8 MB，请更换图片以保留动画',true)
       }
     }
@@ -245,7 +289,8 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
   return {...plan,allowed,blocked,changes:changes.filter(item=>!item.platform||allowed.includes(item.platform))}
 }
 
-export async function checkDistributionPictures(plan:Preflight,cover:string|undefined,previewed:boolean,signal:AbortSignal){
+type PictureProgress=(done:number,total:number)=>void
+export async function checkDistributionPictures(plan:Preflight,cover:string|undefined,previewed:boolean,signal:AbortSignal,progress?:PictureProgress){
   cover=distributionCover(cover,plan.allowed)
   const covers=plan.covers?Object.values(plan.covers).filter(Boolean):cover?[cover]:[]
   const sources=[...plan.pictures,...covers]
@@ -254,7 +299,7 @@ export async function checkDistributionPictures(plan:Preflight,cover:string|unde
   // requires the dimensions even for remote images.
   const required=previewed&&!plan.allowed.includes('douyin')
     ?sources.filter(src=>isLocalImage(src)||src.startsWith('data:')):sources
-  const failed=await checkPictures(required,signal,pictureLoader(metadata))
+  const failed=await checkPictures(required,signal,pictureLoader(metadata),progress)
   const report=inspectPictureChanges(plan,cover,metadata)
   if(plan.covers){
     const missing=new Set(failed)
@@ -280,14 +325,16 @@ export async function checkDistributionPictures(plan:Preflight,cover:string|unde
 }
 
 // Shared by article preview, target selection and the editor shortcut.
-export async function checkPictures(sources:string[],signal:AbortSignal,load=pictureLoader()){
+export async function checkPictures(sources:string[],signal:AbortSignal,load=pictureLoader(),progress?:PictureProgress){
   const unique=[...new Set(sources)]
   const failed=new Set<string>()
-  let cursor=0
+  let cursor=0,finished=0
+  if(unique.length&&!signal.aborted)progress?.(0,unique.length)
   async function check(){
     while(cursor<unique.length&&!signal.aborted){
       const src=unique[cursor++]
       if(!await load(src,signal))failed.add(src)
+      if(!signal.aborted)progress?.(++finished,unique.length)
     }
   }
   await Promise.all(Array.from({length:Math.min(unique.length,4)},check))

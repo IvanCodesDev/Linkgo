@@ -24,6 +24,7 @@ export const mockReceipts=id=>({
   x:{mediaId:'x-'+id},
   weibo:{url:'https://card.weibo.com/article/v5/editor#/draft/987654321098765432'},
   bilibili:{url:'https://member.bilibili.com/platform/upload/text/edit?aid=42'},
+  notion:{url:'https://www.notion.so/0123456789abcdef0123456789abcdef'},
   yuque:{url:'https://www.yuque.com/go/doc/14/edit',cataloged:true},
   feishu:{url:'https://www.feishu.cn/docx/LocalSoak15'}
 })

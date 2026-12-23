@@ -1,4 +1,5 @@
 import {baijiahaoEditor,draftLink,tracksDraftId} from '../../extension/draftLinks.mjs'
+import {checkedObsidianLink} from './obsidianLink'
 import {checkedDocumentLink} from '../../extension/documentLinks.mjs'
 import {columnId,columnLink} from '../../extension/columnLinks.mjs'
 import {sendExtensionMessage,type Reply} from './extensionClient'
@@ -58,7 +59,7 @@ export async function readJobStatus(taskId:string,platform:Target,signal?:AbortS
 }
 
 export function fallbackCover(platform:Target){
-  return ['weibo','wechat','juejin','primebot','huawei','huaweidev','toutiao','douyin','x'].includes(platform)?'native':'firstImage'
+  return ['obsidian','notion','weibo','wechat','juejin','primebot','huawei','huaweidev','toutiao','douyin','x'].includes(platform)?'native':'firstImage'
 }
 
 export function savedDraft(reply:Reply,platform:Target,taskId:string):Extract<DeliveryResult,{state:'created'}>{
@@ -76,7 +77,8 @@ export function savedDraft(reply:Reply,platform:Target,taskId:string):Extract<De
     return {state:'created',mediaId:id,...intro}
   }
   if(reply.url){
-    if(platform==='yuque'||platform==='feishu')return {state:'created',url:checkedDocumentLink(platform,reply.url),...(platform==='yuque'&&reply.cataloged?{cataloged:true}:{})}
+    if(platform==='obsidian')return {state:'created',url:checkedObsidianLink(reply.url)}
+    if(platform==='yuque'||platform==='feishu'||platform==='notion')return {state:'created',url:checkedDocumentLink(platform,reply.url),...(platform==='yuque'&&reply.cataloged?{cataloged:true}:{})}
     if(platform==='weibo'||platform==='bilibili'){
       return {state:'created',url:columnLink(platform,columnId(platform,reply.url)),...intro}
     }
@@ -94,6 +96,7 @@ export function detachedReceiptReader(task:LocalTask|TaskSummary,platform:Target
   const stale=progressDeadline()
   let misses=0
   let firstMiss=0
+  let lastTick:DeliveryProgress|undefined
   let settled=false
   return async (signal?:AbortSignal)=>{
     if(settled||task.cancelledAt||(pending?.state!=='sending'&&pending?.state!=='error'))return
@@ -120,7 +123,7 @@ export function detachedReceiptReader(task:LocalTask|TaskSummary,platform:Target
         if(++misses>=3&&Date.now()-firstMiss>=10000){
           const message=error instanceof PendingReceipt||error instanceof Error&&error.message===invalidStatus
             ?error.message:lostConnection
-          return waitForReceipt(message)
+          return waitForReceipt(message,lastTick)
         }
       }
       // Let the monitor retain the last tick and retry transient errors.
@@ -136,6 +139,7 @@ export function detachedReceiptReader(task:LocalTask|TaskSummary,platform:Target
     }
     const tick=status.progress
     if(!tick)return
+    lastTick=tick
     const last=pending.state==='error'?pending.stalled:undefined
     if(last&&last.percent===tick.percent&&last.label===tick.label)return
     if(stale(tick))return waitForReceipt(stalled,tick)
