@@ -105,7 +105,7 @@ async function update(){
  if(task){
    if(task.article.title!==title||task.article.markdown!==markdown)throw Error('测试编号冲突')
    const link=document.createElement('a')
-   link.href='/#task/'+taskId;link.textContent='查看工作台任务详情';link.target='_blank'
+   link.href='/#task/'+taskId;link.textContent='查看文章编辑器任务详情';link.target='_blank'
    document.querySelector('#result').replaceChildren(link)
  }
  for(const id of ids){
@@ -115,7 +115,7 @@ async function update(){
    send.disabled=locked||busy||!ext.socialRepair||!ext.platforms.includes(id)
    check.hidden=state?.state!=='error'&&!state?.verificationWarning
    check.disabled=busy||check.hidden||ext.state!=='connected'
-   text.textContent=[targets[id].name,state?.verificationWarning||(state?.state==='created'?'已建稿，已读回':state?.message||(state?'处理中':locked?'已发送过，请核对工作台记录':'未开始'))].join(' · ')
+   text.textContent=[targets[id].name,state?.verificationWarning||(state?.state==='created'?'已建稿，已读回':state?.message||(state?'处理中':locked?'已发送过，请核对文章编辑器记录':'未开始'))].join(' · ')
  }
  const count=ids.filter(id=>!controls[id].send.disabled).length
  batch.disabled=!count

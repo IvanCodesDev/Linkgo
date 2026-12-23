@@ -35,10 +35,11 @@ if(!import.meta.env.DEV||location.origin!=='http://127.0.0.1:5176'||window.top!=
 const info=document.querySelector('#info'),report=document.querySelector('#report')
 const query=new URLSearchParams(location.search)
 const suite=query.get('suite')||'all'
-if(!['all','rich','beta','huaweidev','forums','media'].includes(suite))throw Error('未知验收范围')
-const skip=suite==='beta'?['51cto','zhihu']:[]
+if(!['all','rich','release','beta','huaweidev','forums','media'].includes(suite))throw Error('未知验收范围')
+const skip=suite==='beta'?['51cto','zhihu']:suite==='release'?['51cto']:[]
+const separate=['microsoft','feishu','yuque','notion','obsidian']
 const groups=suite==='media'?[['sohu'],['netease']]:suite==='forums'?[['googledev'],['microsoft']]:suite==='huaweidev'?[['huaweidev']]:suite==='rich'?[['infoq','xiaohongshu','douyin','x'],['yuque']]:
-  [platforms.map(([id])=>id).filter(id=>isTarget(id)&&!['feishu','yuque',...skip].includes(id)),['feishu'],['yuque']]
+  [platforms.map(([id])=>id).filter(id=>isTarget(id)&&!separate.includes(id)&&!skip.includes(id)),...separate.map(id=>[id])]
 const ids=groups.flat()
 const run=query.get('round')||'LG16F'
 if(!/^LG[A-Z0-9]{3,6}$/.test(run))throw Error('验收编号无效')
@@ -72,7 +73,7 @@ const local=template.content
 const headings=local.querySelectorAll('h1,h2,h3,h4,h5,h6').length
 const preview=document.querySelector('#check article')
 const assert=(ok,msg)=>{if(!ok)throw Error(msg)}
-const key=run.toLowerCase()+(suite==='all'?'':'-'+suite)+'-run-'
+const key=run.toLowerCase()+'-'+suite+'-run-v2-'
 const runs=new Map()
 const root=createRoot(document.querySelector('#actions'))
 function Actions(){
@@ -91,9 +92,9 @@ async function refresh(){
     runs.set(n,id)
     const panel=document.createElement('section')
     const link=document.createElement('a')
-    link.href='/#task/'+id;link.target='_blank';link.textContent='查看任务详情 '+list.length+' 项'
+    link.href='/#task/'+id;link.target='_blank';link.textContent='查看任务详情 '+task.article.targets.length+' 项'
     panel.append(link)
-    for(const p of list){
+    for(const p of task.article.targets){
       const r=task[p],line=document.createElement('div')
       const timing=key+id+'-'+p+'-'+r?.state
       const finished=r&&!['sending','waitingEditor'].includes(r.state)
@@ -113,22 +114,24 @@ async function refresh(){
 try{
  const ext=await checkExtension()
  info.textContent='扩展 '+(ext.version||ext.state)
- assert(ids.length===(suite==='forums'||suite==='media'?2:suite==='huaweidev'?1:suite==='rich'?5:26-skip.length)&&new Set(ids).size===ids.length&&ext.state==='connected'&&ids.every(p=>ext.platforms.includes(p)),'检查扩展和目标列表')
+ assert(ids.length===(suite==='forums'||suite==='media'?2:suite==='huaweidev'?1:suite==='rich'?5:Object.keys(targets).length-skip.length)&&new Set(ids).size===ids.length&&ext.state==='connected'&&ids.every(p=>p==='obsidian'||ext.platforms.includes(p)),'检查扩展和目标列表')
  const {failed,report:plan}=await checkDistributionPictures(inspectArticle(article,ids),article.cover,false,new AbortController().signal)
  assert(!failed.length&&plan.allowed.length===ids.length,'图片或格式未通过预检')
- assert(!inspectArticle({...article,body:article.body+'<video src="local.mp4"></video><a download href="local.zip">附件</a><audio src="local.ogg"></audio>'},ids).allowed.length,'附件未拦截')
+ const media={...article,markdown:markdown+'\n\n[附件](/_linkgo/files/attachment/test.zip)'}
+ const allowed=inspectArticle(media,ids).allowed
+ assert(allowed.length===Number(ids.includes('obsidian'))&&allowed.every(p=>p==='obsidian'),'附件拦截范围不正确')
  preview.innerHTML=formulaBody(article.body,'primebot')
  assert(local.querySelectorAll('img').length===11&&local.querySelectorAll('pre').length===4&&local.querySelectorAll('table').length===1,'预览不完整')
  assert(preview.querySelector('img.math-display')&&preview.textContent.includes(run+'-Z'),'公式或末段不完整')
  for(const [i,img] of local.querySelectorAll('img').entries())img.setAttribute('src','chart'+i)
  checkHeadingStructure(local,distributionMarkdown(markdown,template.innerHTML))
- info.textContent+=' · '+title+' · '+headings+' 个标题 · 4 段代码 · 11 处用图 · 预检通过 · 附件拦截正常'
+ info.textContent+=' · '+ids.length+' 个目标'+(skip.length?'（跳过 '+skip.map(p=>targets[p].name).join('、')+'）':'')+' · '+title+' · '+headings+' 个标题 · 4 段代码 · 11 处用图 · 预检通过 · 附件拦截正常'
  window.addEventListener('hashchange',async()=>{
    const id=location.hash.match(/^#task\/([\w-]+)$/)?.[1]
    if(!id)return
    const [task]=await readTasks(id)
    if(task?.article.id!==article.id||task.article.markdown!==markdown)return
-   const n=groups.findIndex(list=>list.length===task.article.targets.length&&list.every(p=>task.article.targets.includes(p)))
+   const n=groups.findIndex(list=>task.article.targets.length&&task.article.targets.every(p=>list.includes(p)))
    if(n<0)return
    localStorage.setItem(key+n,id)
    await refresh()
