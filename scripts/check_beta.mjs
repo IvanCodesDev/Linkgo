@@ -11,6 +11,9 @@ const {loadAssets,localServer}=await import(new URL('scripts/serve-beta.mjs',roo
 const manifest=JSON.parse(readFileSync(new URL('assets.json',root),'utf8'))
 const extension=JSON.parse(readFileSync(new URL('apps/extension/manifest.json',root),'utf8'))
 assert.equal(manifest.version,extension.version)
+const display=manifest.version_name??manifest.version
+assert.equal(display,extension.version_name??extension.version)
+assert.ok(readFileSync(new URL('使用说明.txt',root),'utf8').includes('LinkGo '+display))
 let checked=0
 for(const app of ['studio','website']){
   const base=new URL('apps/'+app+'/dist/',root)
@@ -54,4 +57,4 @@ for(const app of ['studio','website']){
     server.closeAllConnections()
   }
 }
-console.log('Beta smoke OK |',manifest.version,'|',checked,'HTTP resources')
+console.log('Beta smoke OK |',display,'|',checked,'HTTP resources')

@@ -34,16 +34,16 @@ export function createBroker({env=process.env,request=fetch,now=Date.now}={}){
       res.setHeader('Content-Type',typeof value==='string'?'text/plain; charset=utf-8':'application/json')
       res.end(typeof value==='string'?value:JSON.stringify(value))
     }
-    if(!/^(127\.0\.0\.1|localhost):5176$/.test(host))return finish(403,'仅限本机工作台')
+    if(!/^(127\.0\.0\.1|localhost):5176$/.test(host))return finish(403,'仅限本机文章编辑器')
     const url=new URL(req.url,origin)
     const path=url.pathname
     const id=req.headers.cookie?.split(/;\s*/).find(v=>v.startsWith(cookie+'='))?.split('=')[1]
     const setCookie=value=>res.setHeader('Set-Cookie',cookie+'='+value+'; Path='+root+'/; HttpOnly; SameSite=Lax; Max-Age=604800')
     for(const map of [sessions,state])for(const [key,item] of map)if(item.until<=now())map.delete(key)
-    if(!app||!secret)return finish(503,{error:'此工作台尚未配置飞书开放平台应用，请联系部署者'})
+    if(!app||!secret)return finish(503,{error:'文章编辑器尚未配置飞书开放平台应用，请联系部署者'})
     const redirect_uri=origin+root+'/callback'
     if(path===root+'/start'&&req.method==='GET'){
-      if(req.headers['sec-fetch-site']!=='same-origin')return finish(403,'请从工作台连接飞书')
+      if(req.headers['sec-fetch-site']!=='same-origin')return finish(403,'请从文章编辑器连接飞书')
       const verifier=random(),nonce=random(),browser=random()
       state.set(nonce,{browser,origin,verifier,until:now()+600000})
       setCookie(browser)
@@ -55,10 +55,10 @@ export function createBroker({env=process.env,request=fetch,now=Date.now}={}){
     }
     if(path===root+'/callback'&&req.method==='GET'){
       const nonce=url.searchParams.get('state'),item=state.get(nonce)
-      if(!item||item.origin!==origin||item.browser!==id)return finish(400,'授权已过期，请从工作台重新连接飞书')
+      if(!item||item.origin!==origin||item.browser!==id)return finish(400,'授权已过期，请从文章编辑器重新连接飞书')
       state.delete(nonce)
       const code=url.searchParams.get('code')
-      if(!code)return finish(400,'未获得飞书授权，请返回工作台')
+      if(!code)return finish(400,'未获得飞书授权，请返回文章编辑器')
       try{
         const session=await exchange({grant_type:'authorization_code',code,redirect_uri,code_verifier:item.verifier})
         const key=random()

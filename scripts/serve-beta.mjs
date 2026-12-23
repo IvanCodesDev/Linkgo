@@ -11,6 +11,7 @@ const mime={
   '.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8',
   '.js':'text/javascript; charset=utf-8','.json':'application/json',
   '.png':'image/png','.svg':'image/svg+xml','.webp':'image/webp','.ico':'image/x-icon','.zip':'application/zip',
+  '.mp4':'video/mp4','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8',
 }
 
 export function loadAssets(root,files){
@@ -70,7 +71,7 @@ export async function startBeta(root=new URL('../',import.meta.url)){
       await once(server,'listening')
       servers.push(server)
     }
-    console.log('LinkGo '+manifest.version+' 测试版\n创作工作台 http://127.0.0.1:5176/\n安装指南 http://127.0.0.1:5173/install/\n按 Ctrl+C 退出')
+    console.log('LinkGo '+(manifest.version_name??manifest.version)+' · 内测版\n文章编辑器 http://127.0.0.1:5176/\n安装指南 http://127.0.0.1:5173/install/\n按 Ctrl+C 退出')
   }catch(error){
     for(const server of servers)server.close()
     throw error

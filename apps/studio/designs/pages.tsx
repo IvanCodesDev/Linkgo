@@ -50,7 +50,7 @@ function App(){
   return <div className="studio flow-view">
     <header><div className="brand"><img src="/assets/linkgo-wordmark.svg" alt="LinkGo"/></div></header>
     <nav aria-label="页面导航">
-      <a href="/" aria-label="创作工作台"><SquarePen/></a>
+      <a href="/" aria-label="文章编辑器"><SquarePen/></a>
       <a href="#library" aria-label="我的文章" className={home==='library'?'current':''}><Layers/></a>
       <a href="#history" aria-label="历史记录" className={home==='history'?'current':''}><History/></a>
     </nav>
@@ -68,7 +68,7 @@ function App(){
       </section>}
 
       {page==='content' && <section className="sheet reading">
-        <article><h2>{article.title}</h2><div className="meta"><span>工作台草稿</span><span><Photo/>{article.image?'1':'0'} 张图片</span></div>
+        <article><h2>{article.title}</h2><div className="meta"><span>文章编辑器草稿</span><span><Photo/>{article.image?'1':'0'} 张图片</span></div>
         <p>{article.paragraphs[0]}</p>{article.image && <img className="cover" src="/assets/city-walk.webp" alt="树影下的街边拱廊"/>}<p>{article.paragraphs[1]}</p></article>
         <footer><a href="#library">返回文章库</a><a className="action-btn" href={'#targets/'+article.id}>选择目标平台<ArrowRight/></a></footer>
       </section>}

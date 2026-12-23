@@ -3,7 +3,7 @@ import { createServer } from 'vite'
 
 const apps = [
   { name: '官网', root: new URL('../../website/', import.meta.url), port: 5173, appType: 'mpa' },
-  { name: '创作工作台', root: new URL('../', import.meta.url), port: 5176, appType: 'spa' },
+  { name: '文章编辑器', root: new URL('../', import.meta.url), port: 5176, appType: 'spa' },
 ]
 const servers = []
 

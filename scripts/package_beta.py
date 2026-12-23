@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from package_extension import ROOT, OUTPUTS, build, sources, verify
+from package_extension import ROOT, OUTPUTS, build, release_bytes, sources, verify
 
 
 def tracked(folder):
@@ -18,15 +18,18 @@ def tracked(folder):
 def read(path):
     if path.resolve() != path or ROOT not in path.parents or not path.is_file():
         raise SystemExit(f"Unsafe or missing build input: {path}")
-    return path.read_bytes()
+    return release_bytes(path)
 
 
 def main():
-    version, extension = sources()
+    version, display, extension = sources()
     download = read(OUTPUTS[0])
     verify(download, extension)
+    # Use the exact bytes already distributed to browser users.
+    with ZipFile(BytesIO(download)) as archive:
+        extension = {name: archive.read(name) for name in extension}
     files = {}
-    manifest = {"version": version}
+    manifest = {"version": version, "version_name": display}
     for app in ("website", "studio"):
         base = ROOT / "apps" / app
         public = base if app == "website" else base / "public"
@@ -58,17 +61,25 @@ def main():
     files["assets.json"] = json.dumps(manifest, sort_keys=True, indent=2).encode()
     files["package.json"] = b'{"private":true,"scripts":{"start":"node scripts/serve-beta.mjs"}}\n'
     files["start.cmd"] = b'@echo off\r\ncd /d "%~dp0"\r\nnode scripts/serve-beta.mjs\r\nif errorlevel 1 pause\r\n'
-    files["使用说明.txt"] = f"""LinkGo {version} 本地测试版
+    files["使用说明.txt"] = f"""LinkGo {display} · 内测版
 
 1. 安装 Node.js 24.13 或更高版本。将整个压缩包解压到固定位置。
 2. Windows 双击 start.cmd，或在解压后的根目录运行 npm start。无需 npm install。
 3. 保持终端打开，在 Chrome 或 Edge 访问 http://127.0.0.1:5176/ 。
 4. 首次使用请在浏览器扩展管理页开启开发者模式，加载已解压的扩展，选择 apps/extension。
-   已有相同版本可以直接使用。详细说明见 http://127.0.0.1:5173/install/ 。
-5. 先用模拟稿检查平台登录和保存效果。保存待确认时先核对草稿，避免重复创建。
+   从旧内测包更新时，即使版本号相同也请替换原扩展目录、重新加载扩展并刷新编辑器。
+   在文章编辑器的「目标平台」旁点「设置」，再点「重新检测」确认连接。
+5. 先用示例稿检查平台登录和保存效果。保存待确认时先核对草稿，避免重复创建。
 
-工作台数据保存在当前浏览器和站点下。换浏览器、清除站点数据或换设备前，请先导出备份。
-文章分发需要联网和平台登录。飞书授权需要部署者提供应用配置。百家号封面在其编辑页设置。
+服务运行时可在本机查看以下文档。
+本版功能      http://127.0.0.1:5173/changelog/
+安装与更新    http://127.0.0.1:5173/install/
+试用示例稿    http://127.0.0.1:5173/docs/quick-start/#example
+内测反馈      http://127.0.0.1:5173/privacy/#feedback
+
+文章编辑器数据保存在当前浏览器和站点下。换浏览器、清除站点数据或换设备前，请先导出备份。
+文章分发需要联网和平台登录。飞书个人云盘使用浏览器登录状态，开放平台授权需要部署者提供应用配置。Notion 在扩展中连接个人访问令牌。百家号封面在其编辑页设置。
+内测反馈请访问 https://github.com/IvanCodesDev/Linkgo/issues/new/choose ，提交前请遮盖账号和私密信息。
 结束使用时按 Ctrl+C。若端口已占用，先关闭原来运行的 LinkGo 实例。
 """.encode("utf-8-sig")
     payload = build(dict(sorted(files.items())))

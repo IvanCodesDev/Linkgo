@@ -40,6 +40,16 @@ def check_permissions(manifest):
             raise SystemExit("Review extension host permission: " + site)
 
 
+def release_bytes(path):
+    """Make release text identical on LF and CRLF checkouts. Never rewrite binary assets."""
+    data = path.read_bytes()
+    if path.name == "LICENSE" or path.suffix.lower() in {
+        ".css", ".html", ".js", ".json", ".md", ".mjs", ".mts", ".svg", ".ts", ".txt",
+    }:
+        return data.replace(b"\r\n", b"\n")
+    return data
+
+
 def sources():
     # Read working copies, but don't accidentally distribute local-only files.
     extra = files("--others", "--exclude-standard")
@@ -53,13 +63,13 @@ def sources():
         path = SOURCE / name
         if not path.is_file() or SOURCE not in path.resolve().parents or path.is_symlink():
             raise SystemExit("Missing or invalid extension file: " + name)
-        entries[name] = path.read_bytes()
+        entries[name] = release_bytes(path)
     manifest = json.loads(entries["manifest.json"])
     check_permissions(manifest)
     for name in [manifest["background"]["service_worker"], *manifest["icons"].values()]:
         if name not in entries:
             raise SystemExit("Missing manifest resource: " + name)
-    return manifest["version"], entries
+    return manifest["version"], manifest.get("version_name", manifest["version"]), entries
 
 
 def build(entries):
@@ -93,8 +103,6 @@ def notion_catalog(check):
     types = {"svg":"svg+xml", "ico":"x-icon", "png":"png"}
     rows = []
     for key, name, file in re.findall(r"\['([\w]+)','([^']+)','([\w.-]+)'\]", data.split("] as const")[0]):
-        if key in {"notion", "obsidian"}:
-            continue
         icon = (studio / "public/assets/platforms" / file).read_bytes()
         # Git may check out SVG text as CRLF. Normalize before base64 so
         # the packaged catalog also verifies on an LF-only checkout.
@@ -118,12 +126,12 @@ def main():
     parser.add_argument("--dist", action="store_true", help="also compare built downloads")
     args = parser.parse_args()
     notion_catalog(args.check)
-    version, entries = sources()
+    _, display, entries = sources()
     label = r"<span data-extension-version>[^<]+</span>"
-    for section in ("install", "platforms"):
+    for section in (".", "docs", "docs/quick-start", "install", "platforms", "changelog", "privacy"):
         guide = ROOT / "apps/website" / section / "index.html"
         html = guide.read_text(encoding="utf-8")
-        updated, count = re.subn(label, f"<span data-extension-version>{version}</span>", html)
+        updated, count = re.subn(label, f"<span data-extension-version>{display}</span>", html)
         if count != 1:
             raise SystemExit(f"Missing or duplicate extension version in {section}")
         if updated != html:
@@ -143,7 +151,7 @@ def main():
             built = ROOT / "apps" / app / "dist/downloads/linkgo-extension.zip"
             if not built.is_file() or built.read_bytes() != payload:
                 raise SystemExit("Missing or outdated built download: " + str(built))
-    print(f"LinkGo {version} | {len(entries)} files | SHA256 {sha256(payload).hexdigest()}")
+    print(f"LinkGo {display} | {len(entries)} files | SHA256 {sha256(payload).hexdigest()}")
 
 
 if __name__ == "__main__":
