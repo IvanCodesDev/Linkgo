@@ -1,10 +1,11 @@
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import type {Draft} from './data'
+import {articleExcerpt,excerptGroup} from './articleExcerpt'
+import {forTarget} from './variants'
 import {isTarget,targets} from './deliveryTargets'
 import {renderDraftBody} from './markdown'
 import {ArticleOutline,useOutlinedBody} from './ArticleOutline'
 import {followArticleLink} from './articleAnchors'
-import {distributionCover} from './preflight'
 import {ImageRepair} from './ArticleOptions'
 import {canRestoreImage,filePath} from './articleFiles'
 import {createTaskPictureCheck,pictureReport,type TaskPictureResult} from './taskPictures'
@@ -51,11 +52,56 @@ export function useTaskPictures(article?:Draft){
   return {check,report,version}
 }
 
+export function CopyExcerpt({value,visible=false}:{value:string,visible?:boolean}){
+  const [status,setStatus]=useState<'idle'|'copied'|'manual'>('idle')
+  async function copy(){
+    try{
+      await navigator.clipboard.writeText(value)
+      setStatus('copied')
+    }catch{setStatus('manual')}
+  }
+  return <>
+    <button type="button" className="text-action" onClick={copy}>复制本次简介</button>
+    <span role="status">{status==='copied'?' 已复制':status==='manual'?' 无法自动复制，请手动选取下方文字':''}</span>
+    {(visible||status==='manual')&&<p className="excerpt-value">{value}</p>}
+  </>
+}
+
+// This is the local handoff, not evidence of what a third-party editor saved.
+// Group equal outgoing strings so a long article sent to many targets stays readable.
+function PlannedExcerpts({article}:{article:Draft}){
+  const groups=new Map<string,string[]>()
+  const omitted:string[]=[],unsupported:string[]=[]
+  let requested=false
+  for(const id of new Set(article.targets.filter(isTarget))){
+    const outgoing=forTarget(article,id)
+    const {value,truncated}=articleExcerpt(id,outgoing.excerpt)
+    const name=targets[id].name
+    if(outgoing.excerpt?.trim())requested=true
+    if(excerptGroup(id)==='none'){unsupported.push(name);continue}
+    if(!value){omitted.push(name);continue}
+    const names=groups.get(value)??[]
+    names.push(name+(truncated?'（已截短）':''))
+    groups.set(value,names)
+  }
+  if(!requested&&!article.excerpt?.trim())return null
+  return <details className="snapshot-intros">
+    <summary>查看各平台简介</summary>
+    <small>按本次稿件和平台限制展示，保存结果以平台编辑页为准。</small>
+    {[...groups].map(([value,names],index)=><div key={index}>
+      <strong>{names.join('、')}</strong>　<CopyExcerpt value={value} visible/>
+    </div>)}
+    {!!omitted.length&&<p>{omitted.join('、')} · 本次不发送简介</p>}
+    {!!unsupported.length&&<p>{unsupported.join('、')} · 不单独发送简介</p>}
+  </details>
+}
+
 export function TaskSnapshot({article,children,footer,pictures,editCopy}:{article:Draft,children:ReactNode,footer:ReactNode,pictures:ReturnType<typeof useTaskPictures>,editCopy:(article:Draft)=>void}){
   const [open,setOpen]=useState(false)
   const source=useMemo(()=>open?renderDraftBody(article):'',[open,article.body,article.markdown])
   const {body,headings,markup}=useOutlinedBody(source,'snapshot')
   const hasOutline=open&&headings.length>0
+  const generalCover=article.cover&&article.targets.some(id=>id!=='baijiahao'&&article.variants?.[id]?.cover===undefined)
   return <div className={'task-layout'+(hasOutline?' with-outline':'')}>
     <section className="sheet workflow">{children}
       {pictures.report}
@@ -65,15 +111,15 @@ export function TaskSnapshot({article,children,footer,pictures,editCopy}:{articl
       }}><summary>查看本次稿件</summary>
         {open&&<div key={pictures.version} className="snapshot">
           <button className="text-action snapshot-copy" onClick={()=>editCopy(article)}>另存为副本并编辑</button>
-          {distributionCover(article.cover,article.targets)&&<img className="cover-swatch" src={article.cover} alt="稿件封面"/>}
+          {generalCover&&<img className="cover-swatch" src={article.cover} alt="稿件封面"/>}
           {article.excerpt&&<p className="snapshot-excerpt">{article.excerpt}</p>}
+          <PlannedExcerpts article={article}/>
           {article.targets.filter(isTarget).map(id=>{
             const variant=article.variants?.[id]
-            if(!variant)return null
+            if(!variant||!variant.title&&(id==='baijiahao'||variant.cover===undefined))return null
             return <details key={id} className="snapshot-excerpt">
               <summary>{targets[id].name} · 单独设置</summary>
               {variant.title&&<p>标题　{variant.title}</p>}
-              {variant.excerpt!==undefined&&<p>简介　{variant.excerpt||'不填写'}</p>}
               {id!=='baijiahao'&&variant.cover!==undefined&&(variant.cover?<img className="cover-swatch" src={variant.cover} alt={targets[id].name+'封面'}/>:<p>不使用封面</p>)}
             </details>
           })}

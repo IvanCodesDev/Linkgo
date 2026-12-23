@@ -50,6 +50,287 @@ async function setup(t,id){
   return {saveTask,preparingDelivery,reportProgress,show,root}
 }
 
+test('a saved browser error is translated without changing submission certainty',async t=>{
+  const id='legacy-page-error'
+  const {show,saveTask}=await setup(t,id)
+  const pageError={state:'error',message:'Frame with ID 0 is showing error page'}
+  await saveTask({id,created:1,article:{id:'a',title:'原任务',body:'正文',targets:['netease','sohu']},
+    netease:pageError,sohu:{...pageError,notSubmitted:true}})
+  show('task')
+  await t.waitFor(()=>assert.match(document.body.textContent,/平台网页加载失败，请先核对草稿箱/))
+  assert.match(document.body.textContent,/平台网页加载失败，尚未提交/)
+  assert.doesNotMatch(document.body.textContent,/Frame with ID/)
+})
+
+test('Obsidian task shows the vault and a direct note link without contacting an extension',async t=>{
+  const id='local-note'
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'n',title:'样稿',body:'<p>正文</p>',targets:['obsidian'],cover:'cover.png',
+    destinations:{obsidian:{account:'current',id:'私人笔记',label:'私人笔记 / LinkGo'}}}
+  const {obsidianLink}=await import('../../studio/src/obsidianLink.ts')
+  const url=obsidianLink('私人笔记','LinkGo/样稿 (2).md')
+  await saveTask({id,created:1,article,obsidian:{state:'created',url,coverPlacement:'native'}})
+  show('task')
+  await t.waitFor(()=>assert.equal(document.querySelector('.delivery-actions a')?.getAttribute('href'),url))
+  assert.equal(document.querySelector('.delivery-actions a').textContent,'打开笔记')
+  assert.match(document.body.textContent,/私人笔记 \/ LinkGo/)
+  assert.match(document.body.textContent,/封面路径已写入笔记属性/)
+  assert.doesNotMatch(document.body.textContent,/登录|连接扩展|核对并打开/)
+})
+
+test('navigation protects targets and parses headings outside code',async t=>{
+  await setup(t,'index')
+  const {navigationIndex,findPositions}=await import('../../studio/src/editorSearch.ts')
+  const source='## **示例** [A](https://demo.test)\n\n~~~md\n# demo\n~~~\n\n章节\n===\n\nDEMO demo ![图](https://demo.test/image.png) [链接][demo]\n\n[demo]: https://demo.test\n\n<https://demo.test>'
+  const index=navigationIndex(studio('@codemirror/state').Text.of(source.split('\n')))
+  assert.deepEqual(index.sections.map(s=>[s.level,s.title]),[[2,'示例 A'],[1,'章节']])
+  assert.deepEqual(findPositions(index,'demo',false),[source.indexOf('# demo')+2,source.indexOf('DEMO'),source.indexOf('demo !')])
+  assert.equal(findPositions(index,'demo',true).length,2)
+  assert.equal(findPositions(index,'demo.test',false).length,0)
+  assert.equal(findPositions(index,'**',true).length,2)
+  const refs='[demo] ![demo][] [demo][demo] [demo](https://demo.test) [demo-note]\n\n[demo]: /demo'
+  const links=navigationIndex(studio('@codemirror/state').Text.of(refs.split('\n')))
+  assert.deepEqual(findPositions(links,'demo',true),['[demo][demo]','[demo](','[demo-note]'].map(label=>refs.indexOf(label)+1))
+})
+
+test('editor search replaces a single match or all and outline jumps to source',async t=>{
+  const {root}=await setup(t,'navigation')
+  const {createElement}=studio('react')
+  const {MarkdownEditor}=await import('../../studio/src/MarkdownEditor.tsx')
+  const w=dom.window
+  globalThis.MutationObserver=w.MutationObserver
+  w.requestAnimationFrame=()=>1
+  w.cancelAnimationFrame=()=>{}
+  t.after(()=>{delete globalThis.MutationObserver;delete w.requestAnimationFrame;delete w.cancelAnimationFrame})
+  const source='## 晨间路线\n\nFoo foo [foo](https://foo.test)\n\n### 速度校对\n\n~~~~\n# 示例\n~~~~'
+  let draft={id:'nav',title:'样稿',markdown:source,body:'<h2>晨间路线</h2><h3>速度校对</h3>',targets:[]}
+  const edit=()=>root.render(createElement(MarkdownEditor,{draft,update:change=>{draft={...draft,...change};edit()},onBusy(){},notify(){},coverBusy:false}))
+  const find=label=>document.querySelector('[aria-label="'+label+'"]')
+  function input(label,value){
+    const field=find(label)
+    Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(field,value)
+    field.dispatchEvent(new w.Event('input',{bubbles:true}))
+  }
+  const replace=label=>[...document.querySelectorAll('.md-replace button')].find(node=>node.textContent===label).click()
+  const count=expected=>t.waitFor(()=>assert.equal(document.querySelector('.md-find [role=status]')?.textContent,expected))
+  edit()
+  await t.waitFor(()=>assert.ok(find('查找与替换')))
+  find('查找与替换').click()
+  await t.waitFor(()=>assert.ok(find('查找内容')))
+  input('查找内容','foo')
+  await count('1 / 3')
+  assert.equal(document.querySelector('.md-find-current')?.textContent,'Foo')
+  find('区分大小写').click()
+  await count('1 / 2')
+  find('下一个匹配').click()
+  await count('2 / 2')
+  find('展开替换').click()
+  await t.waitFor(()=>assert.ok(find('替换为')))
+  input('替换为','记录')
+  await t.waitFor(()=>assert.equal(find('替换为').value,'记录'))
+  replace('替换')
+  await t.waitFor(()=>assert.equal(draft.markdown,source.replace('[foo]','[记录]')))
+  find('区分大小写').click()
+  await count('2 / 2')
+  replace('全部替换')
+  await t.waitFor(()=>assert.match(draft.markdown,/记录 记录 \[记录\]\(https:\/\/foo.test\)/))
+  await count('无匹配')
+  find('撤销').click()
+  await t.waitFor(()=>assert.equal(draft.markdown,source.replace('[foo]','[记录]')))
+  find('关闭查找').click()
+  await t.waitFor(()=>assert.ok(!document.querySelector('.md-find-result')))
+  find('文章大纲').click()
+  const rows=()=>[...document.querySelectorAll('.md-outline-items button')]
+  await t.waitFor(()=>assert.deepEqual(rows().map(b=>b.textContent),['晨间路线','速度校对']))
+  let scroll
+  document.querySelector('.cm-scroller').scrollTo=options=>{scroll=options}
+  rows()[1].click()
+  await t.waitFor(()=>assert.equal(rows()[1].getAttribute('aria-current'),'location'))
+  assert.equal(scroll.behavior,'smooth')
+})
+
+test('preview outline follows rendered HTML headings and filters long lists',async t=>{
+  const {root}=await setup(t,'html-nav')
+  const {createElement}=studio('react')
+  const {MarkdownEditor}=await import('../../studio/src/MarkdownEditor.tsx')
+  const w=dom.window
+  globalThis.MutationObserver=w.MutationObserver
+  w.requestAnimationFrame=()=>1
+  w.cancelAnimationFrame=()=>{}
+  t.after(()=>{delete globalThis.MutationObserver;delete w.requestAnimationFrame;delete w.cancelAnimationFrame})
+  const body=Array.from({length:9},(_,i)=>'<h2>章节 '+(i+1)+'</h2>').join('\n')
+  const draft={id:'html-nav',title:'样稿',markdown:body,body,targets:[]}
+  const find=label=>document.querySelector('[aria-label="'+label+'"]')
+  root.render(createElement(MarkdownEditor,{draft,update(){},onBusy(){},notify(){},coverBusy:false}))
+  await t.waitFor(()=>assert.ok(find('预览')))
+  find('预览').click()
+  await t.waitFor(()=>assert.ok(find('文章预览')))
+  find('文章大纲').click()
+  const rows=()=>[...document.querySelectorAll('.md-outline-items button')]
+  await t.waitFor(()=>assert.equal(rows().length,9))
+  const field=find('筛选标题')
+  Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(field,'9')
+  field.dispatchEvent(new w.Event('input',{bubbles:true}))
+  await t.waitFor(()=>assert.deepEqual(rows().map(b=>b.textContent),['章节 9']))
+  const preview=find('文章预览')
+  let scroll
+  preview.scrollTo=options=>{scroll=options}
+  preview.lastElementChild.getBoundingClientRect=()=>({top:720})
+  rows()[0].click()
+  assert.deepEqual(scroll,{behavior:'smooth',top:712})
+})
+
+test('resource check is opt-in, deduplicates images and preserves line numbers after filtering',async t=>{
+  const {root}=await setup(t,'pictures')
+  const {Resources}=await import('../../studio/src/Resources.tsx')
+  const {createElement}=studio('react')
+  const previous=globalThis.Image,seen=[]
+  globalThis.Image=class{
+    set src(url){seen.push(url);this.naturalWidth=url.includes('bad')?0:16;queueMicrotask(()=>this.onload?.())}
+    removeAttribute(){}
+  }
+  dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{globalThis.Image=previous;delete dom.window.HTMLDialogElement.prototype.showModal})
+  const source='![好](https://sample.test/ok.png)\n![失](https://sample.test/bad.png)\n![失2](https://sample.test/bad.png)\n〔图片未导入：x〕\n![内嵌](linkgo-image/abc)'
+  const images=new Map([['linkgo-image/abc','data:image/png;base64,AAAA']])
+  let located,replaced
+  root.render(createElement(Resources,{source,images,locate:item=>{located=item},replace:item=>{replaced=item}}))
+  const button=name=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent===name)
+  const status=()=>document.querySelector('.resource-check [role=status]')?.textContent
+  await t.waitFor(()=>assert.equal(status(),'1 处需处理'))
+  assert.deepEqual(seen,[])
+  button('检查正文图片').click()
+  await t.waitFor(()=>assert.equal(status(),'3 处需处理'))
+  assert.deepEqual(seen.sort(),[...images.values(),'https://sample.test/bad.png','https://sample.test/ok.png'])
+  button('只看需处理').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.resource-row').length,3))
+  button('定位').click()
+  assert.equal(located.line,2)
+  button('补选原图').click()
+  assert.equal(replaced.line,4)
+  button('显示全部文件').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.resource-row').length,5))
+})
+
+test('editor opens the original formula, previews TeX, commits once and can undo',async t=>{
+  const {root}=await setup(t,'formula')
+  const {createElement}=studio('react')
+  const {MarkdownEditor}=await import('../../studio/src/MarkdownEditor.tsx')
+  const w=dom.window
+  globalThis.MutationObserver=w.MutationObserver
+  w.requestAnimationFrame=()=>1
+  w.cancelAnimationFrame=()=>{}
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete globalThis.MutationObserver;delete w.requestAnimationFrame;delete w.cancelAnimationFrame;delete w.HTMLDialogElement.prototype.showModal})
+  let draft={id:'math',title:'标题',markdown:'$x$ 是变量',body:'<p>$x$ 是变量</p>',targets:[]}
+  const edit=()=>root.render(createElement(MarkdownEditor,{draft,update:change=>{draft={...draft,...change};edit()},onBusy(){},notify(){},coverBusy:false}))
+  const find=label=>document.querySelector('[aria-label="'+label+'"]')
+  const action=label=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent===label)
+  edit()
+  await t.waitFor(()=>assert.ok(find('数学公式')))
+  find('数学公式').click()
+  await t.waitFor(()=>assert.equal(find('公式源码')?.value,'x'))
+  find('公式源码').select()
+  action('分数').click()
+  await t.waitFor(()=>assert.equal(find('公式源码').value,'\\frac{x}{b}'))
+  await t.waitFor(()=>assert.ok(document.querySelector('.formula-result img.math-inline')))
+  action('应用修改').click()
+  await t.waitFor(()=>assert.equal(draft.markdown,'$\\frac{x}{b}$ 是变量'))
+  find('撤销').click()
+  await t.waitFor(()=>assert.equal(draft.markdown,'$x$ 是变量'))
+  find('数学公式').click()
+  await t.waitFor(()=>assert.ok(action('取消')))
+  action('独立公式').click()
+  await t.waitFor(()=>assert.ok(document.querySelector('.formula-result img.math-display')))
+  action('取消').click()
+  await t.waitFor(()=>assert.ok(!document.querySelector('dialog')))
+  assert.equal(draft.markdown,'$x$ 是变量')
+})
+
+test('Markdown block tools preserve escaped cells, alignment, adjacent text and literal examples',async t=>{
+  await setup(t,'blocks')
+  const {openBlock,blockChange,blockMarkdown,pasteGrid}=await import('../../studio/src/editorBlocks.ts')
+  const {renderMarkdown}=await import('../../studio/src/markdown.ts')
+  const at=(text,pos,kind)=>openBlock(kind,text,{from:pos,to:pos})
+  const source='上文\n\n项目 | 数值\n:--- | ---:\nA\\|B | **12**\n\n下文'
+  const grid=at(source,source.indexOf('12'),'table')
+  assert.equal(grid.editing,true)
+  assert.deepEqual(grid.grid,{cells:[['项目','数值'],['A|B','**12**']],align:['left','right']})
+  grid.grid=pasteGrid(grid.grid,1,1,'10\t$y$\r\n20\t30\r\n')
+  assert.deepEqual(grid.grid.cells,[['项目','数值',''],['A|B','10','$y$'],['','20','30']])
+  const {changes}=blockChange(source,grid)
+  const text=source.slice(0,changes.from)+changes.insert+source.slice(changes.to)
+  assert.deepEqual(at(text,text.indexOf('30'),'table').grid,grid.grid)
+  const html=renderMarkdown(text,new Map())
+  assert.match(html,/<td align="left">A\|B<\/td>/)
+  assert.match(html,/<th align="right">数值<\/th>/)
+  assert.match(html,/article-formula/)
+  assert.match(html,/<p>下文<\/p>/)
+  const example='~~~python\nprint("$x$")\n~~~\n\n\\[y^2\\]'
+  assert.throws(()=>at(example,example.indexOf('x'),'formula'),/代码/)
+  const code=at(example,example.indexOf('print'),'code')
+  assert.equal(code.language,'python')
+  assert.equal(code.value,'print("$x$")')
+  assert.match(blockMarkdown({...code,value:'~~~\nhi'}),/^~~~~python\n/)
+  assert.equal(at(example,example.indexOf('y^2'),'formula').value,'y^2')
+  const inline=blockChange('得2',{kind:'formula',editing:false,value:'x',from:1,to:1,display:false})
+  assert.equal(inline.changes.insert,'\\(x\\)')
+})
+
+test('grid dialog pastes spreadsheets and applies alignment, sizing and undo without changing surrounding text',async t=>{
+  const {root}=await setup(t,'table-tool')
+  const {createElement}=studio('react')
+  const {BlockDialog}=await import('../../studio/src/BlockDialog.tsx')
+  const {openBlock,blockChange}=await import('../../studio/src/editorBlocks.ts')
+  const w=dom.window
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete w.HTMLDialogElement.prototype.showModal})
+  const original='甲乙'
+  const initial=openBlock('table',original,{from:1,to:1})
+  let saved
+  root.render(createElement(BlockDialog,{initial,close(){},save:b=>{saved=blockChange(original,b)}}))
+  const byLabel=name=>document.querySelector('[aria-label="'+name+'"]')
+  const action=name=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent===name)
+  await t.waitFor(()=>assert.ok(document.querySelector('[data-cell="0-0"]')))
+  const event=new w.Event('paste',{bubbles:true,cancelable:true})
+  event.clipboardData={getData:()=> '项目\t人数\r\n测试\t10\r\n'}
+  document.querySelector('[data-cell="0-0"]').dispatchEvent(event)
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('[data-cell]').length,4))
+  document.querySelector('[data-cell="1-1"]').focus()
+  await t.waitFor(()=>assert.equal(byLabel('删除当前行').disabled,false))
+  byLabel('右对齐').click()
+  await t.waitFor(()=>assert.equal(byLabel('右对齐').getAttribute('aria-pressed'),'true'))
+  byLabel('在右侧插入列').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('[data-cell]').length,6))
+  byLabel('撤销表格操作').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('[data-cell]').length,4))
+  action('预览').click()
+  await t.waitFor(()=>assert.equal(document.querySelector('.block-preview td[align=right]')?.textContent,'10'))
+  action('插入').click()
+  assert.deepEqual(saved.changes,{from:1,to:1,insert:'\n\n| 项目 | 人数 |\n| --- | ---: |\n| 测试 | 10 |\n\n'})
+})
+
+test('code dialog applies syntax and preserves indentation',async t=>{
+  const {root}=await setup(t,'code-tool')
+  const {createElement}=studio('react')
+  const {BlockDialog}=await import('../../studio/src/BlockDialog.tsx')
+  const {openBlock,blockMarkdown}=await import('../../studio/src/editorBlocks.ts')
+  const w=dom.window
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete w.HTMLDialogElement.prototype.showModal})
+  const code='def f():\n    return 42'
+  const initial=openBlock('code',code,{from:0,to:code.length})
+  let saved
+  root.render(createElement(BlockDialog,{initial,close(){},save:b=>{saved=blockMarkdown(b)}}))
+  await t.waitFor(()=>assert.ok(document.querySelector('[aria-label="代码语言"]')))
+  document.querySelector('[aria-label="代码语言"]').click()
+  await t.waitFor(()=>assert.ok(document.querySelector('[role=option]')))
+  ;[...document.querySelectorAll('[role=option]')].find(b=>b.textContent==='Python').click()
+  await t.waitFor(()=>assert.equal(document.querySelector('code.language-python .hljs-keyword')?.textContent,'def'))
+  document.querySelector('dialog .action-btn').click()
+  assert.equal(saved,'~~~python\n'+code+'\n~~~')
+})
+
 test('the workbench excerpt edits metadata without changing Markdown and stays in sync with the preview',async t=>{
   const {root}=await setup(t,'intro')
   const {createElement}=studio('react')
@@ -67,17 +348,27 @@ test('the workbench excerpt edits metadata without changing Markdown and stays i
   await t.waitFor(()=>assert.ok(document.querySelector('#article-excerpt')))
   const input=document.querySelector('#article-excerpt')
   assert.equal(input.labels[0].textContent,'文章简介')
+  const counter=()=>document.querySelector('.md-excerpt span').textContent
+  assert.equal(counter(),'正文 4 字')
+  const view=studio('@codemirror/view').EditorView.findFromDOM(document.querySelector('.cm-editor'))
+  const replaceBody=insert=>view.dispatch({changes:{from:0,to:view.state.doc.length,insert}})
+  replaceBody('**中文** 🌿 [AB](https://example.org)\n\n![配图](https://example.org/a.jpg)')
+  await t.waitFor(()=>assert.equal(counter(),'正文 5 字'))
+  replaceBody('')
+  await t.waitFor(()=>assert.equal(counter(),'正文 0 字'))
+  replaceBody('测试内容')
+  await t.waitFor(()=>assert.equal(counter(),'正文 4 字'))
   document.querySelector('button[aria-label="媒体与附件"]').click()
   const exportActions=()=>Array.from(document.querySelectorAll('.group-palette button'),b=>b.textContent).filter(s=>s.includes('导出'))
   await t.waitFor(()=>assert.deepEqual(exportActions(),['导出 Markdown']))
   const setter=Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set
   setter.call(input,'样本🌿')
   input.dispatchEvent(new w.Event('input',{bubbles:true}))
-  await t.waitFor(()=>assert.equal(document.querySelector('.md-excerpt span').textContent,'3 字'))
+  await t.waitFor(()=>assert.equal(counter(),'正文 4 字 · 简介 3 字'))
   assert.deepEqual(exportActions(),['导出 Markdown','连同简介导出'])
   assert.equal(draft.excerpt,'样本🌿')
   assert.equal(draft.markdown,'测试内容')
-  assert.equal(draft.body,'<p>测试内容</p>')
+  assert.equal(draft.body.trim(),'<p>测试内容</p>')
   root.render(createElement(ArticleOptions,{article:draft,images:[],previewVersion:1,update,onBusy:()=>{}}))
   await t.waitFor(()=>assert.equal(document.querySelector('.article-options textarea')?.value,'样本🌿'))
   const preview=document.querySelector('.article-options textarea')
@@ -91,7 +382,7 @@ test('the inline introduction hint follows selected destinations and does not tr
   const {createElement}=studio('react')
   const {ExcerptField}=await import('../../studio/src/ExcerptField.tsx')
   const excerpt='测'.repeat(201)
-  const show=targets=>root.render(createElement(ExcerptField,{article:{targets,excerpt},compact:true,update:()=>assert.fail('should not edit the article')}))
+  const show=targets=>root.render(createElement(ExcerptField,{article:{targets,excerpt},editorBody:'',update:()=>assert.fail('should not edit the article')}))
   show(['huawei','douyin','juejin','x'])
   await t.waitFor(()=>assert.ok(document.querySelector('#excerpt-note')))
   assert.equal(document.querySelector('#excerpt-note').textContent,'华为云开发者社区将保留前 200 字 · 抖音将保留前 30 字 · 掘金将保留前 100 字')
@@ -143,6 +434,28 @@ test('InfoQ partial image uploads never offer the all-missing repair',async t=>{
   assert.doesNotMatch(document.body.textContent,/补齐原稿配图/)
 })
 
+test('Notion task details open only the page identified by the successful receipt on explicit click',async t=>{
+  const id='notion-saved'
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'n',title:'样稿',body:'<p>正文</p>',targets:['notion'],excerpt:'本地简介',
+    destinations:{notion:{account:'current',id:'private',label:'个人 / 私人页面'}}}
+  const url='https://www.notion.so/'+'a'.repeat(32)
+  const actions=[]
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({platforms:['notion'],deliveryJobs:true,quietDelivery:true})
+    actions.push(msg)
+    reply({opened:true})
+  }}}
+  await saveTask({id,created:1,article,notion:{state:'created',url}})
+  show('task')
+  const action=()=>[...document.querySelectorAll('.delivery-actions button')].find(el=>el.textContent==='打开文档')
+  await t.waitFor(()=>assert.ok(action()))
+  assert.match(document.body.textContent,/个人 \/ 私人页面/)
+  assert.deepEqual(actions,[])
+  action().click()
+  await t.waitFor(()=>assert.deepEqual(actions,[{type:'openLinkedDraft',platform:'notion',url}]))
+})
+
 test('a Yuque-only task resumes an interrupted upload only on explicit click with the stored ID constraint',async t=>{
   const id='yuque-interrupted'
   const {show,saveTask}=await setup(t,id)
@@ -171,10 +484,48 @@ test('a Yuque-only task resumes an interrupted upload only on explicit click wit
   assert.equal(writes[0].destination.id,'11')
 })
 
+test('task diagnostics copy only the preview, omit raw data and fall back to manual selection',async t=>{
+  const id='private-task'
+  const {show,saveTask}=await setup(t,id)
+  const calls=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    calls.push(message.type)
+    reply({platforms:['notion','tencent','csdn'],deliveryJobs:true,quietDelivery:true,version:'1.0'})
+  }}}
+  const article={id:'a',title:'私密标题',body:'<p>私密原文</p>',targets:['notion','tencent','csdn'],
+    destinations:{notion:{account:'user-secret',id:'remote-id',label:'私人目录'}}}
+  await saveTask({id,created:1,article,
+    notion:{state:'error',reason:'draftId',message:'Notion 未确认保存，请核对页面。第 4 个内容块文字不符 https://private.invalid/path?token=hidden'},
+    tencent:{state:'error',message:'腾讯云第 4/11 张图片上传失败：HTTP 504 user-secret',stalled:{percent:38,label:'hidden-storage-path'}},
+    csdn:{state:'created',url:'https://editor.csdn.net/md/?articleId=12345678'}})
+  show('task')
+  const panel=()=>document.querySelector('.delivery-diagnostics')
+  await t.waitFor(()=>assert.match(panel()?.textContent||'',/扩展 1\.0/))
+  assert.equal(panel().open,false)
+  panel().querySelector('summary').click()
+  const preview=panel().querySelector('pre').textContent
+  assert.match(preview,/Notion · 内容校验 · 已记录草稿编号 · 待核对/)
+  assert.match(preview,/HTTP 504 · 图片 4\/11 · 中断于 38%/)
+  assert.doesNotMatch(preview,/hidden|secret|private|私密|私人|https|12345678|CSDN|remote-id/)
+  const copies=[]
+  const original=Object.getOwnPropertyDescriptor(globalThis.navigator,'clipboard')
+  Object.defineProperty(globalThis.navigator,'clipboard',{configurable:true,value:{writeText:async value=>{
+    if(copies.length)throw Error('blocked')
+    copies.push(value)
+  }}})
+  t.after(()=>{if(original)Object.defineProperty(globalThis.navigator,'clipboard',original);else delete globalThis.navigator.clipboard})
+  panel().querySelector('button').click()
+  await t.waitFor(()=>assert.match(panel().textContent,/已复制/))
+  assert.deepEqual(copies,[preview])
+  panel().querySelector('button').click()
+  await t.waitFor(()=>assert.match(panel().textContent,/手动选中/))
+  assert.ok(calls.every(type=>type==='capabilities'))
+})
+
 test('a failed writer identifies an old installed extension without blocking readback or replaying a submission',async t=>{
   const id='old-writer'
   const {show,saveTask}=await setup(t,id)
-  const current=JSON.parse(readFileSync(new URL('../../extension/manifest.json',import.meta.url),'utf8')).version
+  const {version:current,version_name:display}=JSON.parse(readFileSync(new URL('../../extension/manifest.json',import.meta.url),'utf8'))
   let version='0.6.9'
   const calls=[]
   window.chrome={runtime:{sendMessage(_,message,reply){
@@ -186,10 +537,10 @@ test('a failed writer identifies an old installed extension without blocking rea
   show('task')
   const hint=()=>document.querySelector('.extension-help')
   await t.waitFor(()=>assert.ok(hint()?.textContent.includes('0.6.9')))
-  assert.ok(hint().textContent.includes(current))
+  assert.ok(hint().textContent.includes(display??current))
   assert.equal(hint().querySelector('a').getAttribute('href'),'/downloads/linkgo-extension.zip')
   assert.ok([...document.querySelectorAll('button')].some(el=>el.textContent==='核对分发结果'&&!el.disabled))
-  for(const next of [current,'0.6.9','0.6.100','0.6.9','unknown']){
+  for(const next of [current,'0.6.9','99.0','0.6.9','unknown']){
     const count=calls.length
     version=next
     window.dispatchEvent(new window.Event('focus'))
@@ -232,7 +583,7 @@ test('missing excerpt support is an update issue only for affected destinations 
   let supported=false
   window.chrome={runtime:{sendMessage(_,m,reply){
     assert.equal(m.type,'capabilities')
-    reply({platforms:targets,articleExcerpt:supported,quietDelivery:true,version:supported?'0.6.100':'0.6.33'})
+    reply({platforms:targets,articleExcerpt:supported,quietDelivery:true,version:supported?'99.0':'0.6.33'})
   }}}
   const error={state:'error',reason:'extension',notSubmitted:true,message:'未连接扩展'}
   await saveTask({id,created:1,article:{id:'a',title:'样稿',excerpt:'介绍',body:'<p>正文</p>',targets},
@@ -240,7 +591,7 @@ test('missing excerpt support is an update issue only for affected destinations 
   show('task')
   const states=()=>[...document.querySelectorAll('.delivery-status')].map(el=>el.textContent)
   await t.waitFor(()=>assert.deepEqual(states(),['需更新扩展','需更新扩展','待继续分发']))
-  assert.match(document.querySelector('.extension-help').textContent,/0\.6\.35/)
+  assert.match(document.querySelector('.extension-help').textContent,/更新扩展后继续同步文章简介/)
   assert.match(document.querySelector('.extension-help').textContent,/当前扩展 0\.6\.33/)
   assert.equal(document.querySelectorAll('.extension-help a').length,1)
   const buttons=()=>[...document.querySelectorAll('.delivery-actions button')].filter(el=>el.textContent==='重试此平台')
@@ -251,6 +602,30 @@ test('missing excerpt support is an update issue only for affected destinations 
   await t.waitFor(()=>assert.deepEqual(states(),targets.map(()=>'待继续分发')))
   assert.equal(document.querySelector('.extension-help'),null)
   assert.match(document.body.textContent,/继续分发到剩余 3 个平台/)
+})
+
+test('task snapshot groups equivalent handoffs and copies the exact grapheme-safe introduction',async t=>{
+  const id='snapshot-excerpts'
+  const {show,saveTask}=await setup(t,id)
+  const excerpt='图'.repeat(99)+'🌱完整简介'
+  const article={id:'a',title:'样稿',excerpt,body:'<p>正文</p>',targets:['csdn','juejin','baijiahao','huawei','tencent'],variants:{csdn:{excerpt:''}}}
+  const results=Object.fromEntries(article.targets.map(key=>[key,{state:'cancelled'}]))
+  await saveTask({id,created:1,article,...results})
+  const copied=[]
+  Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>copied.push(value)}})
+  t.after(()=>{delete navigator.clipboard})
+  show('task')
+  await t.waitFor(()=>assert.ok(document.querySelector('details.article-options')))
+  document.querySelector('details.article-options').open=true
+  await t.waitFor(()=>assert.ok(document.querySelector('.snapshot-intros')))
+  const panel=document.querySelector('.snapshot-intros')
+  panel.open=true
+  assert.match(panel.textContent,/CSDN · 本次不发送简介/)
+  assert.match(panel.textContent,/百家号 · 不单独发送简介/)
+  assert.match(panel.textContent,/掘金（已截短）/)
+  assert.deepEqual(Array.from(panel.querySelectorAll('.excerpt-value'),p=>p.textContent),['图'.repeat(99),excerpt])
+  panel.querySelector('button').click()
+  await t.waitFor(()=>assert.deepEqual(copied,['图'.repeat(99)]))
 })
 
 test('excerpt discrepancies appear in attention filters and can be acknowledged without resubmitting',async t=>{
@@ -457,6 +832,71 @@ test('Feishu Word retains syntax, blank lines and nested list order from the rea
   for(const color of ['724788','266454','637584','F5F7FA'])assert.ok(xml.includes(color),color)
 })
 
+test('Notion only confirms a verified location after returning from the extension, without passing a token to Studio',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {DocumentDestinations}=await import('../../studio/src/DocumentDestinations.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const calls=[]
+  let connected=false,submission
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    calls.push(message.type)
+    if(message.type==='connectNotion'){
+      assert.deepEqual(message,{type:'connectNotion'})
+      connected=true
+      return reply({opened:true})
+    }
+    assert.equal(message.type,'documentFolders')
+    assert.equal(message.platform,'notion')
+    reply(connected?{account:'current',folders:[{id:'private',name:'个人 / 私人页面'}]}:{error:'请连接 Notion 后继续'})
+  }}}
+  const article={title:'校对',body:'模拟正文',targets:['notion']}
+  root.render(createElement(DocumentDestinations,{article,confirm:value=>{submission=value},close(){}}))
+  const confirm=()=>document.querySelector('.doc-locations .primary')
+  await t.waitFor(()=>assert.ok(document.querySelector('.doc-place [role=alert]')))
+  assert.ok(confirm().disabled)
+  const button=document.querySelector('.doc-place button')
+  assert.equal(button.textContent,'连接 Notion')
+  button.click()
+  window.dispatchEvent(new window.Event('focus'))
+  await t.waitFor(()=>assert.equal(confirm().disabled,false))
+  assert.match(document.querySelector('.doc-place').textContent,/个人 \/ 私人页面/)
+  confirm().click()
+  assert.deepEqual(submission.destinations,{notion:{account:'current',id:'private',label:'个人 / 私人页面'}})
+  assert.deepEqual(calls,['documentFolders','connectNotion','documentFolders'])
+})
+
+test('unready personal Feishu offers the drive and refreshes only on return, without submitting',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {DocumentDestinations}=await import('../../studio/src/DocumentDestinations.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  t.mock.method(globalThis,'fetch',async()=>Response.json({},{status:503}))
+  let reads=0
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    assert.equal(message.type,'documentFolders')
+    assert.equal(message.personal,true)
+    if(++reads===1)return reply({error:'飞书个人云盘未就绪，未识别到个人账号头像'})
+    reply({account:'test',folders:[{id:'personal-drive',name:'个人云盘'}]})
+  }}}
+  const article={title:'校对',body:'模拟正文',targets:['feishu']}
+  root.render(createElement(DocumentDestinations,{article,confirm:()=>assert.fail('unexpected send'),close(){}}))
+  await t.waitFor(()=>assert.ok(document.querySelector('[role=alert] a')))
+  const link=document.querySelector('[role=alert] a')
+  assert.equal(link.href,'https://my.feishu.cn/drive/home/')
+  link.addEventListener('click',event=>event.preventDefault())
+  link.click()
+  window.dispatchEvent(new window.Event('focus'))
+  await t.waitFor(()=>assert.ok(document.querySelector('.doc-row button')))
+  window.dispatchEvent(new window.Event('focus'))
+  assert.equal(reads,2)
+  assert.equal(document.querySelector('.doc-locations .primary').disabled,true)
+})
+
 test('a disconnected Feishu account does not block sending only to the selected Yuque book',async t=>{
   const {root}=await setup(t)
   const {createElement}=studio('react')
@@ -482,6 +922,390 @@ test('a disconnected Feishu account does not block sending only to the selected 
   assert.deepEqual(submission.targets,['yuque'])
   assert.deepEqual(submission.destinations,{yuque:{account:'sample',id:'11',label:'私密笔记'}})
   assert.equal(article.destinations,undefined)
+})
+
+test('repair matches escaped image URLs to rendered failures without a second probe',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {Resources}=await import('../../studio/src/Resources.tsx')
+  const {renderMarkdown}=await import('../../studio/src/markdown.ts')
+  const {inspectBody,pictureResults}=await import('../../studio/src/preflight.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const source='![通过](https://pic.test/ok.png)\n![失效](https://pic.test/中文.png?x=1&amp;y=2)\n![内嵌](linkgo-image/123)'
+  const images=new Map([['linkgo-image/123','data:image/png;base64,AAAA']])
+  const {pictures}=inspectBody(renderMarkdown(source,images))
+  assert.equal(pictures.length,3)
+  const repair={checks:pictureResults(pictures,pictures.slice(1)),resume:()=>assert.fail('unexpected submission')}
+  root.render(createElement(Resources,{source,images,repair}))
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.resource-problem').length,2))
+  assert.deepEqual([...document.querySelectorAll('.resource-row input')].map(i=>i.value),['失效','内嵌'])
+  assert.ok(!document.querySelector('.resume-send'))
+})
+
+test('local autosave flushes a pending retry on pagehide and ignores stale completions',async t=>{
+  await setup(t,'autosave')
+  const {startAutosave}=await import('../../studio/src/autosave.ts')
+  const errors=[],saved=[]
+  let attempts=0,complete
+  const cancel=startAutosave(async()=>{
+    if(++attempts===1)throw new DOMException('temporary','AbortError')
+    return new Promise(resolve=>{complete=resolve})
+  },value=>saved.push(value),message=>errors.push(message),[60000])
+  t.after(cancel)
+  await t.waitFor(()=>assert.equal(errors.length,1))
+  assert.match(errors[0],/自动重试/)
+  window.dispatchEvent(new window.Event('pagehide'))
+  window.dispatchEvent(new window.Event('pagehide'))
+  assert.equal(attempts,2)
+  cancel()
+  complete('old')
+  const finish=startAutosave(async()=>'latest',value=>saved.push(value),assert.fail)
+  t.after(finish)
+  await t.waitFor(()=>assert.deepEqual(saved,['latest']))
+})
+
+test('autosave retries transient failures within a bound and never loops on a full disk',async t=>{
+  await setup(t,'autosave-backoff')
+  const {startAutosave}=await import('../../studio/src/autosave.ts')
+  for(const [name,success,expected] of [['UnknownError',true,3],['AbortError',false,3],['QuotaExceededError',false,1]]){
+    const notices=[],saved=[]
+    let attempts=0
+    const cancel=startAutosave(async()=>{
+      if(++attempts===3&&success)return 'ok'
+      throw new DOMException('write failure',name)
+    },value=>saved.push(value),message=>notices.push(message),[0,0])
+    t.after(cancel)
+    await t.waitFor(()=>assert.equal(notices.length+saved.length,expected))
+    assert.equal(attempts,expected)
+    if(success)assert.deepEqual(saved,['ok'])
+    else assert.match(notices.at(-1),name==='QuotaExceededError'?/空间不足/:/保存失败/)
+    window.dispatchEvent(new window.Event('pagehide'))
+    assert.equal(attempts,expected)
+    cancel()
+  }
+})
+
+test('inspection is read-only and lets users recheck a custom title and actual outgoing introduction before sending',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  const draft={id:'review',title:'标题'.repeat(20),body:'<p>真实正文</p>',targets:['douyin','juejin','baijiahao'],
+    excerpt:'摘'.repeat(99)+'🌱后续',variants:{douyin:{excerpt:'自定义'}}}
+  let state
+  function View(){state=useDistribution(draft);return state.dialog}
+  root.render(createElement(View))
+  await t.waitFor(()=>assert.ok(state))
+  await state.inspect(draft)
+  const field=name=>document.querySelector('[aria-label="'+name+'"]')
+  const change=(el,value)=>{
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,value)
+    el.dispatchEvent(new window.Event('input',{bubbles:true}))
+  }
+  await t.waitFor(()=>assert.ok(field('抖音本次标题')))
+  assert.equal(document.querySelector('.review-preview').textContent,'将发送的简介'+'摘'.repeat(99))
+  assert.equal(field('抖音本次简介').value,'自定义')
+  assert.equal(field('百家号本次简介'),null)
+  const accounts=[]
+  window.chrome={runtime:{sendMessage(id,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:['douyin','juejin','baijiahao','csdn']})
+    accounts.push(msg)
+    reply({status:'in'})
+  }}}
+  proto.close=function(){this.open=false}
+  t.after(()=>{delete proto.showModal;delete proto.close})
+  field('本次分发到百家号').click()
+  await t.waitFor(()=>assert.equal(field('本次分发到百家号').checked,false))
+  document.querySelector('.review-note button').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.account-row').length,2))
+  await t.waitFor(()=>assert.equal(accounts.length,2))
+  assert.ok(accounts.every(msg=>msg.type==='accountStatus'))
+  assert.deepEqual(accounts.map(msg=>msg.platform).sort(),['douyin','juejin'])
+  field('关闭账号状态').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.account-row').length,0))
+  assert.match(document.body.textContent,/1 \/ 3 个平台已选且格式通过/)
+  change(field('抖音本次标题'),'本次使用的短标题')
+  change(field('掘金本次简介'),'专门为掘金准备的摘要')
+  await t.waitFor(()=>assert.equal(document.querySelector('.review .primary').textContent,'重新检查'))
+  document.querySelector('.review .primary').click()
+  await t.waitFor(()=>assert.match(document.body.textContent,/2 \/ 3 个平台已选且格式通过/))
+  assert.equal(field('本次分发到百家号').checked,false)
+  field('本次分发到百家号').click()
+  await t.waitFor(()=>assert.match(document.body.textContent,/3 \/ 3 个平台已选且格式通过/))
+  assert.equal(field('抖音本次标题').value,'本次使用的短标题')
+  assert.equal(field('掘金本次简介').value,'专门为掘金准备的摘要')
+  assert.equal(field('抖音本次简介').value,'自定义')
+  assert.equal(document.querySelector('.review-preview'),null)
+  field('恢复掘金原设置').click()
+  await t.waitFor(()=>assert.equal(field('掘金本次简介').value,draft.excerpt))
+  assert.equal(field('抖音本次标题').value,'本次使用的短标题')
+  assert.equal(document.querySelector('.review .primary').textContent,'重新检查')
+  assert.equal(draft.title,'标题'.repeat(20))
+  assert.deepEqual(draft.variants,{douyin:{excerpt:'自定义'}})
+  assert.deepEqual(await readTasks(),[])
+  field('关闭').click()
+  await t.waitFor(()=>assert.ok(!document.querySelector('dialog')))
+  await state.inspect({...draft,title:'短标题',excerpt:'自定义'})
+  await t.waitFor(()=>assert.ok(document.querySelector('dialog')))
+  assert.deepEqual(await readTasks(),[])
+})
+
+test('only explicit confirmation sends the reviewed introduction once and the next identical confirmation finds that receipt',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const issued=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    if(message.type==='capabilities')return reply({platforms:['juejin','csdn'],deliveryJobs:true,quietDelivery:true,articleExcerpt:true,loginChecks:[]})
+    if(message.type==='checkLogin')return reply({loginRequired:false})
+    if(message.type==='deliveryStatus')return reply({attempt:message.attempt,result:{state:'created',url:'https://juejin.cn/editor/drafts/4321'}})
+    issued.push(message)
+    reply({accepted:true})
+  }}}
+  const draft={id:'mixed-review',title:'稿件标题',body:'<p>正文开头不会代替简介</p>',targets:['juejin','csdn'],excerpt:'通用简介'}
+  let state
+  function View(){state=useDistribution(draft);return state.dialog}
+  root.render(createElement(View))
+  await t.waitFor(()=>assert.ok(state))
+  await state.inspect(draft)
+  const field=name=>document.querySelector('[aria-label="'+name+'"]')
+  await t.waitFor(()=>assert.ok(field('掘金本次简介')))
+  field('本次分发到CSDN').click()
+  const value='独立摘要'.repeat(26)
+  const el=field('掘金本次简介')
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,value)
+  el.dispatchEvent(new window.Event('input',{bubbles:true}))
+  const primary=()=>document.querySelector('.review .primary')
+  await t.waitFor(()=>assert.equal(primary().textContent,'重新检查'))
+  primary().click()
+  await t.waitFor(()=>assert.equal(primary()?.textContent,'仅分发到 掘金'))
+  assert.equal(issued.length,0)
+  primary().click()
+  await t.waitFor(async()=>assert.ok(['error','created'].includes((await readTasks())[0]?.juejin?.state)),{timeout:5000})
+  const [task]=await readTasks()
+  assert.equal(task.juejin.state,'created',JSON.stringify([task.juejin,issued.map(m=>m.type)]))
+  assert.deepEqual(task.article.targets,['juejin'])
+  assert.equal(task.article.variants.juejin.excerpt,value)
+  assert.equal(draft.variants,undefined)
+  assert.deepEqual(issued.map(m=>[m.type,m.platform,m.excerpt]),[['deliveryStart','juejin','独立摘要'.repeat(25)]])
+  assert.doesNotMatch(issued[0].html,/独立摘要|通用简介/)
+  await state.inspect(task.article)
+  await t.waitFor(()=>assert.equal(primary()?.textContent,'确认转换并分发'))
+  primary().click()
+  await t.waitFor(()=>assert.ok(document.querySelector('#duplicate-heading')))
+  assert.equal((await readTasks()).length,1)
+  assert.equal(issued.length,1)
+})
+
+test('slow preflight shows unique picture progress, cancels queued loads and never dispatches',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  const oldImage=globalThis.Image
+  const pending=[]
+  let cancelled=0
+  globalThis.Image=class {
+    set src(url){this.naturalWidth=100;pending.push(this)}
+    removeAttribute(){cancelled++}
+  }
+  t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
+  const body='<p>图文</p>'+[1,2,3,4,5,5,6,7,8].map(n=>'<img src="https://example.org/'+n+'.jpg">').join('')
+  const draft={id:'slow',title:'慢速图片',targets:['juejin'],body}
+  let state
+  function Probe(){state=useDistribution(draft);return state.dialog??null}
+  root.render(createElement(Probe))
+  await t.waitFor(()=>assert.ok(state))
+  const run=state.start(draft)
+  await t.waitFor(()=>assert.equal(document.querySelector('.picture-scan progress')?.max,8))
+  assert.equal(pending.length,4)
+  pending[2].onload()
+  await t.waitFor(()=>assert.equal(document.querySelector('.picture-scan progress').value,1))
+  document.querySelector('.picture-scan button').click()
+  await run
+  await t.waitFor(()=>assert.ok(!state.busy&&!state.error&&!document.querySelector('dialog')))
+  assert.equal(cancelled,4)
+  assert.equal(pending.length,5)
+  assert.deepEqual(await readTasks(),[])
+  await state.inspect({...draft,body:'<p>图文</p>'})
+  await t.waitFor(()=>assert.ok(document.querySelector('dialog.review')))
+  assert.deepEqual(await readTasks(),[])
+})
+
+test('preflight routes only body failures to repair, excluding standalone covers',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  const oldImage=globalThis.Image
+  globalThis.Image=class {
+    set src(url){this.naturalWidth=url.endsWith('ok.png')?50:0;queueMicrotask(()=>this.onload?.())}
+    removeAttribute(){}
+  }
+  t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
+  const original={id:'a',title:'示例',targets:['csdn'],body:'<p>正文</p>'}
+  let state,checks
+  function Probe(){
+    state=useDistribution(original,undefined,false,{onRepair:results=>{checks=results}})
+    return state.dialog??null
+  }
+  const repair=()=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='处理正文图片')
+  root.render(createElement(Probe))
+  await t.waitFor(()=>assert.ok(state))
+  await state.start({...original,body:'<p>〔Notion 图片未导入：示例〕</p>'})
+  await t.waitFor(()=>assert.ok(repair()))
+  repair().click()
+  await t.waitFor(()=>assert.ok(!document.querySelector('dialog')))
+  assert.equal(checks.size,0)
+  const good='https://pic.test/ok.png',bad='https://pic.test/bad.png',cover='https://pic.test/cover.png'
+  await state.start({...original,body:'<p>正文<img src="'+good+'"><img src="'+bad+'"></p>',cover})
+  await t.waitFor(()=>assert.ok(repair()))
+  repair().click()
+  await t.waitFor(()=>assert.ok(!document.querySelector('dialog')))
+  assert.deepEqual([...checks],[[good,true],[bad,false]])
+  await state.start({...original,cover})
+  await t.waitFor(()=>assert.match(document.body.textContent,/封面图片无法读取/))
+  assert.ok(!repair())
+  document.querySelector('.review-cover input').click()
+  await t.waitFor(()=>assert.equal(document.querySelector('.review .primary').textContent,'重新检查'))
+  document.querySelector('.review .primary').click()
+  await t.waitFor(()=>assert.match(document.body.textContent,/1 \/ 1 个平台已选且格式通过/))
+  assert.doesNotMatch(document.body.textContent,/封面图片无法读取/)
+})
+
+test('content and target checks expose missing imports before allowing delivery',async t=>{
+  const {show}=await setup(t,'repair-content')
+  const article={id:'repair-content',title:'样稿',targets:['csdn'],body:'<p>〔图片未导入：配图〕</p><pre>〔图片未导入：代码〕</pre>'}
+  let received
+  const props={drafts:[article],cover:{busy:false,setBusy(){}},repairPictures:(draft,checks)=>{received={draft,checks}}}
+  show('content',props)
+  await t.waitFor(()=>assert.match(document.body.textContent,/有 1 处图片未导入/))
+  assert.doesNotMatch(document.body.textContent,/图片检查通过/)
+  assert.ok(!document.querySelector('a[href^="#targets/"]'))
+  document.querySelector('.image-report button').click()
+  assert.equal(received.draft,article)
+  assert.equal(received.checks.size,0)
+  show('targets',props)
+  await t.waitFor(()=>assert.ok(document.querySelector('.workflow footer button')?.disabled))
+  assert.equal(document.querySelector('.image-report button').textContent,'处理正文图片')
+})
+
+test('a Notion handoff keeps the progress window separate from an actionable review',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {NotionSend}=await import('../../studio/src/ImportArticle.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  const oldImage=globalThis.Image
+  let last
+  globalThis.Image=class {
+    set src(value){last=this}
+    removeAttribute(){}
+  }
+  t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
+  const article={id:'notion-slow',title:'样稿',targets:['csdn'],source:{platform:'notion'},body:'<p>稿件<img src="https://example.org/slow.jpg"></p>'}
+  const updates=[]
+  const relay={taskId:'',update:value=>updates.push(value)}
+  root.render(createElement(NotionSend,{article,relay}))
+  await t.waitFor(()=>assert.ok(document.querySelector('.picture-scan button')))
+  assert.ok(updates.length&&updates.every(item=>!item.review))
+  document.querySelector('.picture-scan button').click()
+  await t.waitFor(()=>assert.ok(updates.at(-1).review))
+  assert.match(updates.at(-1).message,/暂停/)
+  document.querySelector('.action-btn').click()
+  await t.waitFor(()=>assert.ok(!updates.at(-1).review&&last?.onerror))
+  last.onerror()
+  await t.waitFor(()=>assert.ok(document.querySelector('.review')&&updates.at(-1).review))
+  assert.match(updates.at(-1).message,/确认/)
+  assert.deepEqual(await readTasks(),[])
+})
+
+test('imported targets offer a review even when all selected platforms require the broken cover',async t=>{
+  const {show}=await setup(t,'imported-cover')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  const oldImage=globalThis.Image
+  globalThis.Image=class {
+    set src(value){queueMicrotask(()=>this.onerror?.())}
+    removeAttribute(){}
+  }
+  t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
+  const article={id:'imported-cover',title:'样稿',targets:['csdn'],cover:'https://example.org/missing.png',body:'<p>文章正文</p>'}
+  show('targets',{drafts:[article],cover:{busy:false,setBusy(){}}})
+  await t.waitFor(()=>assert.match(document.body.textContent,/封面图片无法读取/))
+  const review=document.querySelector('.workflow footer .text-action')
+  assert.equal(review.disabled,false)
+  assert.equal(document.querySelector('.workflow footer .action-btn').disabled,true)
+  review.click()
+  await t.waitFor(()=>assert.ok(document.querySelector('.review-cover input')))
+  document.querySelector('.review-cover input').click()
+  await t.waitFor(()=>assert.equal(document.querySelector('.review .primary').textContent,'重新检查'))
+  document.querySelector('.review .primary').click()
+  await t.waitFor(()=>assert.match(document.querySelector('.review')?.textContent||'',/格式通过/))
+  assert.equal(article.cover,'https://example.org/missing.png')
+  assert.deepEqual(await readTasks(),[])
+})
+
+test('editor repairs repeated broken pictures in one undo step and resumes only on click',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {MarkdownEditor}=await import('../../studio/src/MarkdownEditor.tsx')
+  const w=dom.window
+  globalThis.MutationObserver=w.MutationObserver
+  w.requestAnimationFrame=()=>1
+  w.cancelAnimationFrame=()=>{}
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  const stored=[]
+  globalThis.caches={open:async()=>({match:async()=>undefined,put:async path=>stored.push(path)})}
+  Object.defineProperty(navigator,'serviceWorker',{value:{controller:{scriptURL:location.origin+'/article-files.js'}},configurable:true})
+  t.after(()=>{
+    delete globalThis.caches
+    delete navigator.serviceWorker
+    delete globalThis.MutationObserver
+    delete w.requestAnimationFrame
+    delete w.cancelAnimationFrame
+    delete w.HTMLDialogElement.prototype.showModal
+  })
+  const bad='https://pic.test/bad.png',good='https://pic.test/ok.png'
+  const source='[![甲]('+bad+' "标题")](https://outer.test)\n\n![乙][ref]\n\n[ref]: '+bad+'\n\n![丙]('+good+')\n\n~~~\n![代码]('+bad+')\n~~~'
+  let draft={id:'repair',title:'样稿',targets:['csdn','juejin'],body:'<p>正文</p>',markdown:source}
+  let resumed
+  let repair={checks:new Map([[bad,false],[good,true]]),resume:()=>{resumed=draft},close:()=>{repair=undefined;edit()}}
+  const edit=()=>root.render(createElement(MarkdownEditor,{draft,repair,update:change=>{draft={...draft,...change};edit()},onBusy(){},notify(){},coverBusy:false}))
+  const button=name=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent===name)
+  edit()
+  await t.waitFor(()=>assert.ok(button('替换同图 2 处')))
+  assert.equal(document.querySelectorAll('.resource-row').length,2)
+  assert.ok(!button('重新检查并分发'))
+  button('替换同图 2 处').click()
+  const picker=document.querySelector('.md-editor input[type=file]')
+  Object.defineProperty(picker,'files',{value:[new File(['picture'],'new.png',{type:'image/png'})],configurable:true})
+  picker.dispatchEvent(new w.Event('change',{bubbles:true}))
+  await t.waitFor(()=>assert.ok(draft.markdown.includes('/_linkgo/files/image/')))
+  assert.equal(stored.length,1)
+  assert.equal(draft.markdown,source.replace(bad,stored[0]).replace('![乙][ref]','![乙]('+stored[0]+')'))
+  assert.ok(!resumed)
+  await t.waitFor(()=>assert.ok(button('重新检查并分发')))
+  button('重新检查并分发').click()
+  assert.equal(resumed,draft)
+  assert.deepEqual(resumed.targets,['csdn','juejin'])
+  document.querySelector('.resources [aria-label="关闭"]').click()
+  await t.waitFor(()=>assert.ok(!document.querySelector('.resources')))
+  document.querySelector('[aria-label="撤销"]').click()
+  await t.waitFor(()=>assert.equal(draft.markdown,source))
 })
 
 test('leaving during lazy distribution startup discards stale checks and permits a fresh attempt',async t=>{
@@ -1042,7 +1866,7 @@ test('a late link replaces only its platform notice after independent checks, wi
   const rows=()=>Array.from(document.querySelectorAll('.delivery-row'))
   await t.waitFor(()=>assert.equal(rows().length,2))
   document.querySelector('footer button').click()
-  await t.waitFor(()=>assert.match(rows()[0].textContent,/工作台会继续核对结果/))
+  await t.waitFor(()=>assert.match(rows()[0].textContent,/文章编辑器会继续核对结果/))
   assert.match(rows()[1].textContent,/连接暂时中断/)
   assert.doesNotMatch(rows()[0].textContent,/未收到任务回执/)
   saved=true
@@ -1179,9 +2003,9 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   root.render(createElement(AccountDialog,{close:()=>{}}))
   const find=sel=>document.querySelector(sel)
   const names=()=>Array.from(document.querySelectorAll('.account-row'),el=>el.textContent)
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 23 个/))
-  assert.equal(names().length,26)
-  assert.equal(calls.length,25)
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 24 个/))
+  assert.equal(names().length,27)
+  assert.equal(calls.length,26)
   assert.ok(calls.every(m=>m.type==='accountStatus'))
   assert.ok(peak<=4)
   find('.account-filters button:nth-child(2)').click()
@@ -1193,8 +2017,8 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   link.click()
   status.juejin='in'
   window.dispatchEvent(new window.Event('focus'))
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 24 个/))
-  assert.equal(calls.length,26)
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 25 个/))
+  assert.equal(calls.length,27)
   assert.equal(calls.at(-1).platform,'juejin')
   assert.equal(names().length,1)
   status.csdn='unknown'
@@ -1211,25 +2035,25 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   window.dispatchEvent(new window.Event('focus'))
   document.dispatchEvent(new window.Event('visibilitychange'))
   // Focus debounce (250 ms) plus first retry (850 ms) exceed the 1 s default.
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 24 个/),{timeout:3500})
-  assert.deepEqual(calls.slice(51).map(m=>m.platform),['csdn','csdn'])
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 25 个/),{timeout:3500})
+  assert.deepEqual(calls.slice(53).map(m=>m.platform),['csdn','csdn'])
   assert.match(find('.account-review').textContent,/1/)
   find('.account-review').click()
   await t.waitFor(()=>assert.ok(names().some(text=>text.includes('X平台拦截'))))
   assert.equal(find('.account-review'),null)
-  assert.deepEqual(calls.slice(53),[{type:'reviewAccount',platform:'x'}])
-  assert.equal(names().length,26)
+  assert.deepEqual(calls.slice(55),[{type:'reviewAccount',platform:'x'}])
+  assert.equal(names().length,27)
   status.wechat='in'
   for(const value of [true,false]){
     Object.defineProperty(document,'hidden',{configurable:true,value})
     document.dispatchEvent(new window.Event('visibilitychange'))
   }
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 26 个/))
-  assert.deepEqual(calls.slice(54),[{type:'openAccountStates',platforms:['wechat','x']},{type:'accountStatus',platform:'wechat'}])
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 27 个/))
+  assert.deepEqual(calls.slice(56),[{type:'openAccountStates',platforms:['wechat','x']},{type:'accountStatus',platform:'wechat'}])
   old=true
   find('.account-foot button').click()
   await t.waitFor(()=>assert.match(find('.account-error').textContent,/重新加载/))
-  assert.equal(calls.length,56)
+  assert.equal(calls.length,58)
 })
 
 test('a CSDN challenge links to the official home and stays separate from login, even after checking again',async t=>{
@@ -1293,9 +2117,25 @@ test('Markdown dialog previews a ZIP before writing and allows a new selection a
     }
     choose(slow)
     const status=()=>document.querySelector('.markdown-import [role=status]')
-    await t.waitFor(()=>assert.match(status()?.textContent??'',/校验备份 99%/))
+    await t.waitFor(()=>assert.match(status()?.textContent??'',/校验 ZIP 99%/))
     status().querySelector('button').click()
     await t.waitFor(()=>assert.ok(!status()))
+    assert.equal(saved.length,0)
+    const collection=zipSync({'甲/日志.md':strToU8('![原图](./图片/示例.png)'),'乙/日志.md':strToU8('![缺图](图片/示例.png)'),
+      '甲/图片/示例.png':strToU8('only in first article')})
+    choose(new File([collection],'文章集.zip'))
+    const select=async name=>{
+      const menu='.markdown-import [aria-haspopup=listbox]'
+      await t.waitFor(()=>assert.ok(mount.querySelector(menu)))
+      mount.querySelector(menu).click()
+      await t.waitFor(()=>assert.equal(mount.querySelectorAll('[role=option]').length,2))
+      Array.from(mount.querySelectorAll('[role=option]')).find(item=>item.textContent===name).click()
+    }
+    await select('文章集/乙/日志.md')
+    await t.waitFor(()=>assert.match(mount.querySelector('[role=alert]')?.textContent??'',/乙\/图片\/示例.png/))
+    assert.equal(mount.querySelector('.primary'),null)
+    await select('文章集/甲/日志.md')
+    await t.waitFor(()=>assert.match(mount.querySelector('.import-summary')?.textContent??'',/1 处配图 · 1 张本地图片/))
     assert.equal(saved.length,0)
     const zip=zipSync({'本地稿.md':strToU8('# 复测文章\n\n正文')},{level:0})
     choose(new File([zip],'备份.zip'))
@@ -1310,6 +2150,48 @@ test('Markdown dialog previews a ZIP before writing and allows a new selection a
     assert.equal(saved[0].markdown,'正文')
     assert.deepEqual(saved[0].targets,[])
   }finally{root.unmount();mount.remove()}
+})
+
+test('one folder picker switches between Obsidian and regular articles without reading unselected documents',async t=>{
+  await setup(t,'unused')
+  const {createElement}=studio('react')
+  const {createRoot}=studio('react-dom/client')
+  const {MarkdownImportDialog}=await import('../../studio/src/MarkdownImportDialog.tsx')
+  const mount=document.body.appendChild(document.createElement('div'))
+  const root=createRoot(mount)
+  t.after(()=>{root.unmount();mount.remove()})
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  root.render(createElement(MarkdownImportDialog,{workspace:{importDraft:()=>assert.fail()},onClose(){},onSaved:()=>assert.fail()}))
+  await t.waitFor(()=>assert.ok(mount.querySelector('input[webkitdirectory]')))
+  assert.deepEqual([...mount.querySelectorAll('.import-pickers button')].map(el=>el.textContent),['选择文件','选择文件夹'])
+  assert.equal(mount.querySelectorAll('input[webkitdirectory]').length,1)
+  const folder=mount.querySelector('input[webkitdirectory]')
+  const entry=(name,data)=>{
+    const file=new File([data],name.split('/').at(-1))
+    Object.defineProperty(file,'webkitRelativePath',{value:'文库/'+name})
+    return file
+  }
+  const word=entry('文章.docx','unused')
+  word.arrayBuffer=()=>assert.fail('unselected document')
+  const files=[word,entry('文章.html','<h1>网页</h1><p>普通正文</p>'),entry('说明.md','# 说明\n\n普通正文'),
+    entry('子目录/札记.md','正文 [[笔记|链接]]\n\n![[图.png]]'),entry('素材/图.png','image'),entry('.trash/旧稿.md','隐藏')]
+  Object.defineProperty(folder,'files',{value:files})
+  folder.dispatchEvent(new window.Event('change',{bubbles:true}))
+  const choose=async name=>{
+    const choice=()=>mount.querySelector('[aria-label="选择要导入的文章"]')
+    await t.waitFor(()=>assert.ok(choice()))
+    choice().click()
+    const options=()=>Array.from(mount.querySelectorAll('[role=option]'))
+    await t.waitFor(()=>assert.equal(options().length,4))
+    options().find(option=>option.textContent==='文库/'+name).click()
+  }
+  await choose('子目录/札记.md')
+  await t.waitFor(()=>assert.match(mount.textContent,/1 处笔记链接已转为显示文字/))
+  assert.match(mount.textContent,/1 处配图 · 1 张本地图片/)
+  await choose('说明.md')
+  await t.waitFor(()=>assert.equal(mount.querySelector('.import-summary strong')?.textContent,'说明'))
+  assert.doesNotMatch(mount.textContent,/笔记链接/)
+  assert.match(mount.textContent,/0 处配图/)
 })
 
 test('extracted article preview distinguishes the main article from Markdown attachments before saving',async t=>{

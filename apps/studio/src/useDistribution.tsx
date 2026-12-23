@@ -3,32 +3,53 @@ import {deferredView} from './deferredView'
 import {X} from 'lucide-react'
 import {canRestoreImage,filePath} from './articleFiles'
 import type {Draft} from './data'
-import type {ExistingTarget} from './tasks'
+import type {ExistingTarget,Target} from './tasks'
 import {isTarget,targets} from './deliveryTargets'
 import type {BodyInfo,Preflight} from './preflight'
 
+const DeliveryReview=deferredView('分发前检查',async()=>(await import('./DeliveryReview')).DeliveryReview)
 const DocumentDestinations=deferredView('保存位置',async()=>(await import('./DocumentDestinations')).DocumentDestinations)
 const previousStatus:Record<ExistingTarget['state'],string>={
   created:'已建稿',waitingEditor:'等待平台恢复',error:'需要处理',sending:'分发待确认'
 }
 
-export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFailure:(failed:string[])=>void},blocked=false,onTask?:(id:string)=>void){
-  const checking=useRef<AbortController|null>(null)
-  const [locationRequest,setLocationRequest]=useState<Draft>()
-  const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
-  const [review,setReview]=useState<{article:Draft,report:Preflight,canRestore?:boolean}>()
-  const [duplicate,setDuplicate]=useState<{article:Draft,existing:ExistingTarget[],canRepeat:boolean}>()
+type Scan={done:number,total:number,cancel:()=>void}
+function PictureScan({done,total,cancel}:Scan){
   const modal=useRef<HTMLDialogElement>(null)
-  useEffect(()=>{if(duplicate||review)modal.current?.showModal()},[duplicate,review])
+  useEffect(()=>{modal.current?.showModal()},[])
+  return <dialog ref={modal} className="duplicate picture-scan" aria-labelledby="scan-heading" onCancel={cancel}>
+    <div className="modal-head"><h2 id="scan-heading">正在检查图片</h2><span>{done} / {total}</span></div>
+    <progress aria-label="检查图片进度" value={done} max={total}/>
+    <p className="muted">尚未分发，取消检查不会创建任务。</p>
+    <button className="text-action" onClick={cancel}>取消检查</button>
+  </dialog>
+}
+
+type StartOptions={
+  another?:ExistingTarget[]
+  approved?:Preflight['changes']
+  locationApproved?:boolean
+  inspect?:{skip:Target[]}
+}
+export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFailure:(failed:string[])=>void},blocked=false,{onTask,onRepair}:{onTask?:(id:string)=>void,onRepair?:(checks:Map<string,boolean>)=>void}={}){
+  const checking=useRef<AbortController|null>(null)
+  const [locationRequest,setLocationRequest]=useState<{article:Draft,approved:Preflight['changes']}>()
+  const [busy,setBusy]=useState(false)
+  const [scan,setScan]=useState<Scan>()
+  const [error,setError]=useState('')
+  const [review,setReview]=useState<{article:Draft,report:Preflight,skip?:Target[],canRestore?:boolean,checks?:Map<string,boolean>}>()
+  const [duplicate,setDuplicate]=useState<{article:Draft,existing:ExistingTarget[],canRepeat:boolean,approved:Preflight['changes']}>()
+  const modal=useRef<HTMLDialogElement>(null)
+  useEffect(()=>{if(duplicate)modal.current?.showModal()},[duplicate])
   useLayoutEffect(()=>{
+    setScan(undefined)
     setError('')
     setLocationRequest(undefined)
     setReview(undefined)
     setDuplicate(undefined)
     return ()=>{checking.current?.abort()}
   },[current,blocked])
-  async function start(article:Draft,another?:ExistingTarget[],approved=false,locationApproved=false){
+  async function start(article:Draft,{another,approved=[],locationApproved,inspect}:StartOptions={}){
     if(blocked||checking.current)return
     const controller=new AbortController()
     checking.current=controller
@@ -41,9 +62,28 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
     function release(){
       if(checking.current===controller){checking.current=null;setBusy(false)}
     }
+    // Keep cancellation scoped to read-only preflight. Late clicks must
+    // never interrupt a task reservation or a platform write.
+    let scanning=true,visible=false,done=0,total=0
+    const cancel=()=>{
+      if(!scanning||checking.current!==controller)return
+      controller.abort()
+      finishScan()
+      release()
+    }
+    const display=()=>{
+      if(!controller.signal.aborted&&scanning&&total&&location.hash===path)setScan({done,total,cancel})
+    }
+    const delay=setTimeout(()=>{visible=true;display()},650)
+    function finishScan(){
+      if(!scanning)return
+      scanning=false
+      clearTimeout(delay)
+      if(visible&&checking.current===controller)setScan(undefined)
+    }
     let loading=true
     try{
-      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle},{sendDraft},{canCreateAnother},notion]=
+      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle,pictureResults},{sendDraft},{canCreateAnother},notion]=
         await Promise.all([import('./preflight'),import('./sendDraft'),import('./tasks'),
           article.source?.platform==='notion'?import('./notionParagraphs'):undefined])
       // The user may have changed articles while the first click loaded the writers.
@@ -53,23 +93,38 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
       const checked=article.body===current.body&&article.markdown===current.markdown&&article.cover===current.cover&&article.variants===current.variants?preview:undefined
       const plan=inspectArticle(article,article.targets.filter(isTarget),checked?.info)
       if(!plan.allowed.length&&plan.blocked.length){
-        setReview({article,report:plan})
+        setReview({article,skip:inspect?.skip,report:plan,checks:plan.missingPictures?new Map():undefined})
         return
       }
-      const {failed,report}=await checkDistributionPictures(plan,article.cover,!!checked,controller.signal)
+      const {failed,report}=await checkDistributionPictures(plan,article.cover,!!checked,controller.signal,(count,size)=>{
+        done=count
+        total=size
+        if(visible)display()
+      })
+      finishScan()
       if(controller.signal.aborted||location.hash!==path)return
       if(failed.length){
+        if(failed.length===1&&failed[0]===article.cover&&!report.pictures.includes(article.cover)){
+          const blocked=report.allowed.map(platform=>({platform,message:'封面图片无法读取，可取消本次封面或返回编辑'}))
+          setReview({article,skip:inspect?.skip,canRestore:canRestoreImage(filePath(article.cover)??article.cover),
+            report:{...report,blocked:[...report.blocked,...blocked],changes:[],allowed:[]}})
+          return
+        }
         if(checked)return checked.reportFailure(failed)
         const blocked=imageProblems(report.pictures,distributionCover(article.cover,plan.allowed),failed).map(message=>({message}))
-        setReview({article,canRestore:failed.some(src=>canRestoreImage(filePath(src)??src)),report:{...report,blocked,changes:[],allowed:[]}})
+        const checks=pictureResults(report.pictures,failed)
+        setReview({article,skip:inspect?.skip,checks:failed.some(src=>checks.has(src))?checks:undefined,canRestore:failed.some(src=>canRestoreImage(filePath(src)??src)),report:{...report,blocked,changes:[],allowed:[]}})
         return
       }
-      if(report.blocked.length||(!approved&&report.changes.length)){
-        setReview({article,report})
+      // Approval is scoped to the transformations actually shown. A later
+      // image probe may discover another resize even with the same URL.
+      const changed=report.changes.some(item=>!approved.some(old=>old.platform===item.platform&&old.message===item.message))
+      if(inspect||report.blocked.length||changed){
+        setReview({article,skip:inspect?.skip,report})
         return
       }
-      if(article.targets.some(id=>(id==='yuque'||id==='feishu'||id==='microsoft')&&(!locationApproved||!article.destinations?.[id]))){
-        setLocationRequest(article)
+      if(article.targets.some(id=>(id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'||id==='microsoft')&&(!locationApproved||!article.destinations?.[id]))){
+        setLocationRequest({article,approved})
         return
       }
       const existing=await sendDraft(article,id=>{
@@ -80,24 +135,17 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
         }
       },another,controller.signal)
       if(existing&&location.hash===path&&!controller.signal.aborted){
-        setDuplicate({article,existing,canRepeat:existing.every(canCreateAnother)})
+        setDuplicate({article,existing,approved,canRepeat:existing.every(canCreateAnother)})
       }
     }catch{
       if(!controller.signal.aborted&&location.hash===path)setError(loading?'分发模块加载失败，请检查连接后重试。':'任务记录保存失败，请检查本地存储和平台草稿箱')
-    }finally{release()}
+    }finally{finishScan();release()}
   }
   const remaining=duplicate?.article.targets.filter(id=>isTarget(id)&&!duplicate.existing.some(e=>e.platform===id))??[]
   const ids=[...new Set(duplicate?.existing.map(e=>e.id))]
-  const dialog=locationRequest?<DocumentDestinations article={locationRequest} close={()=>setLocationRequest(undefined)} confirm={article=>start(article,undefined,true,true)}/>:review?<dialog ref={modal} className="duplicate review" aria-labelledby="review-heading" onCancel={()=>setReview(undefined)}>
-    <div className="modal-head"><h2 id="review-heading">分发前检查</h2><button aria-label="关闭" onClick={()=>setReview(undefined)}><X size={18}/></button></div>
-    {[...review.report.blocked,...review.report.changes].map(({platform,message})=>
-      <p key={(platform||'')+message}>{platform&&<strong>{targets[platform].name}</strong>}{message}</p>)}
-    {review.report.allowed.length>0&&<button className="primary" onClick={()=>start({...review.article,targets:review.report.allowed},undefined,true)}>
-      {!review.report.blocked.length?'确认转换并分发':review.report.allowed.length===1?'仅分发到 '+targets[review.report.allowed[0]].name:'仅分发到其余 '+review.report.allowed.length+' 个平台'}
-    </button>}
-    {review.canRestore&&<button className="primary" onClick={()=>{setReview(undefined);location.hash='content/'+review.article.id}}>前往补回原图</button>}
-    <button className="text-action" onClick={()=>{setReview(undefined);location.hash='editor/'+review.article.id}}>返回编辑</button>
-  </dialog>:duplicate&&<dialog ref={modal} className="duplicate" aria-labelledby="duplicate-heading" onCancel={()=>setDuplicate(undefined)}>
+  const dialog=scan?<PictureScan {...scan}/>:locationRequest?<DocumentDestinations article={locationRequest.article} close={()=>setLocationRequest(undefined)} confirm={article=>start(article,{approved:locationRequest.approved,locationApproved:true})}/>:review?
+    <DeliveryReview original={current} review={review} close={()=>setReview(undefined)} onRepair={onRepair}
+      recheck={inspect} confirm={article=>start(article,{approved:review.report.changes})}/>:duplicate&&<dialog ref={modal} className="duplicate" aria-labelledby="duplicate-heading" onCancel={()=>setDuplicate(undefined)}>
     <div className="modal-head"><h2 id="duplicate-heading">这份稿件已有分发记录</h2><button aria-label="关闭" onClick={()=>setDuplicate(undefined)}><X size={18}/></button></div>
     {ids.map(id=><div className="previous-task" key={id}>
       <span>{duplicate.existing.filter(e=>e.id===id).map(e=><span className="previous-platform" key={e.platform}>
@@ -105,9 +153,10 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
       </span>)}</span>
       <a href={'#task/'+id} onClick={()=>setDuplicate(undefined)}>查看任务</a>
     </div>)}
-    {remaining.length?<button className="primary" onClick={()=>start({...duplicate.article,targets:remaining},undefined,true,true)}>仅分发新增的 {remaining.length} 个平台</button>
-      :duplicate.canRepeat?<button className="text-action" onClick={()=>start(duplicate.article,duplicate.existing,true,true)}>仍要另建草稿</button>
+    {remaining.length?<button className="primary" onClick={()=>start({...duplicate.article,targets:remaining},{approved:duplicate.approved,locationApproved:true})}>仅分发新增的 {remaining.length} 个平台</button>
+      :duplicate.canRepeat?<button className="text-action" onClick={()=>start(duplicate.article,{another:duplicate.existing,approved:duplicate.approved,locationApproved:true})}>仍要另建草稿</button>
       :<p className="muted">请在已有任务中查看进度或重试。</p>}
   </dialog>
-  return {start,busy,error,dialog}
+  function inspect(article:Draft,skip:Target[]=[]){return start(article,{inspect:{skip}})}
+  return {start,inspect,busy,error,dialog}
 }

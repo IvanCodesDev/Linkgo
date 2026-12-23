@@ -1,0 +1,25 @@
+.review[open] { display:flex; flex-direction:column; width:min(506px,94vw); max-height:88dvh; overflow:hidden }
+.review .modal-head h2 { margin:0; font-size:19px }
+.review .modal-head,.review>button,.review-note { flex-shrink:0 }
+.review-note { font-size:14px; line-height:1.65; margin-bottom:12px }
+.review-note small { display:block; color:#627386; font-size:13px }
+.review-list { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding-right:6px }
+.review-note button { float:right; color:#236797; font-size:13px; margin-left:8px }
+.review-row { display:flex; align-items:flex-start; gap:10px; border-top:1px solid #e6edf5 }
+.review-row>input { flex:none; width:15px; height:15px; margin:16px 0 0; cursor:pointer; accent-color:#008bc7 }
+.review-target { min-width:0; flex:1; font-size:14px }
+.review-target summary { display:grid; grid-template-columns:1fr auto auto; align-items:center; gap:4px 10px; padding:13px 0; cursor:pointer; font-weight:600 }
+.review-target summary::-webkit-details-marker { display:none }
+.review-target summary svg { color:#637a90 }
+.review-target[open] summary svg { transform:rotate(180deg) }
+.review-target small { font-weight:400; font-size:12px; color:#34749c }
+.review-target .review-blocked { color:#a6442b }
+.review-message { grid-column:1/-1; color:#51677d; font-size:13px; line-height:1.65; font-weight:400; overflow-wrap:anywhere }
+.review-fields { display:grid; gap:12px; margin-bottom:14px; padding:14px; background:#f5f9fd; border-radius:12px; font-size:13px }
+.review-fields label { min-width:0 }
+.review-fields small { float:right }
+.review-fields :is(textarea,input:not([type=checkbox])) { display:block; width:100%; font:inherit; line-height:1.65; padding:7px 10px; margin-top:6px; border-radius:8px; border:1px solid #d6e4f2; resize:vertical; max-height:24dvh; background:white }
+.review-preview { line-height:1.7; color:#435e77; overflow-wrap:anywhere }
+.review-cover { display:flex; align-items:center; gap:6px; cursor:pointer; accent-color:#008bc7 }
+.review :is(button,summary,input,textarea):focus-visible { outline:2px solid #138bc0; outline-offset:-2px }
+.review-fields .text-action { justify-self:end; font-size:13px }

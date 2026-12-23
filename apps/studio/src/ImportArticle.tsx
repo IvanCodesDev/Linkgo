@@ -7,9 +7,10 @@ import {notionRelay} from './notionRelay'
 import {useDistribution} from './useDistribution'
 
 type Relay=ReturnType<typeof notionRelay>
-function NotionSend({article,relay}:{article:Draft,relay:Relay}){
-  const {start,dialog,busy,error}=useDistribution(article,undefined,false,id=>{relay.taskId=id})
+export function NotionSend({article,relay}:{article:Draft,relay:Relay}){
+  const {start,dialog,busy,error}=useDistribution(article,undefined,false,{onTask:id=>{relay.taskId=id}})
   const started=useRef(false)
+  const wasBusy=useRef(false)
   useEffect(()=>{
     if(started.current)return
     started.current=true
@@ -17,8 +18,16 @@ function NotionSend({article,relay}:{article:Draft,relay:Relay}){
     void start(article)
   },[article])
   useEffect(()=>{
-    if(!relay.taskId&&(dialog||error))relay.update({message:error||'分发前需要在工作台确认',review:true})
-  },[dialog,error,relay])
+    // A slow picture scan can show progress in the studio. It does not
+    // require a switch away from the Notion page until an action is needed.
+    if(relay.taskId)return
+    if(busy){
+      wasBusy.current=true
+      relay.update({message:'正在检查稿件…'})
+    }else if(wasBusy.current||dialog||error){
+      relay.update({message:error||(dialog?'分发前需要在文章编辑器确认':'检查已暂停，可在文章编辑器继续'),review:true})
+    }
+  },[busy,dialog,error,relay])
   return <main><section className="sheet workflow"><h2>{article.title}</h2>
     <p>{error||(busy?'正在检查稿件…':'请确认分发设置')}</p>
     {!busy&&!dialog&&<button className="action-btn" onClick={()=>start(article)}>继续分发</button>}
