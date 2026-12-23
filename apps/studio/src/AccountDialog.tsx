@@ -1,13 +1,13 @@
-import {useCallback,useEffect,useRef,useState} from 'react'
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {RefreshCw,X} from 'lucide-react'
+import {connectNotion} from './documentAccess'
 import {platforms} from './data'
 import {targets,isTarget} from './deliveryTargets'
 import {readOpenAccounts,scanAccounts,type AccountResult} from './accountChecks'
 import type {Target} from './tasks'
 import './accounts.css'
 
-const rows=platforms.flatMap(([id,name,icon])=>isTarget(id)?[{id,name,icon}]:[])
-const all=rows.map(row=>row.id)
+const online=platforms.flatMap(([id,name,icon])=>id!=='obsidian'&&isTarget(id)?[{id,name,icon}]:[])
 const labels={in:'已登录',out:'未登录',expired:'登录已过期',unknown:'无法确认'}
 const filters={all:'全部',login:'需登录',unknown:'无法确认'}
 type Filter=keyof typeof filters
@@ -18,7 +18,9 @@ const home:Partial<Record<Target,string>>={csdn:'https://www.csdn.net/',tencent:
   infoq:'https://xie.infoq.cn/draftbox',bilibili:'https://member.bilibili.com/platform/home',
   netease:'https://mp.163.com/subscribe_v4/index.html',yuque:'https://www.yuque.com/dashboard'}
 
-export function AccountDialog({close}:{close:()=>void}){
+export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly string[]}){
+  const rows=useMemo(()=>scope?online.filter(row=>scope.includes(row.id)):online,[scope])
+  const all=useMemo(()=>rows.map(row=>row.id),[rows])
   const dialog=useRef<HTMLDialogElement>(null)
   const active=useRef<AbortController|null>(null)
   const revisit=useRef(new Set<Target>())
@@ -56,7 +58,7 @@ export function AccountDialog({close}:{close:()=>void}){
     el.showModal()
     void scan(all)
     return ()=>{active.current?.abort();el.close()}
-  },[scan])
+  },[scan,all])
   useEffect(()=>{
     const pending=revisit.current
     let timer:ReturnType<typeof setTimeout>|undefined
@@ -106,13 +108,13 @@ export function AccountDialog({close}:{close:()=>void}){
       window.removeEventListener('focus',refresh)
       document.removeEventListener('visibilitychange',refresh)
     }
-  },[scan])
+  },[scan,all])
   const groups={all:rows,login:rows.filter(r=>needsLogin(results[r.id]?.status)),
     unknown:rows.filter(r=>results[r.id]?.status==='unknown'||(!results[r.id]&&reviewing.includes(r.id)))}
   const pendingReview=groups.unknown.filter(row=>results[row.id]?.reviewable).map(row=>row.id)
   const done=Object.keys(results).length
   return <dialog ref={dialog} className="studio-options account-dialog" aria-labelledby="account-heading" onCancel={close}>
-    <div className="modal-head"><h2 id="account-heading">账号状态</h2>
+    <div className="modal-head"><h2 id="account-heading">{scope?'已选平台账号':'账号状态'}</h2>
       <button aria-label="关闭账号状态" onClick={close}><X/></button></div>
     {error?<div role="alert" className="account-error"><p>{error}</p>
       <a href="/downloads/linkgo-extension.zip" download>下载新版扩展</a></div>:<>
@@ -130,7 +132,7 @@ export function AccountDialog({close}:{close:()=>void}){
             <img src={'/assets/platforms/'+icon} alt="" width="18" height="18"/>
             <span>{name}</span>
             <span className="account-state" data-state={state}>{result?.detail??(state?labels[state]:'检测中')}</span>
-            <div>{state&&state!=='in'&&!busy&&<a href={href} target="_blank" rel="noopener"
+            <div>{id==='notion'&&state&&!busy?<button onClick={()=>{revisit.current.add(id);void connectNotion().catch(e=>setError(e.message))}}>{state==='in'?'管理连接':'去连接'}</button>:state&&state!=='in'&&!busy&&<a href={href} target="_blank" rel="noopener"
               onClick={()=>revisit.current.add(id)} aria-label={(verify?'验证':login?'登录':'打开')+name}>
               {verify?'去验证':login?'去登录':'打开平台'}</a>}</div>
           </div>

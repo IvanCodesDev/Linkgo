@@ -50,7 +50,7 @@ export function sendExtensionMessage(message:unknown,connectionError:string,limi
 }
 export function rememberStudio(){
   if(window.top===window&&['http://127.0.0.1:5176','http://localhost:5176'].includes(location.origin)){
-    void sendExtensionMessage({type:'studioReady'},'工作台未连接扩展').catch(()=>{})
+    void sendExtensionMessage({type:'studioReady'},'文章编辑器未连接扩展').catch(()=>{})
   }
 }
 export async function readSourceArticle(ticket:string,signal?:AbortSignal){

@@ -14,7 +14,7 @@
 .account-state[data-state=out]::before {background:#e46a6b}
 .account-state[data-state=expired]::before {background:#eea141}
 .account-row>div {text-align:right}
-.account-dialog a {font-size:13px; color:#176698; text-decoration:none}
+.account-dialog a,.account-dialog .account-row button {padding:0;white-space:nowrap;font-size:13px; color:#176698; text-decoration:none}
 .account-dialog .account-tip { margin-top:10px; color:#607489; font-size:12px }
 .account-foot { justify-content:space-between; margin-top:14px; font-size:12px; color:#587086 }
 .account-foot svg { width:14px; height:14px }

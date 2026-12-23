@@ -1,13 +1,12 @@
-import {articleExcerpt,excerptGroup} from './articleExcerpt.ts'
 import type { Draft } from './data'
 import {forTarget} from './variants.ts'
 import type { DeliveryProgress } from './deliveryProgress'
 import {numberedReceipt} from '../../extension/draftLinks.mjs'
 
-export type Target='yuque'|'feishu'|'weibo'|'bilibili'|'oschina'|'douyin'|'x'|'juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'|'aliyun'|'huawei'|'huaweidev'|'netease'|'sohu'|'googledev'|'microsoft'|'volcengine'|'primebot'|'toutiao'|'baijiahao'
+export type Target='obsidian'|'yuque'|'feishu'|'notion'|'weibo'|'bilibili'|'oschina'|'douyin'|'x'|'juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'|'aliyun'|'huawei'|'huaweidev'|'netease'|'sohu'|'googledev'|'microsoft'|'volcengine'|'primebot'|'toutiao'|'baijiahao'
 export type DeliveryOptions={mode?:'send',confirmedNoDraft?:boolean,xBlankId?:string}|{mode:'verify',openOnly?:boolean,waitForCandidate?:boolean,requireDraftId?:boolean,candidateId?:string}|{mode:'repair',imagesOnly?:true,resumeYuque?:true}
-export type Sending={state:'sending',candidateId?:string,attempt?:string,preparing?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
-type Failure={state:'error',canResumeYuque?:boolean,candidateId?:string,message:string,reason?:'extension'|'receipt'|'draftId',receiptAttempt?:string,stalled?:DeliveryProgress,failureId?:string,resume?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
+export type Sending={state:'sending',checkFirst?:true,candidateId?:string,attempt?:string,preparing?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
+type Failure={state:'error',checkFirst?:true,canResumeYuque?:boolean,candidateId?:string,message:string,reason?:'extension'|'receipt'|'draftId',receiptAttempt?:string,stalled?:DeliveryProgress,failureId?:string,resume?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
 type WaitingEditor={state:'waitingEditor',message:string,lookupOnly?:boolean,attempt?:string}
 export type DeliveryResult={state:'cancelled'}|Sending|WaitingEditor|Failure|{state:'created',url?:string,mediaId?:string,cataloged?:boolean,editorError?:string,excerptMismatch?:boolean,verificationWarning?:string,coverPlacement?:'native'|'firstImage'}
 // The receipt of a check may be lost even after the original draft ID
@@ -41,6 +40,7 @@ export type LocalTask = {
   baijiahaoSnapshot?: string
   contentSnapshot?: string
   excerptHashes?: Record<string,string>
+  pipeTables?:Partial<Record<Target,true>>
   variantKeys?:string[]
   cancelledAt?: number
 } & Partial<Record<Target, DeliveryResult>>
@@ -119,176 +119,14 @@ export function canCreateAnother(entry:ExistingTarget){
   return entry.state==='created'&&!entry.needsCheck
 }
 
-function snapshotText(article:Draft,excerpt=article.excerpt??''){
-  return JSON.stringify([article.title,article.body,article.markdown??null,excerpt,article.cover??''])
-}
-
-// Baijiahao receives the title and body only. Keep the full snapshot and
-// index the second digest only for tasks that actually include Baijiahao.
-function baijiahaoText(article:Draft){
-  return JSON.stringify([article.title.trim(),article.body,article.markdown??null])
-}
-
-async function digest(text:string){
-  const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))
-  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
-}
-
-// Only compare the introduction that a destination actually receives. A
-// shared content index keeps long bodies out of normal duplicate checks.
-async function excerptHashes(article:Draft,selected:Target[]){
-  const groups=new Map(selected.map(platform=>[excerptGroup(platform),platform]))
-  const keys:Record<string,string>={}
-  await Promise.all([...groups].map(async ([group,platform])=>{
-    const {value}=articleExcerpt(platform,article.excerpt)
-    if(value)keys[group]=await digest(value)
-  }))
-  return keys
-}
-
-// One transaction across tabs. The body stays frozen, even when the user
-// chooses to send only the remaining destinations in a new task.
+// Loading history needs receipts, but not body hashing or duplicate resolution.
+// Keep the transaction operations private and share them with the lazy writer.
+const reservationStore={openTasks,insertTask,notifyTasks,restoreReceipt,canCreateAnother,uncertainSave,requiresDraftId,preparingDelivery}
+export type ReservationStore=typeof reservationStore
 export async function reserveDelivery(article:Draft,targets:Target[],another?:ExistingTarget[],signal?:AbortSignal):Promise<Reservation>{
   signal?.throwIfAborted()
-  const selected=[...new Set(targets)]
-  if(!selected.length)throw new Error('请先选择已接入的平台')
-  const text=snapshotText(article)
-  const body=selected.includes('baijiahao')?baijiahaoText(article):undefined
-  const content=selected.some(platform=>platform!=='baijiahao')?(article.excerpt?snapshotText(article,''):text):undefined
-  const rawHash=digest(text)
-  const [snapshot,baijiahaoSnapshot,contentSnapshot,hashes]=await Promise.all([
-    rawHash,body&&digest(body),content===text?rawHash:content&&digest(content),excerptHashes(article,selected)
-  ])
-  // Only customized outputs need their own index entry. A change to one
-  // destination must never authorize a repeat of its unchanged siblings.
-  const variants=new Map<Target,{key:string,content:string,intro?:string}>()
-  const keys=new Map<Target,string>()
-  await Promise.all(selected.map(async id=>{
-    const news=id==='baijiahao'
-    const effective=forTarget(article,id)
-    const value=articleExcerpt(id,effective.excerpt).value
-    const custom=effective.title!==article.title||!news&&(effective.cover!==article.cover||
-      value!==articleExcerpt(id,article.excerpt).value)
-    const content=custom?await digest(news?baijiahaoText(effective):snapshotText(effective,'')):
-      (news?baijiahaoSnapshot!:contentSnapshot!)
-    const intro=custom?(value?await digest(value):undefined):hashes[excerptGroup(id)]
-    const key=id+':'+content+':'+(intro??'')
-    if(custom)variants.set(id,{key,content,intro})
-    keys.set(id,key)
-  }))
-  const db=await openTasks()
-  try{
-    signal?.throwIfAborted()
-    return await new Promise<Reservation>((resolve,reject)=>{
-      const tx=db.transaction(['tasks','articles'],'readwrite')
-      const store=tx.objectStore('tasks')
-      let reservation:Reservation
-      tx.oncomplete=()=>{
-        if('task' in reservation)notifyTasks([reservation.task.id])
-        resolve(reservation)
-      }
-      tx.onabort=()=>reject(tx.error)
-      const current=store.index('snapshot').getAll(snapshot)
-      const sameBody=baijiahaoSnapshot?store.index('baijiahaoSnapshot').getAll(baijiahaoSnapshot):undefined
-      const sameContent=contentSnapshot?store.index('contentSnapshot').getAll(contentSnapshot):undefined
-      // Pre-index tasks have no body digest. Only open old snapshots from
-      // this local article, never unrelated manuscripts or modern receipts.
-      const variantRows=[...keys.values()].map(key=>store.index('variantKeys').getAll(key))
-      const standardRows=[...variants].map(([id,v])=>store.index(id==='baijiahao'?'baijiahaoSnapshot':'contentSnapshot').getAll(v.content))
-      const history=store.index('article').getAll(article.id)
-      const olderMatches=new Map<string,Set<Target>>()
-      history.onsuccess=()=>{
-        const exact:TaskSummary[]=current.result
-        const bodyOnly:TaskSummary[]=sameBody?.result??[]
-        const candidates:TaskSummary[]=sameContent?.result??[]
-        const legacy:TaskSummary[]=history.result.filter((row:TaskSummary)=>!row.cancelledAt&&row.snapshot!==snapshot&&
-          (!row.snapshot||body&&row.baijiahao&&!row.baijiahaoSnapshot||
-            content&&!row.contentSnapshot&&row.article.title===article.title&&
-            selected.some(id=>id!=='baijiahao'&&row[id]&&row[id].state!=='cancelled')))
-        if(!legacy.length){reserve(exact,bodyOnly,candidates);return}
-        let remaining=legacy.length
-        for(const row of legacy){
-          const get=tx.objectStore('articles').get(row.id)
-          get.onsuccess=()=>{
-            if(!get.result){tx.abort();return}
-            if(!row.snapshot&&snapshotText(get.result)===text)exact.push(row)
-            else{
-              if(body&&row.baijiahao&&baijiahaoText(get.result)===body)bodyOnly.push(row)
-              if(content&&snapshotText(get.result,'')===content){
-                const matches=selected.filter(id=>row[id]&&id!=='baijiahao'&&
-                  articleExcerpt(id,get.result.excerpt).value===articleExcerpt(id,article.excerpt).value)
-                olderMatches.set(row.id,new Set(matches))
-                candidates.push(row)
-              }
-            }
-            if(--remaining===0)reserve(exact,bodyOnly,candidates)
-          }
-        }
-      }
-      function reserve(exact:TaskSummary[],bodyOnly:TaskSummary[],candidates:TaskSummary[]){
-        // The user may have started an import while we hashed the old body
-        // or looked up previous receipts. Do not queue that stale snapshot.
-        if(signal?.aborted){
-          tx.abort()
-          reject(signal.reason)
-          return
-        }
-        const latest=(a:TaskSummary,b:TaskSummary)=>b.created-a.created
-        const extra:TaskSummary[]=[...variantRows,...standardRows].flatMap(r=>r.result)
-        const rows=[...new Map([...exact,...bodyOnly,...candidates,...extra].map(row=>[row.id,row])).values()].sort(latest)
-        const exactIds=new Set(exact.map(row=>row.id))
-        const newsIds=new Set(bodyOnly.map(row=>row.id))
-        const existing:ExistingTarget[]=[]
-        for(const platform of selected){
-          const group=excerptGroup(platform)
-          const match=rows.find(row=>{
-            if(row.cancelledAt||!row[platform]||row[platform].state==='cancelled')return false
-            const custom=variants.get(platform)
-            const priorKey=row.variantKeys?.find(key=>key.startsWith(platform+':'))
-            if(priorKey){
-              if(priorKey!==keys.get(platform))return false
-            }else if(custom){
-              if(platform==='baijiahao')return row.baijiahaoSnapshot===custom.content
-              const prior=row.excerptHashes?.[group]??(platform==='huawei'?row.excerptHashes?.full:undefined)
-              if(row.contentSnapshot!==custom.content||prior!==custom.intro)return false
-            }else if(!exactIds.has(row.id)){
-              if(platform==='baijiahao')return newsIds.has(row.id)
-              if(row.contentSnapshot!==contentSnapshot){
-                if(!olderMatches.get(row.id)?.has(platform))return false
-              }else{
-                // Earlier releases sent Huawei's full summary when it fit.
-                // Preserve duplicate detection without reopening old articles.
-                const prior=row.excerptHashes?.[group]??(platform==='huawei'?row.excerptHashes?.full:undefined)
-                if(prior!==hashes[group])return false
-              }
-            }
-            if(platform!=='feishu'&&platform!=='yuque'&&platform!=='microsoft')return true
-            const old=row.article.destinations?.[platform],current=article.destinations?.[platform]
-            return old?.account===current?.account&&old?.id===current?.id&&old?.parent===current?.parent
-          })
-          if(!match)continue
-          const result=restoreReceipt(match)[platform]
-          if(!result||result.state==='cancelled')continue
-          const entry:ExistingTarget={platform,id:match.id,state:result.state}
-          if(result.state==='created'&&(result.verificationWarning||result.excerptMismatch))entry.needsCheck=true
-          existing.push(entry)
-        }
-        // Two windows may both have confirmed a duplicate of the same draft.
-        // Never grant that confirmation to a newer task or a pending save.
-        const approved=existing.every(e=>canCreateAnother(e)&&another?.some(a=>
-          canCreateAnother(a)&&a.id===e.id&&a.platform===e.platform))
-        if(existing.length&&!approved){
-          reservation={existing}
-          return
-        }
-        const task:LocalTask={id:crypto.randomUUID(),snapshot,baijiahaoSnapshot,contentSnapshot,excerptHashes:hashes,created:Math.max(Date.now(),(rows[0]?.created??0)+1),article:{...article,targets:selected}}
-        if(variants.size)task.variantKeys=selected.flatMap(id=>variants.get(id)?.key||[])
-        for(const platform of selected)task[platform]=preparingDelivery()
-        insertTask(tx,task)
-        reservation={task}
-      }
-    })
-  }finally{db.close()}
+  const writer=await import('./reserveDelivery.ts')
+  return writer.reserveDelivery(reservationStore,article,targets,another,signal)
 }
 
 export async function saveTask(task: LocalTask) {
@@ -364,8 +202,26 @@ export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,
           const hint=current.preparing?.mode==='verify'?current.preparing.candidateId:current.candidateId
           if(!displayResult.candidateId&&hint&&/^[1-9]\d{0,24}$/.test(hint))displayResult={...displayResult,candidateId:hint}
         }
+        // A failed readback (including a login redirect) says nothing about
+        // the original save. Preserve that uncertainty across tabs and reloads.
+        const checkFirst=current?.state==='error'?uncertainSave(platform,current):
+          current?.state==='sending'&&current.checkFirst
+        if(displayResult?.state==='sending'&&(
+          displayResult.preparing?.mode==='verify'&&(checkFirst||current?.state==='sending'&&!current.preparing)||
+          !displayResult.preparing&&current?.state==='sending'&&current.checkFirst)){
+          displayResult={...displayResult,checkFirst:true}
+        }
+        if(displayResult?.state==='error'&&checkFirst&&!displayResult.resume&&!requiresDraftId(displayResult)&&
+           !displayResult.candidateId&&!uncertainSave(platform,displayResult)){
+          displayResult={...displayResult,checkFirst:true}
+        }
+        // Readback can reconstruct Markdown from the immutable article. Pin
+        // the table format at handoff, merging concurrent targets atomically.
+        const next={...get.result,[platform]:displayResult}
+        if(displayResult?.state==='sending'&&!displayResult.preparing&&task.pipeTables?.[platform])
+          next.pipeTables={...next.pipeTables,[platform]:true}
         applied=true
-        store.put({...get.result,[platform]:displayResult})
+        store.put(next)
       }
     })
     if(applied&&displayResult?.state==='error')task[platform]=displayResult
@@ -463,7 +319,7 @@ export function awaitingReceipt(result?:DeliveryResult){
 }
 
 export function needsLogin(message:string){
-  return /^(?:请(?:先|重新)?(?:在当前浏览器)?登录|尚未登录|未登[录陆]|会话(?:已)?过期)|(?:请重新登录|请先登[录陆]|登录(?:已)?失效|未登[录陆])|(?:not logged in|login required|HTTP 401\b)/i.test(message)
+  return /^(?:请连接 Notion|请(?:先|重新)?(?:在当前浏览器)?登录|尚未登录|未登[录陆]|会话(?:已)?过期)|(?:请重新登录|请先登[录陆]|登录(?:已)?失效|未登[录陆])|(?:not logged in|login required|HTTP 401\b)/i.test(message)
 }
 
 export function failureKind(message:string){
@@ -478,14 +334,30 @@ export function failureKind(message:string){
 
 export function extensionIssue(result:DeliveryResult|undefined){
   // Older saved tasks only recorded a description of the previous attempt.
-  return result?.state==='error' && (result.reason==='extension'||/请安装或更新 LinkGo 浏览器扩展|请在工作台所在浏览器加载 LinkGo|WECHAT_APP_(ID|SECRET)/i.test(result.message))
+  return result?.state==='error' && (result.reason==='extension'||/请安装或更新 LinkGo 浏览器扩展|请在(?:工作台|文章编辑器)所在浏览器加载 LinkGo|WECHAT_APP_(ID|SECRET)/i.test(result.message))
+}
+
+// These writers fail in the image upload phase, before their first save.
+// A timeout in any other phase is not proof that a remote write failed.
+export function uploadBeforeSave(platform:Target,message:string){
+  return platform==='juejin'?/^掘金第 \d+\/\d+ 张图片：未分配图片上传地址/.test(message):
+    platform==='tencent'&&/^腾讯云第 \d+\/\d+ 张图片(?:上传失败：|链接已过期)/.test(message)
+}
+export function uncertainSave(platform:Target,result?:DeliveryResult){
+  if(result?.state!=='error'||result.resume||platform==='obsidian')return false
+  if(result.checkFirst||awaitingReceipt(result))return true
+  if(result.notSubmitted||extensionIssue(result))return false
+  const kind=failureKind(result.message)
+  if(kind==='unconfirmed')return true
+  if(kind!=='other'||uploadBeforeSave(platform,result.message))return false
+  return /signal timed out|timed? ?out|failed to fetch|^load failed$|network(?:error| request failed)|HTTP (?:408|50[0234])\b|网络(?:错误|中断|超时)|请求超时|保存超时|连接中断/i.test(result.message)
 }
 
 export function canVerifyResult(platform:Target,result?:DeliveryResult){
   if(result?.state==='created')return platform==='baijiahao'&&!!result.verificationWarning
   if(result?.state!=='error'||result.notSubmitted||result.resume||extensionIssue(result))return false
-  if(requiresDraftId(result))return !needsLogin(result.message)
-  return awaitingReceipt(result)||failureKind(result.message)==='unconfirmed'
+  if(requiresDraftId(result)||result.checkFirst)return !needsLogin(result.message)
+  return uncertainSave(platform,result)
 }
 
 export function historyAction(platform:Target,result?:DeliveryResult){

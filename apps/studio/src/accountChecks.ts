@@ -31,6 +31,7 @@ async function checkOne(platform:Target,signal:AbortSignal):Promise<AccountResul
     }
     const reply=await sendExtensionMessage({type:'accountStatus',platform},'扩展未响应',
       {signal,timeoutMs:8000,timeoutMessage:'检测超时'})
+    if(platform==='notion'&&reply.status&&reply.status!=='unknown')return {status:reply.status,detail:reply.status==='in'?'已连接':'未连接'}
     if(platform==='csdn'&&reply.reason==='verification')return {status:'unknown',verification:true,detail:reasons.verification}
     return {status:status(reply.status),personal:platform==='feishu'}
   }catch{return unknown}

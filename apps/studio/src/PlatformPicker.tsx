@@ -5,7 +5,7 @@ import {isTarget} from './deliveryTargets'
 
 const entries=platforms.map(([id,name,icon])=>({
   id,name,icon,available:isTarget(id),
-  search:(name+id+(id==='bilibili'?'B站专栏':id==='weibo'?'头条文章':id==='googledev'?'google developer forums讨论草稿':id==='microsoft'?'microsoft tech community讨论草稿':'')).toLowerCase()
+  search:(name+id+(id==='obsidian'?'本地笔记仓库':id==='bilibili'?'B站专栏':id==='weibo'?'头条文章':id==='googledev'?'google developer forums讨论草稿':id==='microsoft'?'microsoft tech community讨论草稿':'')).toLowerCase()
 }))
 
 // The editor changes on every keystroke. The picker only needs selections
@@ -44,6 +44,7 @@ export const PlatformPicker=memo(function PlatformPicker({targets,update}:{
         onChange={e=>update({targets:e.target.checked?[...targets,id]:targets.filter(t=>t!==id)})}/>
       <span className="box"><Check/></span><img alt="" width="18" height="18" decoding="async" data-icon={'/assets/platforms/'+icon}/><span>{name}</span>
       {!available&&<small>待接入</small>}
+      {id==='obsidian'&&<small className="forum-kind">本地笔记</small>}
       {(id==='googledev'||id==='microsoft')&&<small className="forum-kind">讨论草稿</small>}
     </label>)}{!shown.length && <p className="muted">未找到匹配的平台</p>}</div>
   </>

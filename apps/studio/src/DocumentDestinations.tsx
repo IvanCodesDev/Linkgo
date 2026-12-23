@@ -1,14 +1,16 @@
 import {useEffect,useRef,useState} from 'react'
 import {Check,ChevronRight,Folder as FolderIcon,X} from 'lucide-react'
 import type {Destination,DocumentPlatform,Draft} from './data'
-import {documentAccess,listFolders,type Folder} from './documentAccess'
+import {connectNotion,documentAccess,listFolders,type Folder} from './documentAccess'
 import {isTarget,targets} from './deliveryTargets'
 import {microsoftBoard} from '../../extension/draftLinks.mjs'
+import {ObsidianPicker} from './ObsidianPicker'
 import {sendExtensionMessage} from './extensionClient'
 
 const key=(platform:DocumentPlatform,account:string)=>'linkgo.location.'+platform+'.'+account
 
 function LocationPicker({platform,choose}:{platform:DocumentPlatform,choose:(value?:Destination)=>void}){
+  const notion=platform==='notion'
   const yuque=platform==='yuque'
   const [account,setAccount]=useState('')
   const [items,setItems]=useState<Folder[]>([])
@@ -34,6 +36,10 @@ function LocationPicker({platform,choose}:{platform:DocumentPlatform,choose:(val
       setAccount(identity)
       setItems(folders)
       setPath(next)
+      if(notion&&folders.length===1){
+        select({account:identity,id:folders[0].id,label:folders[0].name})
+        return
+      }
       if(!next.length&&useSaved){
         let last:Destination|undefined
         try{last=JSON.parse(localStorage.getItem(key(platform,identity))||'null')}catch{/* Storage is optional. */}
@@ -63,6 +69,19 @@ function LocationPicker({platform,choose}:{platform:DocumentPlatform,choose:(val
     }finally{if(!signal.aborted)setLoading(false)}
   }
   useEffect(()=>{void load([],true);return ()=>request.current?.abort()},[])
+  const reconnect=useRef(false)
+  useEffect(()=>{
+    function refresh(){
+      if(reconnect.current){reconnect.current=false;void load([],true)}
+    }
+    window.addEventListener('focus',refresh)
+    return ()=>window.removeEventListener('focus',refresh)
+  },[])
+  async function connect(){
+    select()
+    reconnect.current=true
+    try{await connectNotion()}catch(e){reconnect.current=false;setError((e as Error).message)}
+  }
   async function disconnect(){
     select()
     setLoading(true)
@@ -77,13 +96,19 @@ function LocationPicker({platform,choose}:{platform:DocumentPlatform,choose:(val
       setError('飞书断开失败')
     }
   }
+  const personalDrive=platform==='feishu'&&error.includes('飞书个人')
   return <section className="doc-place">
     <div className="doc-name"><strong>{targets[platform].name}</strong>
-      {!loading&&!yuque&&account&&!items.some(f=>f.id==='personal-drive')&&!error&&<button onClick={disconnect}>断开连接</button>}
+      {notion&&!loading&&<button onClick={connect}>{account&&!error?'管理连接':'连接 Notion'}</button>}
+      {!loading&&!notion&&!yuque&&account&&!items.some(f=>f.id==='personal-drive')&&!error&&<button onClick={disconnect}>断开连接</button>}
       <button disabled={loading} onClick={()=>load([],true)}>刷新</button></div>
     {loading?<p>读取保存位置…</p>:error?<p role="alert">{error}
-      {/登录/.test(error)&&<a href={error.includes('飞书个人')?'https://my.feishu.cn/drive/home/':targets[platform].login} target="_blank" rel="noreferrer">{yuque?'登录语雀':'连接飞书'}</a>}
+      {!notion&&(personalDrive||/登录/.test(error))&&<a href={personalDrive?'https://my.feishu.cn/drive/home/':targets[platform].login}
+        target="_blank" rel="noreferrer" onClick={()=>{reconnect.current=true}}>
+        {yuque?'登录语雀':personalDrive?'打开飞书个人云盘':'连接飞书'}
+      </a>}
       {/扩展|0\.6\.10/.test(error)&&<a href="/downloads/linkgo-extension.zip" download>下载扩展</a>}</p>:
+      notion?<p>{selected?.label}{selected?.id!=='private'&&' · 新页面沿用父页面权限'}</p>:
       saved?<div className="doc-name"><span>{saved.label}</span><button onClick={()=>{setSaved(undefined);select()}}>更改</button></div>:
       <>
         {path.length>0&&<button className="doc-path" onClick={()=>load(path.slice(0,-1))}>‹ 返回 · {path.map(f=>f.name).join(' / ')}</button>}
@@ -143,12 +168,13 @@ function BoardPicker({select}:{select:(value?:Destination)=>void}){
 
 export function DocumentDestinations({article,close,confirm}:{article:Draft,close:()=>void,confirm:(article:Draft)=>void}){
   const modal=useRef<HTMLDialogElement>(null)
-  const platforms=article.targets.filter((id):id is DocumentPlatform=>id==='yuque'||id==='feishu')
+  const platforms=article.targets.filter((id):id is DocumentPlatform=>id==='yuque'||id==='feishu'||id==='notion')
   const [selected,setSelected]=useState<NonNullable<Draft['destinations']>>({})
   useEffect(()=>{modal.current?.showModal()},[])
+  const obsidian=article.targets.includes('obsidian')
   const microsoft=article.targets.includes('microsoft')
-  const ready=platforms.every(id=>selected[id])&&(!microsoft||!!selected.microsoft)
-  const remaining=article.targets.filter(isTarget).filter(id=>(id!=='yuque'&&id!=='feishu'&&id!=='microsoft')||!!selected[id])
+  const ready=platforms.every(id=>selected[id])&&(!obsidian||!!selected.obsidian)&&(!microsoft||!!selected.microsoft)
+  const remaining=article.targets.filter(isTarget).filter(id=>(id!=='yuque'&&id!=='feishu'&&id!=='notion'&&id!=='obsidian'&&id!=='microsoft')||!!selected[id])
   function submit(){
     const destinations:NonNullable<Draft['destinations']>={}
     for(const platform of platforms){
@@ -157,6 +183,7 @@ export function DocumentDestinations({article,close,confirm}:{article:Draft,clos
       destinations[platform]=value
       try{localStorage.setItem(key(platform,value.account),JSON.stringify(value))}catch{/* Preferences are optional. */}
     }
+    if(obsidian&&selected.obsidian)destinations.obsidian=selected.obsidian
     if(microsoft&&selected.microsoft){
       destinations.microsoft=selected.microsoft
       try{localStorage.setItem(boardKey,selected.microsoft.id)}catch{/* Optional preference. */}
@@ -165,7 +192,8 @@ export function DocumentDestinations({article,close,confirm}:{article:Draft,clos
   }
   return <dialog ref={modal} className="duplicate doc-locations" onCancel={close} aria-labelledby="doc-heading">
     <div className="modal-head"><h2 id="doc-heading">保存位置</h2><button aria-label="关闭" onClick={close}><X size={18}/></button></div>
-    <p className="muted">{platforms.includes('yuque')&&'选择语雀个人私密知识库，或展开选择分组。'}{platforms.includes('feishu')&&'飞书文档沿用所选文件夹的访问权限。'}</p>
+    <p className="muted">{platforms.includes('notion')&&'Notion 将新建可编辑页面，可在连接页指定父页面。'}{platforms.includes('yuque')&&'选择语雀个人私密知识库，或展开选择分组。'}{platforms.includes('feishu')&&'飞书文档沿用所选文件夹的访问权限。'}</p>
+    {obsidian&&<ObsidianPicker choose={value=>setSelected(current=>({...current,obsidian:value}))}/>}
     {microsoft&&<BoardPicker select={value=>setSelected(current=>({...current,microsoft:value}))}/>}
     {platforms.map(platform=><LocationPicker key={platform} platform={platform} choose={value=>setSelected(current=>({...current,[platform]:value}))}/>)}
     <button className="primary" disabled={!ready} onClick={submit}>确认并继续</button>
