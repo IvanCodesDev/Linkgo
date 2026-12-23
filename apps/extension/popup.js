@@ -23,20 +23,21 @@ function show(label,detail,action,run){
 async function scan(){
   try{
     const [tab]=await chrome.tabs.query({active:true,currentWindow:true})
+    if(!tab?.url)throw new Error('未读到当前页面地址，请在原文加载后重试')
     if(notionPage(tab?.url)){
-      show('Notion 文章','点击文章右上角的 LinkGo，即可导入或选择平台分发。','打开工作台',async()=>chrome.tabs.create({url:await lastStudio()}))
+      show('Notion 文章','点击文章右上角的 LinkGo，即可导入或选择平台分发。','打开文章编辑器',async()=>chrome.tabs.create({url:await lastStudio()}))
       return
     }
     const source=articleSource(tab?.url)
     if(!source){
-      show('从文章页导入','打开 CSDN 或微信公众号的已发表文章，再点 LinkGo 图标。','打开工作台',async()=>chrome.tabs.create({url:await lastStudio()}))
+      show('未识别到可导入的文章','请在 CSDN 或微信公众号的已发表文章页打开 LinkGo。','仅打开文章编辑器',async()=>chrome.tabs.create({url:await lastStudio()}))
       return
     }
     const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureArticle,args:[source.platform,tab.url]})
     const content=frame?.result
     if(!content||content.error)throw new Error(content?.error||'请等待正文加载后重试')
     const name=source.platform==='csdn'?'CSDN':'微信公众号'
-    show(content.title,name+' · '+content.count+' 张图片','导入工作台',async()=>{
+    show(content.title,name+' · '+content.count+' 张图片','导入到文章编辑器',async()=>{
       const current=await chrome.tabs.get(tab.id)
       if(current.url!==tab.url)throw new Error('页面已切换，请重新打开 LinkGo')
       await openImport({...content,source},await lastStudio())

@@ -76,7 +76,8 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
       void finishImport(ticket).catch(()=>{})
       if(!signal.aborted){
         saved.current(article)
-        location.replace('#content/'+article.id)
+        const fromPopup=article.source?.platform==='csdn'||article.source?.platform==='wechat'
+        location.replace((fromPopup?'#editor/':'#content/')+article.id)
       }
     }
     setError('')

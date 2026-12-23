@@ -16,7 +16,7 @@ export async function pruneSources(){
 }
 
 export async function openImport(article,origin=studioOrigin,notion){
-  if(origin!==studioOrigin&&origin!=='http://localhost:5176')throw new Error('工作台地址无效')
+  if(origin!==studioOrigin&&origin!=='http://localhost:5176')throw new Error('文章编辑器地址无效')
   await pruneSources()
   const ticket=crypto.randomUUID()
   // Bind the ticket before the first studio request; do not navigate an

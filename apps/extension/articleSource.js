@@ -4,7 +4,12 @@ export function articleSource(address){
   try{url=new URL(address)}catch{return}
   if(url.username||url.password)return
   const path=url.pathname.replace(/\/$/,'')
-  if(url.origin==='https://blog.csdn.net'&&/^\/[\w.-]+\/article\/details\/[1-9]\d*$/.test(path)){
+  // Personal blogs put the author in a single DNS label instead of the path.
+  // Keep the actual origin for relative links and for re-opening the source.
+  const standard=url.origin==='https://blog.csdn.net'&&/^\/[\w.-]+\/article\/details\/[1-9]\d*$/.test(path)
+  const personal=/^https:\/\/\w(?:[\w-]{0,61}\w)?\.blog\.csdn\.net$/.test(url.origin)
+    &&/^\/article\/details\/[1-9]\d*$/.test(path)
+  if(standard||personal){
     return {platform:'csdn',url:url.origin+path}
   }
   if(url.origin!=='https://mp.weixin.qq.com')return
@@ -132,11 +137,11 @@ export function captureArticle(platform,expectedUrl){
   const first=body.firstElementChild
   if(first?.matches('h1')&&first.textContent.trim()===title&&first.id==='articleContentId')first.remove()
   if(body.querySelector('iframe,video,audio,object,embed,mpvideo,mpvoice,mp-common-videosnap,mp-common-mpaudio,mp-common-miniprogram,mpvote,canvas')){
-    return {error:'正文含视频、音频或交互组件，暂时无法完整导入。请在工作台手动处理这些内容。'}
+    return {error:'正文含视频、音频或交互组件，暂时无法完整导入。请在文章编辑器手动处理这些内容。'}
   }
   for(const svg of body.querySelectorAll('svg')){
     if(svg.getAttribute('aria-hidden')==='true'&&!svg.querySelector('image,text')){svg.remove();continue}
-    return {error:'正文含无法转换的矢量图或公式，请在工作台手动处理'}
+    return {error:'正文含无法转换的矢量图或公式，请在文章编辑器手动处理'}
   }
   for(const node of body.querySelectorAll('pre')){
     // Studio resolves row boundaries for both capture and clipboard paste.
@@ -266,6 +271,6 @@ export function captureArticle(platform,expectedUrl){
   while(walker.nextNode())comments.push(walker.currentNode)
   for(const c of comments)c.remove()
   const html=body.innerHTML
-  if(new TextEncoder().encode(html).length>1500000)return {error:'文章过长，请分段导入工作台'}
+  if(new TextEncoder().encode(html).length>1500000)return {error:'文章过长，请分段导入到文章编辑器'}
   return {title,html,count}
 }
