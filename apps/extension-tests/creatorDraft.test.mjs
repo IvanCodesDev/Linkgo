@@ -202,6 +202,18 @@ test('OSChina resumes a 20-image draft at image 18 after a failed upload and mar
   assert.match(db['linkgo:owner:v1:oschina:article-1'],/^[a-f0-9]{64}$/)
 })
 
+test('X reopens only the reserved ID once if its form fails to mount before writing',async t=>{
+  let plans=0
+  const {actions,created}=mockBrowser(t,async mode=>{
+    if(mode==='plan'&&!plans++)return {error:'X 长文编辑器未就绪，未找到标题和正文输入框'}
+    return {ok:true,url:x,hash:'test',pictures:[]}
+  })
+  const result=await creatorDraft({...article,platform:'x'},noop)
+  assert.equal(result.mediaId,'x-'+article.taskId)
+  assert.deepEqual(actions,['new','plan','plan','write','save','verify'])
+  assert.ok(created.slice(1).every(tab=>tab.url===x&&!tab.active))
+})
+
 test('The ID returned by X is reserved even if the article form never mounted',async t=>{
   let fail=true
   const {actions,created}=mockBrowser(t,async mode=>{

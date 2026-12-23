@@ -25,7 +25,7 @@ export async function creatorPage(platform,mode,data){
       // Only a blocking confirmation dialog prevents a separate new article.
       if(!x&&mode==='new'&&/上次未发布|继续编辑上次|上次编辑的内容|放弃草稿/.test(dialog))fail('抖音已有未完成的编辑，已保留原稿')
     }
-    async function until(fn,timeout=55000){
+    async function until(fn,timeout=55000,finalRead=false){
       const end=Date.now()+timeout
       do{
         guard()
@@ -33,6 +33,9 @@ export async function creatorPage(platform,mode,data){
         if(v)return v
         await pause(250)
       }while(Date.now()<end)
+      // A background timer may resume after its deadline. Only opt in
+      // for observations, never for actions such as crop or paste.
+      if(finalRead){guard();return fn(true)}
     }
     if(!['x','douyin'].includes(platform))fail('不支持此编辑器')
     guard()
@@ -118,21 +121,27 @@ export async function creatorPage(platform,mode,data){
       if(!x&&mode==='new'&&new URL(location.href).searchParams.get('type')!=='new')fail('抖音未进入新文章，已保留原稿')
       return {ok:true,url:location.href}
     }
+    const xTitle=':is(input,textarea):is([aria-label="Article Title" i],[name="Article Title" i],[placeholder="Add a title" i],[placeholder*="标题"],[aria-label*="标题"],[placeholder*="標題"],[aria-label*="標題"],[placeholder="タイトルを追加"],[placeholder="제목 추가"],[data-testid="articleTitle" i]),[data-testid="articleTitle" i] :is(input,textarea)'
+    const xBody='[contenteditable]:not([contenteditable=false]):is([aria-label="Article body" i],[aria-label="文章正文"],[aria-label="文章內文"],[aria-placeholder="Start writing" i],[data-testid=articleBody],[data-testid=articleEditor],.public-DraftEditor-content,.DraftEditor-root *,[data-testid=articleEditor] *,[data-testid=articleBody] *,main .ProseMirror,[role=main] .ProseMirror)'
     let formIssue='未进入对应的编辑地址'
     const form=await until(()=>{
       if(!editorPath())return
-      const input=all(document,x?'input[aria-label="Article Title"],textarea[aria-label="Article Title"],input[placeholder="Add a title"],textarea[name="Article Title"],textarea[placeholder="Add a title"],textarea[placeholder*="标题"],textarea[placeholder="タイトルを追加"],textarea[placeholder="제목 추가"]':
+      const input=all(document,x?xTitle:
         'input[placeholder*="标题"],textarea[placeholder*="标题"]').find(el=>visible(el)&&
-          !el.closest('[hidden],[aria-hidden=true],[inert]')&&!el.disabled&&!el.readOnly&&
-          !/副标题|搜索|查找|subtitle|search/i.test([el.placeholder,el.getAttribute('aria-label')].join(' ')))
-      const editor=all(document,x?'[contenteditable]:not([contenteditable=false])[aria-label="Article body" i],[contenteditable=true][aria-placeholder="Start writing" i],.public-DraftEditor-content[contenteditable=true],.DraftEditor-root [contenteditable=true],[data-testid=articleEditor] [contenteditable=true]':
+          !el.closest('[hidden],[aria-hidden=true],[inert],[aria-disabled=true],[data-testid^=tweetTextarea]')&&!el.disabled&&!el.readOnly&&
+          !/副标题|搜索|查找|副標題|搜尋|subtitle|search/i.test([el.placeholder,el.getAttribute('aria-label')].join(' ')))
+      const editor=all(document,x?xBody:
         '.tiptap[contenteditable=true],.ProseMirror[contenteditable=true]').find(el=>visible(el)&&
-          !el.closest('[hidden],[aria-hidden=true],[inert],.cm-editor,.CodeMirror')&&
+          !el.closest('[hidden],[aria-hidden=true],[inert],.cm-editor,.CodeMirror,[data-testid^=tweetTextarea],[data-testid=articleTitle],[aria-disabled=true]')&&
+          !el.contains(input||null)&&
           !/摘要|简介|副标题|搜索|summary|subtitle|description/i.test([el.getAttribute('aria-label'),el.dataset.placeholder].join(' ')))
       formIssue=input?'未找到正文输入框':editor?'未找到标题输入框':'未找到标题和正文输入框'
       return input&&editor&&{input,editor}
     })
-    if(!form)fail(name+' 长文编辑器未就绪，'+formIssue)
+    if(!form){
+      if(x&&/subscribe to (?:premium|write)|upgrade to (?:premium|write)|升级至? ?Premium|订阅.*(?:撰写|长文)/i.test(document.querySelector('main,[role=main]')?.innerText||''))fail(denied)
+      fail(name+' 长文编辑器未就绪，'+formIssue)
+    }
     const {input,editor}=form
     const canonical=()=>location.origin+location.pathname+location.search
     const correctId=()=>{
@@ -297,16 +306,43 @@ export async function creatorPage(platform,mode,data){
     }
     const coverControl=()=>x?button(/^(add photos or video|add (?:a )?cover(?: image| photo)?|添加照片或视频|添加封面图片|添加封面)$/i):
       all(document,'div,span,button').find(el=>!el.children.length&&visible(el)&&label(el)==='点击上传封面图')
+    let coverState=''
     const coverLoaded=()=>{
       if(!x){
         // The upload label stays put. Only the second control changes when
         // the native editor has accepted the cover and its thumbnail.
-        let row=coverControl()?.parentElement
-        for(let depth=0;row&&depth<6;depth++,row=row.parentElement){
-          if(row.contains(editor))break
-          if(!/编辑封面/.test(row.innerText||''))continue
-          return all(row,'img').some(img=>loaded(img)&&img.naturalWidth>=100)||
-            all(row,'div,span').some(el=>visible(el)&&/url\(["']?(?:blob:|https:\/\/|data:image\/)/.test(getComputedStyle(el).backgroundImage))
+        // After cropping, some versions replace the upload label altogether.
+        // Look for the accepted control and its thumbnail in the same row.
+        const edits=all(document,'button,span,div,[role=button],[aria-label]').filter(el=>
+          !editor.contains(el)&&!el.contains(editor)&&!el.closest('nav,[role=dialog],.semi-modal,[hidden],[aria-hidden=true]')&&
+          (normalize(el.textContent)==='编辑封面'||el.getAttribute('aria-label')==='编辑封面')&&visible(el))
+        coverState=edits.length?'未读到封面缩略图':'未读到编辑封面控件'
+        for(const edit of edits){
+          let row=edit
+          for(let depth=0;row&&depth<6;depth++,row=row.parentElement){
+            if(row.contains(editor)||row===document.body||row.matches('main,form,[role=main]'))break
+            const usable=el=>visible(el)&&!el.closest('nav,[role=dialog],.semi-modal,[hidden],[aria-hidden=true]')
+            const thumbs=all(row,'img').filter(usable)
+            // The crop widget can keep the decoded original as a hidden
+            // sibling of its visible edit action, painting the crop separately.
+            // Never use a hidden image outside this specific thumbnail group.
+            const originals=all(row,'img').filter(img=>!img.closest('nav,[role=dialog],.semi-modal,[hidden],aside'))
+            if(depth<=2&&/^(?:点击上传封面图)?编辑封面$/.test(normalize(row.textContent))){
+              for(const original of originals){
+                if(original.loading==='lazy')original.loading='eager'
+                if(original.complete&&original.naturalWidth>=100&&original.naturalHeight>=70&&
+                  (original.currentSrc||original.getAttribute('src')))return true
+              }
+            }
+            for(const img of thumbs)if(img.loading==='lazy')img.loading='eager'
+            if(depth===0&&edit.scrollIntoView&&(edit.getBoundingClientRect().top>innerHeight||edit.getBoundingClientRect().bottom<0))edit.scrollIntoView({block:'nearest',behavior:'instant'})
+            if(thumbs.length)coverState='封面图未就绪，宽度 '+thumbs.map(img=>img.naturalWidth).join('/')
+            else if(all(row,'canvas').length)coverState='封面画布尚未确认'
+            else if(originals.length)coverState='封面预览尚未就绪'
+            else if(row.querySelector('svg image'))coverState='封面矢量预览未确认'
+            if(thumbs.some(img=>loaded(img)&&img.naturalWidth>=100)||
+              [row,...all(row,'div,span,figure,p,button,label,section')].some(el=>usable(el)&&/url\(["']?(?:blob:|https:\/\/|data:image\/)/.test(getComputedStyle(el).backgroundImage)))return true
+          }
         }
         return false
       }
@@ -332,9 +368,11 @@ export async function creatorPage(platform,mode,data){
       for(const img of pics)img.loading='eager'
       const pending=all(editor,imageSelector).filter(img=>!loaded(img)&&!img.closest('[data-emoji]'))
       for(const img of pending)if(img.loading==='lazy')img.loading='eager'
-      const anchors=blocks.length>pics.length?blocks:pending
+      // An image can be fully unmounted on reload. Keep each missing
+      // slot in view long enough for the native lazy loader to observe it.
+      const anchors=pending.length?pending:blocks.length>pics.length?blocks:[]
       if(anchors.length){
-        const anchor=anchors[Math.floor(scrollIndex++/(x?3:1))%anchors.length]
+        const anchor=anchors[Math.floor(scrollIndex++/3)%anchors.length]
         anchor.scrollIntoView?.({block:'center',behavior:'instant'})
         if(!x)window.dispatchEvent(new Event('resize'))
       }
@@ -789,8 +827,8 @@ export async function creatorPage(platform,mode,data){
           check()
         }
         if(!control||!choose(control))fail(name+' 未找到独立封面上传控件')
-        let stable=0,appliedAt=0,cropOpened=0
-        const done=await until(()=>{
+        let stable=0,appliedAt=0,cropOpened=0,readySince=0
+        const done=await until(final=>{
           check()
           const cropHeader=x&&document.getElementById('modal-header')
           const editingMedia=cropHeader&&/edit media|编辑媒体|编辑图片|编辑照片/i.test(label(cropHeader))
@@ -802,13 +840,16 @@ export async function creatorPage(platform,mode,data){
           while(footer&&footer!==document.body&&!footer.contains(editor)&&!button(/^完成$/,footer))footer=footer.parentElement
           if(footer===document.body||footer?.contains(editor))footer=null
           const dialog=footer||(editingMedia?cropHeader.closest('[role=dialog]')||document:
-            all(document,'[role=dialog],.semi-modal,[class*=modal i],[class*=crop i]').find(el=>visible(el)&&/裁剪|编辑封面|编辑图片|edit media|crop/i.test(el.innerText||'')))
+            all(document,'[role=dialog],.semi-modal,[class*=modal i],[class*=crop i]').find(el=>
+              visible(el)&&!el.contains(editor)&&!el.closest('[hidden],[aria-hidden=true]')&&
+              /裁剪|编辑封面|编辑图片|edit media|crop/i.test(el.innerText||'')&&
+              (x||el.matches('[role=dialog],.semi-modal')||button(/^(应用|确定|完成|确认|保存裁剪|保存)$/,el))))
           // Douyin mounts the confirm control before the crop upload
           // finishes. A second confirmation cancels the in-flight upload.
           if(dialog&&!cropOpened)cropOpened=Date.now()
           const busyCrop=!x&&dialog&&all(dialog,footer?'[aria-busy=true],[role=progressbar]':'[aria-busy=true],[role=progressbar],img').some(el=>
             visible(el)&&(el.tagName!=='IMG'||!el.complete||!el.naturalWidth))
-          if(dialog&&(x?Date.now()-appliedAt>2500:!appliedAt&&!busyCrop&&Date.now()-cropOpened>=10500)){
+          if(!final&&dialog&&!appliedAt&&(x||!busyCrop&&Date.now()-cropOpened>=10500)){
             const apply=footer?button(/^完成$/,footer):x?button(/^(apply|应用|套用)$/i,dialog):
               button(/^(应用|确定|完成|确认|保存裁剪|保存)$/i,dialog)||all(dialog,'span,div').find(el=>!el.childElementCount&&visible(el)&&/^(确定|完成|确认|保存裁剪)$/.test(label(el)))
             if(apply&&!apply.disabled){appliedAt=Date.now();apply.click()}
@@ -816,10 +857,12 @@ export async function creatorPage(platform,mode,data){
           const warning=all(document,'[role=alert],[class*=toast i],[class*=message i]').find(el=>visible(el)&&
             /(?:封面|图片|文件).{0,15}(?:过小|失败|不符合|不支持|不能|不低于|不小于|不得)/.test(label(el))&&label(el).length<85)
           if(warning)fail(name+' '+label(warning))
+          if(dialog)coverState=appliedAt?'裁剪窗口尚未关闭':'裁剪操作未完成'
           stable=!dialog&&coverLoaded()?stable+1:0
-          return stable>=5
-        },x?45000:75000)
-        if(!done)fail(name+' 未确认独立封面，请核对草稿箱')
+          if(stable===1)readySince=Date.now()
+          return stable>=5||stable>=2&&Date.now()-readySince>=1000
+        },x?45000:75000,true)
+        if(!done)fail(name+' 未确认独立封面'+(coverState?'（'+coverState+'）':'')+'，请核对草稿箱')
         return {ok:true}
       }
       const before=description(editor)
@@ -906,15 +949,33 @@ export async function creatorPage(platform,mode,data){
           }
         }
       }
-      let stable=0,lastRemote='',remoteSince=0
+      // Completed blocks may retain invisible live regions and progress bars.
+      // Keep visible pending text authoritative, including text inside widgets.
+      const activeStatus=el=>{
+        if(!visible(el)||el.closest('pre,code,[aria-hidden=true],[hidden]'))return false
+        for(let node=el;node&&node!==editor;node=node.parentElement){
+          const style=getComputedStyle(node)
+          if(style.visibility==='hidden'||style.display==='none'||style.opacity==='0')return false
+        }
+        return true
+      }
+      const statusText=el=>{
+        const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT)
+        let text=''
+        while(walker.nextNode()){
+          const node=walker.currentNode
+          if(activeStatus(node.parentElement))text+=node.data
+        }
+        return text
+      }
+      let stable=0,lastRemote='',remoteSince=0,detail=''
       if(!await until(()=>{
         check()
         const pics=loadMedia()
         if(pics.length>data.inserted+1)fail('编辑器插入了多余的图片')
         const uploadStatus=x?'':all(editor,'[role=status],[role=alert],[aria-live],[contenteditable=false]')
-          .filter(el=>visible(el)&&!el.closest('pre,code')).map(el=>el.innerText).join(' ')
-        const busy=all(editor,'[role=progressbar],[aria-busy=true]').some(el=>visible(el)&&
-          !el.closest('[aria-hidden=true],[hidden]')&&getComputedStyle(el).visibility!=='hidden')||
+          .filter(activeStatus).map(statusText).join(' ')
+        const busy=all(editor,'[role=progressbar],[aria-busy=true]').some(activeStatus)||
           (x?/uploading|saving|上传中|正在保存/i.test(document.getElementById('detail-header')?.innerText||''):
             /上传中/.test(uploadStatus))
         if(/图片尺寸不符合要求|图片上传失败/.test(uploadStatus))fail('抖音未接受第 '+(data.index+1)+' 处图片，请核对图片尺寸')
@@ -923,12 +984,14 @@ export async function creatorPage(platform,mode,data){
         // The independent reopen still verifies every image and offset.
         const remote=!x&&pics.length===data.inserted+1&&pics.every(img=>loaded(img)&&/^https:\/\//.test(img.currentSrc||img.src))?
           JSON.stringify(pics.map(img=>img.currentSrc||img.src)):''
-        if(remote!==lastRemote){lastRemote=remote;remoteSince=Date.now()}
+        if(remote!==lastRemote){lastRemote=remote;remoteSince=Date.now();stable=0}
         const settled=remote&&Date.now()-remoteSince>=5000&&!/上传中/.test(uploadStatus)
+        detail=x?'':pics.length!==data.inserted+1?'，图数未对齐':!pics.every(loaded)?'，图片未解码':
+          busy&&!settled?'，上传仍在处理':mediaBlocks().length<pics.length?'，编辑器未生成图位':'，等待图片稳定'
         stable=(!busy||settled)&&pics.length===data.inserted+1&&pics.every(loaded)&&
           (x||mediaBlocks().length>=pics.length)?stable+1:0
-        return stable>=4
-      },48000))fail(name+' 第 '+(data.index+1)+' 处图片未上传完成（已读到 '+images(editor).filter(loaded).length+' 张，图位 '+mediaBlocks().length+' 个）')
+        return stable>=4||stable>=2&&!!remote&&Date.now()-remoteSince>=750
+      },48000,true))fail(name+' 第 '+(data.index+1)+' 处图片未上传完成（已读到 '+images(editor).filter(loaded).length+' 张，图位 '+mediaBlocks().length+' 个'+detail+'）')
       const after=description(editor),firstOffset=after.offsets[0]
       if(firstOffset!==data.offset)fail(name+' 第 '+(data.index+1)+' 处图片位置不符（'+firstOffset+'/'+data.offset+'）')
       if(after.text!==before.text||before.offsets.some((n,i)=>after.offsets[i+1]!==n)||
@@ -953,10 +1016,10 @@ export async function creatorPage(platform,mode,data){
       const count=pics.filter(loaded).length
       if(count!==data.count||pics.length!==data.count){
         reason=!pics.length&&!mediaBlocks().length&&data.count?'正文未读到配图位置（0/'+data.count+'）':
-          '图片未完整载入（'+count+'/'+data.count+'）'
+          '图片未完整载入（'+count+'/'+data.count+'，已读到 '+mediaBlocks().length+' 个图位）'
         return false
       }
-      if(data.coverPlacement==='native'&&!coverLoaded()){reason='封面尚未载入';return false}
+      if(data.coverPlacement==='native'&&!coverLoaded()){reason='封面尚未载入'+(coverState?'（'+coverState+'）':'');return false}
       const hash=await signature(editor,description(editor),!data.hash?.startsWith('v2:'))
       const sameBody=hash.startsWith('v2:')&&hash.split(':')[1]===data.hash?.split(':')[1]
       if(hash!==data.hash&&!(sameBody&&await matchesLayout(layout(editor),data.hash.split(':')[2],data.html?prepare().root:null))){
@@ -978,7 +1041,7 @@ export async function creatorPage(platform,mode,data){
         }
       }
       return true
-    },45000)
+    },45000,true)
     if(!ready&&data.html&&reason==='标题层级、换行、缩进或链接不符'){
       const original=layout(prepare().root)
       const actual=layout(editor)

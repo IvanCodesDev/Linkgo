@@ -173,8 +173,8 @@ async function creatorAttempt(article,report,checkpoint){
   report(45,'检查'+site.name+'长文权限')
   let receipt
   try{
-    const fill=async tab=>{
-      let url=prior
+    const fill=async (tab,retryUrl)=>{
+      let url=retryUrl||prior
       if(!url){
         const page=await call(tab,platform,saved?'locate':'new',{title})
         url=creatorAddress(platform,page.url)
@@ -232,7 +232,9 @@ async function creatorAttempt(article,report,checkpoint){
         await call(tab,platform,'cover',{title,url:receipt.url,file:files[data.cover]})
       }
       report(88,'核对并暂存'+site.name+'长文')
-      const done=await call(tab,platform,'save',platform==='douyin'?{...data,...receipt}:receipt)
+      // X needs the original layout too, to distinguish empty code lines
+      // from the writer's own caret paragraphs during autosave.
+      const done=await call(tab,platform,'save',{...data,...receipt})
       if(!done.ok)throw new Error(uncertain)
       delete receipt.requireBlank
       receipt.url=creatorAddress(platform,done.url)||receipt.url
@@ -245,13 +247,20 @@ async function creatorAttempt(article,report,checkpoint){
     if(open.length>1)throw Error('请只保留一个指定的 X 空白长文编辑页')
     if(open.length)await fill(open[0])
     else{
-      try{await withDraftTab(prior||site.list,fill)}
+      try{await withDraftTab(prior||site.list,tab=>fill(tab))}
       catch(error){
         // A cold Douyin tab can stall before any changes. Only repeat a
         // known loading failure on the identical URL, never a partial write.
-        if(platform!=='douyin'||!saved?.hash||!prior||receipt||!/^抖音 草稿中的配图仍在加载/.test(error.message))throw error
-        report(46,'重新载入抖音原稿配图')
-        await withDraftTab(prior,fill)
+        if(platform==='x'&&!prior&&receipt?.pending&&receipt.url&&/^X 长文编辑器未就绪/.test(error.message)){
+          // A SPA can issue the ID without mounting the form. The plan
+          // hasn't written anything yet. Reopen that ID once, never New.
+          const reserved=receipt.url
+          report(46,'重新载入同一篇 X 长文')
+          await withDraftTab(reserved,tab=>fill(tab,reserved))
+        }else if(platform==='douyin'&&saved?.hash&&prior&&!receipt&&/^抖音 草稿中的配图仍在加载/.test(error.message)){
+          report(46,'重新载入抖音原稿配图')
+          await withDraftTab(prior,tab=>fill(tab))
+        }else throw error
       }
     }
   }catch(error){

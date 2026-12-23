@@ -166,6 +166,45 @@ for(const url of [dy,x]){
     assert.equal(pastes,1)
   })
 }
+for(const hidden of [true,false])test('Douyin upload status inside a media block, hidden='+hidden,async t=>{
+  const {editor,input,invoke,photo,picture}=photoFixture(t,dy)
+  input.value=title
+  editor.innerHTML='<p>甲</p>'
+  editor.addEventListener('paste',event=>{
+    event.preventDefault()
+    const block=photo(1)
+    const wrapper=block.ownerDocument.createElement('span')
+    if(hidden)wrapper.setAttribute('aria-hidden','true')
+    wrapper.innerHTML='<span role="status">上传中</span>'
+    block.append(wrapper)
+    editor.append(block)
+  })
+  const result=await invoke('picture',{...picture,index:0,inserted:0,offset:1})
+  if(hidden)assert.equal(result.ok,true,result.error)
+  else assert.match(result.error,/上传仍在处理/)
+  assert.equal(editor.querySelectorAll('img').length,1)
+})
+
+for(const changed of [false,true])test('Douyin checks the exact remote image after a sleeping tab wakes, replaced='+changed,async t=>{
+  const {editor,input,invoke,photo,picture,w}=photoFixture(t,dy)
+  input.value=title
+  editor.innerHTML='<p>甲</p>'
+  let pastes=0
+  editor.addEventListener('paste',event=>{
+    event.preventDefault()
+    pastes++
+    editor.append(photo(1))
+    const tick=w.setTimeout
+    w.setTimeout=fn=>tick(()=>{
+      if(changed)editor.querySelector('img').src='https://example.org/replaced'
+      fn()
+    },60000)
+  })
+  const result=await invoke('picture',{...picture,index:0,inserted:0,offset:1})
+  if(changed)assert.match(result.error,/未上传完成/)
+  else assert.equal(result.ok,true,result.error)
+  assert.equal(pastes,1)
+})
 test('Douyin does not send a second drop when paste starts an asynchronous upload',async t=>{
   const {editor,input,invoke,photo,picture}=photoFixture(t,dy)
   input.value=title
@@ -255,6 +294,22 @@ test('X resolves duplicate Write controls only on the Articles dashboard and cli
   main.insertAdjacentHTML('afterbegin','<button>Show Drafts</button>')
   assert.equal((await call(creatorPage,'x','new',{title})).url,x)
   assert.deepEqual(clicks,[0])
+})
+
+test('X recognizes localized native article controls and ignores the short post composer',async t=>{
+  const {d,input,editor,invoke}=fixture(t,x)
+  input.placeholder='新增標題'
+  editor.className=''
+  editor.setAttribute('contenteditable','plaintext-only')
+  editor.dataset.testid='articleBody'
+  d.querySelector('main').insertAdjacentHTML('afterbegin','<div data-testid="tweetTextarea_0"><div class="ProseMirror" contenteditable="true">保留</div></div>')
+  const plan=await invoke('plan')
+  assert.ok(plan.hash,plan.error)
+  editor.remove()
+  assert.match((await invoke('plan')).error,/未找到正文输入框/)
+  input.remove()
+  d.querySelector('main').textContent='Upgrade to Premium to write articles'
+  assert.match((await invoke('plan')).error,/长文权限/)
 })
 
 test('X only accepts a hydrated matching blank draft, including the Article body control',async t=>{
@@ -410,6 +465,20 @@ test('Douyin requires the saved cover control and its own thumbnail, independent
   assert.match((await invoke('verify',receipt)).error,/封面/)
   d.getElementById('change').textContent='编辑封面'
   assert.equal((await invoke('verify',receipt)).ok,true)
+  d.getElementById('change').innerHTML='<i aria-hidden="true"></i>编辑封面'
+  d.querySelector('span').remove()
+  assert.equal((await invoke('verify',receipt)).ok,true)
+  const img=d.querySelector('img')
+  img.getClientRects=()=>[]
+  assert.equal((await invoke('verify',receipt)).ok,true)
+  const upload=d.createElement('span')
+  upload.textContent='点击上传封面图'
+  img.parentElement.prepend(upload)
+  assert.equal((await invoke('verify',receipt)).ok,true)
+  img.parentElement.append('其他预览')
+  assert.match((await invoke('verify',receipt)).error,/封面/)
+  img.remove()
+  assert.match((await invoke('verify',receipt)).error,/封面/)
 })
 test('Douyin differentiates an existing draft banner from a blocking discard dialog',async t=>{
   const {invoke,d,w}=fixture(t,'https://creator.douyin.com/creator-micro/content/upload?default-tab=5')
@@ -547,6 +616,7 @@ test('X restores native blank code blocks and link positions only when the whole
   assert.equal((await invoke('resume',data)).hasText,true)
   editor.innerHTML=spacer+rendered.replace(spacer,'<div data-block="true"><span> </span></div>')+spacer
   assert.equal((await invoke('verify',data)).ok,true)
+  assert.equal((await invoke('save',data)).ok,true)
   for(const bad of [rendered.replace(spacer,''),rendered.replace('    return','  return'),rendered.replace('example.org','example.net')]){
     editor.innerHTML=bad
     assert.match((await invoke('resume',data)).error,/排版或链接/)
