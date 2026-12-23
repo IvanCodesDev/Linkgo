@@ -51,7 +51,7 @@ test('production routes keep distribution, editing and math code out of unrelate
     const modules=[...required].flatMap(chunk=>Object.keys(chunk.modules)).join('\n').replaceAll('\\','/')
     const bytes=[...required].reduce((total,chunk)=>total+size(chunk),0)
     t.diagnostic(name+' and static imports: '+bytes+' bytes')
-    assert.doesNotMatch(modules,/mathjax-full|virtual:mathjax-|\/(sendDraft|preflight)\.ts\b/)
+    assert.doesNotMatch(modules,/mathjax-full|virtual:mathjax-|\/(sendDraft|preflight|reserveDelivery)\.ts\b/)
     if(name!=='History')assert.doesNotMatch(modules,/\/tasks\.ts\b/)
     if(name!=='MarkdownEditor'){
       assert.doesNotMatch(modules,/\/markdown\.ts\b|codemirror|highlight\.js|\/fflate\//)

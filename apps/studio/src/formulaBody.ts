@@ -1,6 +1,6 @@
 import {GlyphsRequired} from './formulaGlyphs'
 import {cleanBody} from './data'
-import {formulas,isDisplay,mayContainFormula} from './formulaSyntax'
+import {formulas,isDisplay,mayContainFormula,needsDisplayImage} from './formulaSyntax'
 import {adaptor,doc,input,output,primebotInline} from './formulaRenderer'
 
 // MathJax expresses its SVG box and baseline in TeX ex units. Image-only exports receive
@@ -26,7 +26,7 @@ function sizeExportFormula(image:HTMLImageElement,svg:ReturnType<typeof adaptor.
   image.style.margin=display?'0.8em auto':'0'
   if(!display)image.style.verticalAlign=(parseFloat(adaptor.getStyle(svg,'vertical-align'))||0)*texXHeight+'em'
 }
-type FormulaTarget='netease'|'sohu'|'googledev'|'microsoft'|'huaweidev'|'oschina'|'feishu'|'weibo'|'bilibili'|'wechat'|'primebot'|'toutiao'|'baijiahao'|'infoq'|'xiaohongshu'|'douyin'|'x'
+type FormulaTarget='markdown'|'netease'|'sohu'|'googledev'|'microsoft'|'huaweidev'|'oschina'|'feishu'|'weibo'|'bilibili'|'wechat'|'primebot'|'toutiao'|'baijiahao'|'infoq'|'xiaohongshu'|'douyin'|'x'
 type Output={node:Node,cost:number}
 
 function convert(tex:string,display:boolean,target?:FormulaTarget):Output|undefined{
@@ -112,6 +112,7 @@ export function createFormulaRenderer(target?:FormulaTarget){
       let end=0
       for(const match of text.matchAll(formulas())){
         position++
+        if(target==='markdown'&&!needsDisplayImage(match[0]))continue
         const display=isDisplay(match[0])
         const tex=match.slice(1).find(Boolean)!
         // Resolve standalone references after their equations, even when the

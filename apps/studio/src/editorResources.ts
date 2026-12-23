@@ -10,7 +10,7 @@ export type Resource={
 }
 
 const referenceKey=(text:string)=>text.trim().replace(/\s+/g,' ').toLowerCase()
-const unescapeText=(text:string)=>text.replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
+export const unescapeText=(text:string)=>text.replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
 const imageLabel=(raw:string)=>raw.replace(/\\([!-/:-@[-\x60{-~])|&#(91|93);/g,
   (_,escaped,n)=>escaped??String.fromCharCode(Number(n)))
 

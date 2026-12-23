@@ -1,9 +1,9 @@
-import {mathToken,formulas,formulaPattern,hasFormula,isDisplay} from './formulaSyntax'
+import {displayMathToken,nextDisplay,mathToken,formulas,formulaPattern,hasFormula,isDisplay} from './formulaSyntax'
 import {normalizeClipboardMath} from './clipboardMath'
 import {articleLines} from './articleLines'
 import {checkDeliveryStructure} from './deliveryStructure'
 import {anchorToken,articleAnchorId,emptyAnchor,noteDefinition,noteReference,noteSyntax,restoreArticleAnchors,splitArticleCards} from './articleAnchors'
-import {normalizeClipboardTables,plainTableMarkdown} from './clipboardTables'
+import {normalizeClipboardTables,plainTableMarkdown,unwrapNotionCells} from './clipboardTables'
 import {normalizeClipboardTasks,normalizeListStarts,restoreClipboardLists} from './clipboardLists'
 export {normalizeClipboardTables} from './clipboardTables'
 import {Marked,type Token} from 'marked'
@@ -45,7 +45,17 @@ function literalCaption(tokens:Token[]){
     else if('tokens' in token&&token.tokens)literalCaption(token.tokens)
   }
 }
-const createParser=(highlight=highlightCode)=>new Marked({extensions:[mathToken,anchorToken,noteDefinition,noteReference],gfm:true,breaks:true,renderer:{
+const createParser=(highlight=highlightCode)=>new Marked({extensions:[displayMathToken,mathToken,anchorToken,noteDefinition,noteReference],gfm:true,breaks:true,
+  tokenizer:{
+    // Marked checks a Setext heading before asking extensions where a
+    // paragraph ends. A preceding sentence can otherwise absorb the math.
+    lheading(src){
+      const heading=this.rules.block.lheading.exec(src)
+      if(!heading)return
+      const start=nextDisplay(src)
+      if(start===undefined||start>=heading[1].length)return false
+    }
+  },renderer:{
   text(token){
     // Keep a literal dollar in its own text node. Otherwise the later
     // DOM formula pass can pair two Markdown escapes into a new formula.
@@ -66,6 +76,32 @@ const createParser=(highlight=highlightCode)=>new Marked({extensions:[mathToken,
 }})
 const parser=createParser()
 
+type RenderCache={raw:string,safe:string,images:Map<string,string>}
+const plainParagraph=/^<p>[\p{L}\p{N} \-，、。；：“”（）,.?？]+<\/p>\n$/u
+// Parse the full source first. Only splice a single, unambiguous text-only
+// paragraph when everything else (including references and images) is identical.
+function updateParagraph(hit:RenderCache,raw:string){
+  if(raw===hit.raw)return hit.safe
+  let offset=0
+  const limit=Math.min(raw.length,hit.raw.length)
+  while(offset<limit&&hit.raw.charCodeAt(offset)===raw.charCodeAt(offset))offset++
+  const start=hit.raw.lastIndexOf('<p>',offset)
+  if(start<0||start>0&&hit.raw[start-1]!=='\n')return
+  const end=hit.raw.indexOf('</p>\n',start)
+  if(end<offset)return
+  const after=end+5
+  const nextEnd=after+raw.length-hit.raw.length
+  if(nextEnd<start||!raw.endsWith(hit.raw.slice(after)))return
+  const before=hit.raw.slice(start,after),next=raw.slice(start,nextEnd)
+  if(!plainParagraph.test(before)||!plainParagraph.test(next))return
+  // The sanitizer may rewrite or remove preceding elements. Do not assume
+  // offsets in raw Markdown HTML are valid in the sanitized representation.
+  const at=hit.safe.indexOf(before)
+  if(at<0||at>0&&hit.safe[at-1]!=='\n'||hit.safe.lastIndexOf(before)!==at||
+    hit.raw.indexOf(before)!==start||hit.raw.lastIndexOf(before)!==start)return
+  return hit.safe.slice(0,at)+next+hit.safe.slice(at+before.length)
+}
+
 // Reuse unchanged code blocks only for the lifetime of this editor's current document.
 export function createEditorRenderer(highlight=highlightCode){
   let previous=new Map<string,string>()
@@ -76,31 +112,26 @@ export function createEditorRenderer(highlight=highlightCode){
     current.set(key,html)
     return html
   })
-  // Parse the entire document so a changed reference, list or fence still
-  // affects earlier blocks. Reuse only a previously sanitized identical
-  // prefix, with a plain final paragraph and unchanged image bindings.
-  let tailCache:{raw:string,safe:string,images:Map<string,string>}|undefined
+  let cache:RenderCache|undefined
   return (source:string,images:Map<string,string>)=>{
     current=new Map()
     const raw=engine.parse(source,{async:false})
     previous=current
-    const start=raw.length>=4096?raw.lastIndexOf('<p>'):-1
-    const tail=start>0?raw.slice(start):''
-    if(!/^<p>[\p{L}\p{N} \-，、。；：“”（）]+<\/p>\n$/u.test(tail)){
-      tailCache=undefined
+    if(raw.length<4096){
+      cache=undefined
       return prepareMarkup(raw,images).innerHTML
     }
-    const prefix=raw.slice(0,start)
-    const hit=tailCache
-    if(hit&&prefix===hit.raw&&images.size===hit.images.size&&
-      Array.from(images).every(([key,value])=>hit.images.get(key)===value)){
-      return hit.safe+tail
+    const hit=cache
+    if(hit&&images.size===hit.images.size&&Array.from(images).every(([key,value])=>hit.images.get(key)===value)){
+      const safe=updateParagraph(hit,raw)
+      if(safe!==undefined){
+        cache={raw,safe,images:hit.images}
+        return safe
+      }
     }
-    const body=prepareMarkup(raw,images)
-    const html=body.innerHTML
-    tailCache=body.lastElementChild?.localName==='p'&&html.endsWith(tail)
-      ?{raw:prefix,safe:html.slice(0,-tail.length),images:new Map(images)}:undefined
-    return html
+    const safe=prepareMarkup(raw,images).innerHTML
+    cache={raw,safe,images:new Map(images)}
+    return safe
   }
 }
 const converter=new TurndownService({headingStyle:'atx',codeBlockStyle:'fenced',bulletListMarker:'-',preformattedCode:true,
@@ -488,7 +519,7 @@ function pasteSignature(body:Element){
       pos+=length
     }
   }
-  const structure=JSON.stringify([articleLines(body),emphasis,anchors,captions,Array.from(body.querySelectorAll('h1,h2,h3,h4,h5,h6,table,tr,td,th,pre,blockquote,ol,ul,li'),el=>{
+  const blocks=Array.from(body.querySelectorAll('h1,h2,h3,h4,h5,h6,table,tr,td,th,pre,blockquote,ol,ul,li'),el=>{
     if(el.matches('ol,ul'))return [el.tagName,(el as HTMLOListElement).start,el.children.length]
     if(el.matches('table,tr'))return [el.tagName,el.children.length]
     if(el.matches('td,th')){
@@ -496,24 +527,48 @@ function pasteSignature(body:Element){
       return [el.tagName,cell.rowSpan,cell.colSpan,cell.getAttribute('align'),text(el)]
     }
     return [el.tagName,el.tagName==='PRE'?el.textContent.replace(/\n$/,''):text(el)]
-  })])
-  return {structure,links}
+  })
+  return {lines:articleLines(body),emphasis,anchors,captions,blocks,links}
+}
+
+// Report only the position, never article text or private image/link URLs.
+function pasteDifference(expected:ReturnType<typeof pasteSignature>,actual:ReturnType<typeof pasteSignature>){
+  function first(a:unknown[],b:unknown[]){
+    for(let i=0;i<Math.max(a.length,b.length);i++){
+      if(a[i]!==b[i]&&JSON.stringify(a[i])!==JSON.stringify(b[i]))return i
+    }
+    return -1
+  }
+  const caption=first(expected.captions,actual.captions)
+  if(caption>=0)return '第 '+(caption+1)+' 张图片的说明'
+  const line=first(expected.lines,actual.lines)
+  if(line>=0)return '正文第 '+(line+1)+' 行附近的文字或图片位置'
+  const block=first(expected.blocks,actual.blocks)
+  if(block>=0){
+    const tag=String((expected.blocks[block]??actual.blocks[block])[0])
+    const label:Record<string,string>={OL:'有序列表',UL:'无序列表',LI:'列表项',PRE:'代码块',BLOCKQUOTE:'引用',
+      TABLE:'表格',TR:'表格行',TH:'表头单元格',TD:'表格单元格'}
+    const index=expected.blocks.slice(0,block).filter(row=>row[0]===tag).length+1
+    return '第 '+index+' 个'+(label[tag]??tag+' 标题')
+  }
+  const style=first(expected.emphasis,actual.emphasis)
+  if(style>=0)return '第 '+(style+1)+' 处行内格式'
+  const anchor=first(expected.anchors,actual.anchors)
+  if(anchor>=0)return '第 '+(anchor+1)+' 个页内锚点'
+  // Allow extra GFM auto-links without losing or moving an existing link.
+  let index=0
+  for(const [start,link] of expected.links){
+    index++
+    const found=actual.links.get(start)
+    if(found?.end!==link.end||found.href!==link.href)return '第 '+index+' 个链接'
+  }
 }
 
 function verifiedMarkdown(clean:string,source:string){
   const expected=pasteSignature(cleanBodyElement(clean))
-  const matches=(value:string)=>{
-    const actual=pasteSignature(renderMarkdownElement(value,new Map()))
-    if(actual.structure!==expected.structure)return false
-    // Allow GFM to linkify additional bare URLs, but don't let a repeated
-    // label hide a discarded destination or one attached to the wrong run.
-    for(const [start,link] of expected.links){
-      const found=actual.links.get(start)
-      if(found?.end!==link.end||found.href!==link.href)return false
-    }
-    return true
-  }
-  if(matches(source))return source
+  const difference=(value:string)=>pasteDifference(expected,pasteSignature(renderMarkdownElement(value,new Map())))
+  const problem=difference(source)
+  if(!problem)return source
   // Text such as a literal <tag>, ~~ or a pipe-separated line can be
   // mistaken for markup. Escape punctuation in text runs only on retry.
   const body=cleanBodyElement(clean)
@@ -521,7 +576,7 @@ function verifiedMarkdown(clean:string,source:string){
   if(emphasis.length){
     for(const el of emphasis)if(!el.closest('table,details,u,del,sup,sub'))el.setAttribute('data-linkgo-emphasis','')
     const formatted=converter.turndown(body.innerHTML)
-    if(matches(formatted))return formatted
+    if(!difference(formatted))return formatted
   }
   const walker=document.createTreeWalker(body,NodeFilter.SHOW_TEXT)
   const prefix='LGCHAR'+crypto.randomUUID().replaceAll('-','')
@@ -531,8 +586,8 @@ function verifiedMarkdown(clean:string,source:string){
       node.data=node.data.replace(/[!-/:-@[-\x60{-~]/g,x=>prefix+x.charCodeAt(0)+'Z')
   }
   const retry=converter.turndown(body.innerHTML).replace(new RegExp(prefix+'(\\d+)Z','g'),'&#$1;')
-  if(matches(retry))return retry
-  throw Error('粘贴内容的文字、排版、链接或图片位置未能完整还原，请分段粘贴或导入原文件。')
+  if(!difference(retry))return retry
+  throw Error(problem+'未能完整还原，请检查原文对应位置后重试。')
 }
 
 export function pastedMarkdown(html:string|HTMLTemplateElement,sourceUrl?:string,plainText?:string,verify=false){
@@ -763,6 +818,71 @@ export function distributionMarkdown(source:string|undefined,html:string|HTMLTem
   return replacePictures(source,plan,images)
 }
 
+// Old Notion imports can contain a full editor subtree in every cell. Work
+// after replacing image URLs, on the outgoing copy only. A pipe table has
+// exactly one header row and cannot express spans or multiple paragraphs.
+function deliveryTable(html:string){
+  if(/<(?:caption|colgroup|tfoot)\b/i.test(html))return html
+  const root=cleanBodyElement(html)
+  const table=root.querySelector('table')
+  if(!table||root.firstElementChild!==table||root.childElementCount!==1||table.querySelector('table'))return html
+  const notion=table.querySelector('.notion-table-cell')
+  if(notion)unwrapNotionCells(table)
+  const multiline=table.querySelector('pre,br,ol,ul,details,h1,h2,h3,h4,h5,h6')
+  const markdown=!multiline&&plainTableMarkdown(table,cell=>{
+    // Preserve TeX delimiters and commands rather than escaping them as prose.
+    if(hasFormula(cell.innerHTML))return pastedMarkdown(cell.innerHTML)
+    if(!cell.childElementCount)return converter.escape(escapeHtml(cell.textContent)).replaceAll('~','\\~')
+    return converter.turndown(cell)
+  })
+  if(markdown){
+    const copy=renderMarkdownElement(markdown,new Map())
+    const sent=copy.querySelector('table')
+    // A literal pipe, link, or piece of code can change meaning in a cell.
+    // Validate each candidate independently so a complex neighbour stays intact.
+    if(sent&&copy.childElementCount===1&&tableContents(table)===tableContents(sent)&&
+      !pasteDifference(pasteSignature(table.cloneNode(true) as Element),pasteSignature(sent)))return markdown
+  }
+  // Even a merged Notion table can shed its empty editor handles.
+  if(notion){
+    const compact=table.outerHTML.replace(/\r?\n/g,'&#10;')
+    if(compact.length<html.length)return compact
+  }
+  return html
+}
+
+export function compactDeliveryTables(source:string){
+  if(!/<table[\s>]/i.test(source))return source
+  const parts:string[]=[]
+  let cursor=0
+  // Lezer splits on LF. Keep source offsets stable on Windows blank lines.
+  const input=source.replace(/\r(?=\n)/g,' ')
+  markdownParser.parse(input).iterate({enter({name,node,from,to}){
+    if(name!=='HTMLBlock'||node.parent?.name!=='Document'||from&&source[from-1]!=='\n')return
+    const block=source.slice(from,to)
+    if(!/^<table[\s>]/i.test(block))return
+    const tables:string[]=[]
+    let end=0
+    for(const match of block.matchAll(/<table(?=[\s>])[\s\S]*?<\/table\s*>/gi)){
+      if(block.slice(end,match.index).trim()||/<table[\s>]/i.test(match[0].slice(1)))return
+      tables.push(match[0])
+      end=match.index+match[0].length
+    }
+    if(block.slice(end).trim())return
+    const converted=tables.map(deliveryTable)
+    if(converted.every((value,i)=>value===tables[i]))return
+    const before=source.slice(cursor,from)
+    parts.push(before)
+    // Unlike HTML, a Markdown table cannot interrupt the preceding paragraph.
+    const eol=before.endsWith('\r\n')||source[to-1]==='\r'?'\r\n':'\n'
+    if(before.trim()&&!/\n\s*\n$/.test(before))parts.push(eol)
+    parts.push(converted.join('\n\n').replace(/\r?\n/g,eol))
+    if(source[to-1]==='\r')parts.push('\r')
+    cursor=to
+  }})
+  return cursor?parts.join('')+source.slice(cursor):source
+}
+
 // Raw HTML has no Markdown math tokens. Find its exact position in the
 // original render before reading the corresponding converted block. A GFM
 // table or fenced HTML example earlier in the document must not shift it.
@@ -801,17 +921,10 @@ function spliceHtmlMath(source:string,converted:DocumentFragment){
   return parts.join('')+source.slice(cursor)
 }
 
-// OSC's Markdown preview leaves TeX delimiters visible. Splice only the math
-// tokens that were rendered, retaining fenced code, tables and list syntax.
-export function renderedMathMarkdown(markdown:string|undefined,html:string){
-  if(markdown===undefined)return distributionMarkdown(undefined,html)
-  const template=clipboardTemplate(html)
-  const source=spliceHtmlMath(markdown,template.content)
-  if(source===undefined)return distributionMarkdown(undefined,html)
-  const replacements=Array.from(template.content.querySelectorAll('span.article-formula'))
-  if(!replacements.length)return distributionMarkdown(source,html)
+// Keep formula offsets in the original Markdown, excluding literal examples.
+export function* markdownFormulaRanges(source:string,tree=markdownParser.parse(source)){
   const protectedRanges:{from:number,to:number}[]=[]
-  markdownParser.parse(source).iterate({enter(node){
+  tree.iterate({enter(node){
     // Marked unescapes square brackets in a link label before tokenizing
     // its contents. A citation like [\[1\]](#note) is not display math.
     let linkBracket=false
@@ -820,13 +933,12 @@ export function renderedMathMarkdown(markdown:string|undefined,html:string){
         if(parent.name==='Link'){linkBracket=true;break}
       }
     }
-    if(['FencedCode','CodeBlock','InlineCode','URL','LinkTitle','Image','LinkReference','HTMLBlock','CommentBlock'].includes(node.name)||
+    if(['FencedCode','CodeBlock','InlineCode','URL','LinkTitle','Image','LinkReference','HTMLBlock','HTMLTag','CommentBlock','Comment'].includes(node.name)||
       linkBracket){
       protectedRanges.push({from:node.from,to:node.to})
       return false
     }
   }})
-  const parts:string[]=[]
   // A dollar sign in a code sample or link cannot pair with a delimiter
   // outside it. Skipping the match afterwards would consume the next token.
   function* expressions(raw:string){
@@ -840,7 +952,6 @@ export function renderedMathMarkdown(markdown:string|undefined,html:string){
       begin=to
     }
   }
-  let cursor=0,index=0
   // Keep offsets while masking escaped dollars. Splitting a range at a
   // currency sign inside \text{...} would split the formula itself.
   const searchable=source.includes('\\$')?source.replace(/\\[\\$]/g,s=>s==='\\$'?'..':s):source
@@ -848,9 +959,28 @@ export function renderedMathMarkdown(markdown:string|undefined,html:string){
     let unescaped=start
     while(unescaped>0&&source[unescaped-1]==='\\')unescaped--
     if((start-unescaped)%2)continue
+    yield {start,length}
+  }
+}
+
+// OSC's Markdown preview leaves TeX delimiters visible. Splice only the math
+// tokens that were rendered, retaining fenced code, tables and list syntax.
+export function renderedMathMarkdown(markdown:string|undefined,html:string){
+  if(markdown===undefined)return distributionMarkdown(undefined,html)
+  const template=clipboardTemplate(html)
+  const source=spliceHtmlMath(markdown,template.content)
+  if(source===undefined)return distributionMarkdown(undefined,html)
+  const replacements=Array.from(template.content.querySelectorAll('span.article-formula'))
+  if(!replacements.length)return distributionMarkdown(source,html)
+  const parts:string[]=[]
+  let cursor=0,index=0
+  for(const {start,length} of markdownFormulaRanges(source)){
     const span=replacements[index++]
     if(!span)return pastedMarkdown(html,undefined,undefined,true)
     const image=span.querySelector('img')
+    // A native Markdown destination may only need the fragile displays
+    // replaced. Keep untouched inline TeX and its original delimiters.
+    if(!image&&span.textContent===source.slice(start,start+length))continue
     const text=image?'![数学公式]('+image.getAttribute('src')+')':Array.from(span.childNodes,node=>{
       // Only keep script tags generated by the formula renderer.
       const literal=(node.textContent||'').replace(/[&<>\\|*_~\[\]\x60$]/g,c=>'&#'+c.charCodeAt(0)+';')

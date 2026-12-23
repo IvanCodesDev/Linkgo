@@ -208,9 +208,16 @@ function unwrapNotionCell(cell:HTMLTableCellElement){
   cell.replaceChildren(...leaf.childNodes)
 }
 
+export function unwrapNotionCells(root:ParentNode){
+  for(const box of root.querySelectorAll('td > div.notion-table-cell,th > div.notion-table-cell')){
+    unwrapNotionCell(box.parentElement as HTMLTableCellElement)
+  }
+}
+
 // Pipe tables can express only a single header and uniform column alignment.
-// Keep rich content, author-defined spans and ambiguous Markdown as HTML.
-export function plainTableMarkdown(table:HTMLTableElement){
+// Clipboard import stays conservative. Delivery can supply an inline writer
+// when it also checks that the rendered cells still match the source.
+export function plainTableMarkdown(table:HTMLTableElement,renderInline?:(cell:HTMLTableCellElement)=>string){
   if(table.id||table.tBodies.length!==1||table.tHead&&table.tHead.rows.length!==1||
     table.querySelector('caption,colgroup,tfoot,table,[id],[rowspan],[colspan]')||
     table.parentElement?.closest('table,details,li,blockquote,pre,code'))return
@@ -224,10 +231,13 @@ export function plainTableMarkdown(table:HTMLTableElement){
     if(row.cells.length!==width)return
     const values:string[]=[]
     for(const [j,cell] of Array.from(row.cells).entries()){
-      if(cell.tagName!==(i?'TD':'TH')||cell.childElementCount||
-        (cell.getAttribute('align')||'')!==aligns[j])return
-      const value=cell.textContent.trim()
-      if(/[\r\n\\*_\x60~$<&>\[\]]|LINKGOMATH|https?:|www\.|@/i.test(value))return
+      if(cell.tagName!==(i?'TD':'TH')||(cell.getAttribute('align')||'')!==aligns[j])return
+      let value=cell.textContent.trim()
+      if(cell.childElementCount||/[\r\n\\*_\x60~$<&>\[\]]|LINKGOMATH|https?:|www\.|@/i.test(value)){
+        if(!renderInline)return
+        value=renderInline(cell).trim()
+        if(/[\r\n]/.test(value))return
+      }
       values.push(value.replaceAll('|','\\|'))
     }
     lines.push('| '+values.join(' | ')+' |')
