@@ -49,6 +49,35 @@ globalThis.caches={
 const open=()=>openWorkspace(()=>({active:'a',drafts:[initial]}),cleanBody)
 const editor=await open()
 const render=createEditorRenderer()
+// Compare the same highlighted document with and without paragraph reuse.
+// Changing an unused image binding forces cleanup without changing the HTML.
+function measureParagraphEdits(){
+  const cached=createEditorRenderer(),full=createEditorRenderer()
+  const stable=new Map([['unused','0']])
+  const sample=[],baseline=[]
+  for(let i=0;i<25;i++){
+    const markdown=source.replace('第 13 节','第 13 节\n\n本次记录 '+i+' 的测量结果。')
+    let a
+    const read=(fn,images,times)=>{
+      const start=performance.now()
+      const html=fn(markdown,images)
+      if(i>0)times.push(performance.now()-start)
+      return html
+    }
+    const changed=new Map([['unused',String(i)]])
+    if(i%2===0)a=read(cached,stable,sample)
+    const b=read(full,changed,baseline)
+    if(i%2===1)a=read(cached,stable,sample)
+    assert.ok(a===b&&a.includes('本次记录 '+i+' 的测量结果。'),'paragraph edit must match a complete render')
+  }
+  function median(values){
+    values.sort((a,b)=>a-b)
+    const middle=values.length/2
+    return Number(((values[middle-1]+values[middle])/2).toFixed(2))
+  }
+  console.log({paragraphEdits:sample.length,characters:source.length,medianMs:{reuse:median(sample),full:median(baseline)}})
+}
+measureParagraphEdits()
 const now=Date.now()
 // Report cold startup separately. These timings cover conversion and cleanup,
 // not browser layout, file access or IndexedDB commits.
