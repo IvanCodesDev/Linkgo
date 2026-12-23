@@ -86,7 +86,13 @@ h2 { font-size: 18px; font-weight: 620 }
 .previous-platform { display:flex;align-items:baseline;gap:12px;flex-wrap:wrap }
 .previous-platform small { font-size:12px;color:#607487 }
 .previous-task a { color:#276fa8;white-space:nowrap;text-decoration:none }
+.picture-scan progress { display:block; width:100%; height:8px; accent-color:#08b6ed; margin:8px 0 16px }
+.picture-scan .modal-head h2 { font-size:18px; margin:0 }
+.picture-scan .modal-head span { font-size:14px; font-variant-numeric:tabular-nums }
 .duplicate .primary { width:100%;margin-top:10px }
+.inspect-delivery { color:#236797; font-size:13px; padding:10px 0 0; line-height:1.6; text-align:center }
+.inspect-delivery:disabled { opacity:.6 }
+.inspect-delivery + .primary { margin-top:10px }
 .doc-locations { width:min(440px,92vw); max-height:85vh; overflow:auto }
 .doc-locations .primary:disabled { opacity:.45; cursor:default }
 .doc-locations .muted,.doc-place p { font-size:13px; line-height:1.7; margin:10px 0 }

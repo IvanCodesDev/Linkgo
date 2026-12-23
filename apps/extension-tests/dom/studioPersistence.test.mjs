@@ -484,6 +484,22 @@ test('only destinations receiving different text need a new delivery, without lo
   assert.ok((await reserveDelivery(copy,['juejin','csdn','wechat'])).task)
 })
 
+test('Obsidian duplicate detection retains YAML line breaks across legacy, custom and mixed destinations',async t=>{
+  reset(t)
+  const note={...draft,excerpt:'示例\n第二行',destinations:{obsidian:{id:'vault',account:'me'}}}
+  const flat={...note,excerpt:'示例 第二行'}
+  const {task}=await reserveDelivery(note,['obsidian','aliyun'])
+  assert.deepEqual((await reserveDelivery(flat,['obsidian','aliyun'])).existing.map(e=>e.platform),['aliyun'])
+  assert.equal((await reserveDelivery({...flat,variants:{obsidian:{excerpt:' 示例\n第二行 '}}},['obsidian'])).existing[0].id,task.id)
+  assert.ok((await reserveDelivery(flat,['obsidian'])).task)
+  globalThis.indexedDB=new IDBFactory()
+  delete task.excerptHashes.description
+  await saveTask(task)
+  assert.equal((await reserveDelivery(note,['obsidian'])).existing[0].id,task.id)
+  assert.ok((await reserveDelivery(flat,['obsidian'])).task)
+  assert.doesNotMatch(JSON.stringify((await readHistoryPage(1)).rows),/第二行/)
+})
+
 test('document duplicate matching ignores the intro but still requires the same account, folder and parent',async t=>{
   reset(t)
   for(const platform of ['feishu','yuque']){
@@ -1129,6 +1145,33 @@ test('local versions cap history, preserve the live draft and reject stale windo
   assert.equal(ws.drafts[0].title,'标题14')
   await ws.commit([],'','a')
   await assert.rejects(ws.readVersion('a',history[1].revision),DraftConflict)
+})
+
+test('large article reservations reuse the body across summary overrides and equal title/cover variants',async t=>{
+  reset(t)
+  const body='<p>'+'示例'.repeat(150000)+'</p>'
+  const variants={
+    juejin:{excerpt:'掘金简介'},
+    csdn:{excerpt:'CSDN 简介'},
+    wechat:{title:'另一个标题',cover:'',excerpt:'微信简介'},
+    tencent:{title:'另一个标题',cover:'',excerpt:'腾讯简介'},
+    huawei:{title:'另一个标题'}
+  }
+  const article={...draft,body,variants}
+  const platforms=Object.keys(variants)
+  const original=crypto.subtle.digest.bind(crypto.subtle)
+  let largeCalls=0
+  t.mock.method(crypto.subtle,'digest',(...args)=>{
+    if(args[1].byteLength>500000)largeCalls++
+    return original(...args)
+  })
+  const {task}=await reserveDelivery(article,platforms)
+  assert.equal(largeCalls,3)
+  assert.equal(task.variantKeys.length,5)
+  const match=await reserveDelivery({...draft,body,title:'另一个标题',excerpt:'腾讯简介',cover:undefined},platforms)
+  assert.deepEqual(match.existing.map(item=>item.platform),['tencent'])
+  const general=await reserveDelivery({...draft,body,excerpt:'掘金简介'},platforms)
+  assert.deepEqual(general.existing.map(item=>item.platform),['juejin'])
 })
 
 test('duplicate reservations compare effective title, excerpt and cover per target across drafts',async t=>{
