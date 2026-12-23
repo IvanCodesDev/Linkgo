@@ -1,0 +1,9 @@
+{
+  "id": "linkgo",
+  "name": "LinkGo",
+  "version": "1.0.0",
+  "minAppVersion": "1.5.0",
+  "description": "发送当前笔记、配图、简介和封面到本机 LinkGo 文章编辑器，选择平台并检查分发内容。",
+  "author": "LinkGo",
+  "isDesktopOnly": true
+}

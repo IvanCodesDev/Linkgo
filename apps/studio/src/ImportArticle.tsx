@@ -7,6 +7,20 @@ import {notionRelay} from './notionRelay'
 import {useDistribution} from './useDistribution'
 
 type Relay=ReturnType<typeof notionRelay>
+function ObsidianReview({article}:{article:Draft}){
+  const {inspect,dialog,busy,error}=useDistribution(article)
+  const started=useRef(false)
+  useEffect(()=>{
+    if(!started.current){started.current=true;void inspect(article)}
+  },[article])
+  return <main><section className="sheet workflow"><h2>{article.title}</h2>
+    <p role="status">{error||(busy?'正在检查笔记和图片…':'笔记已导入，请核对本次分发设置。')}</p>
+    <footer><a href={'#editor/'+article.id}>返回编辑</a>
+      <button className="action-btn" disabled={busy} onClick={()=>inspect(article)}>分发前检查</button></footer>
+    {dialog}
+  </section></main>
+}
+
 export function NotionSend({article,relay}:{article:Draft,relay:Relay}){
   const {start,dialog,busy,error}=useDistribution(article,undefined,false,{onTask:id=>{relay.taskId=id}})
   const started=useRef(false)
@@ -42,6 +56,7 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
   const [error,setError]=useState('')
   const [attempt,setAttempt]=useState(0)
   const [pending,setPending]=useState<{article:Draft,relay:Relay}>()
+  const [review,setReview]=useState<Draft>()
   const images=useRef(new Map<string,string>())
   const saved=useRef(onSaved)
   saved.current=onSaved
@@ -54,6 +69,21 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
       relay?.update({message})
     }
     async function run(){
+      if(ticket.startsWith('obsidian-')){
+        const key=ticket.slice('obsidian-'.length)
+        const previous=workspace.drafts.find(d=>d.id==='source-'+key&&d.source?.platform==='obsidian')
+        if(previous){location.replace('#editor/'+previous.id);return}
+        const {receiveObsidian}=await import('./obsidianTransfer')
+        const note=await receiveObsidian(key,signal,progress)
+        signal.throwIfAborted()
+        setTitle(note.title)
+        const article=await workspace.importDraft(note,signal)
+        signal.throwIfAborted()
+        saved.current(article)
+        if(note.targets.length)setReview({...note,id:article.id})
+        else location.replace('#editor/'+article.id)
+        return
+      }
       if(!/^[a-f0-9-]{36}$/.test(ticket))throw new Error('导入链接无效，请从原文重新打开 LinkGo')
       const id='source-'+ticket
       let article=workspace.drafts.find(d=>d.id===id)
@@ -100,6 +130,7 @@ export function ImportArticle({ticket,workspace,onSaved}:Props){
     return ()=>{controller.abort();if(!relay?.taskId)relay?.close()}
   },[attempt,ticket,workspace])
   if(pending)return <NotionSend {...pending}/>
+  if(review)return <ObsidianReview article={review}/>
   return <main><div className="workspace-head"><h1>导入文章</h1></div>
     <section className="sheet workflow">
       <h2>{title||'读取文章'}</h2>

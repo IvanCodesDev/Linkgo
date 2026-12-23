@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto'
 import {extname} from 'node:path'
 import sourceImages from '../apps/studio/scripts/sourceImages.mjs'
 import {createBroker} from '../apps/studio/scripts/feishuAuth.mjs'
+import {endpoint,obsidianInbox} from '../apps/studio/scripts/obsidian.mjs'
 
 const mime={
   '.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8',
@@ -31,6 +32,7 @@ export function loadAssets(root,files){
 
 export function localServer(assets,studio,env=process.env){
   const routes=new Map()
+  if(studio)routes.set(endpoint,obsidianInbox())
   if(studio)sourceImages.configureServer({middlewares:{use:(path,fn)=>routes.set(path,fn)}})
   const broker=studio&&createBroker({env})
   return createServer(async(req,res)=>{

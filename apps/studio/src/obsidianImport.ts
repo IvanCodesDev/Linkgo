@@ -65,11 +65,11 @@ function vaultImages(note:File,files:File[],supplements:Map<string,File>){
   return {find,relative,index,ambiguous}
 }
 
-export async function inspectFolderMarkdown(file:File,selection:File[],supplements=new Map<string,File>(),signal?:AbortSignal){
+export async function inspectFolderMarkdown(file:File,selection:File[],supplements=new Map<string,File>(),signal?:AbortSignal,fromPlugin=false){
   const source=await readMarkdownFile(file,signal)
   const pathToNote=localName(file)
   // Only consult file names. A neighbouring vault must not affect unrelated articles.
-  const inVault=selection.some(item=>{
+  const inVault=fromPlugin||selection.some(item=>{
     const name=localName(item)
     const marker=name.indexOf('/.obsidian/')
     return marker>=0&&pathToNote.startsWith(name.slice(0,marker+1))

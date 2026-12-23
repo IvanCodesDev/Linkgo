@@ -54,7 +54,7 @@ def main():
             files[f"apps/{app}/dist/{name}"] = payload
             manifest[app][name] = sha256(payload).hexdigest()
     for name in ("scripts/serve-beta.mjs", "apps/studio/scripts/sourceImages.mjs", "apps/studio/scripts/clipboardCdn.mjs",
-                 "apps/studio/scripts/feishuAuth.mjs"):
+                 "apps/studio/scripts/feishuAuth.mjs", "apps/studio/scripts/obsidian.mjs"):
         files[name] = read(ROOT / name)
     for name, payload in extension.items():
         files["apps/extension/" + name] = payload
