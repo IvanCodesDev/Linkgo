@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {uploadCache,pruneUploadCache,verifyDraftAccount,imageDigest} from '../extension/uploadCache.js'
+import {mediaLinkReady,uploadCache,pruneUploadCache,verifyDraftAccount,imageDigest} from '../extension/uploadCache.js'
 import {communityDraft} from '../extension/communityDraft.js'
 import {aliyunDraft} from '../extension/aliyunDraft.js'
 import {primebotDraft} from '../extension/primebotDraft.js'
@@ -19,6 +19,22 @@ function setup(t){
   t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
   return records
 }
+
+test('private CDN links check every original and delivery deadline and never cache signed parameters',async t=>{
+  const db=setup(t)
+  const now=1800000000
+  t.mock.method(Date,'now',()=>now*1000)
+  const read=query=>mediaLinkReady(new URL('https://cdn.example/photo?'+query))
+  assert.equal(read('x-orig-expires=1800000061'),true)
+  for(const tail of ['x-orig-expires=1','X-Orig-Expires=1800000060','x-orig-expires=','x-orig-expires=1y','q-sign-time=1;1800000005','expires='+'9'.repeat(500)]){
+    assert.equal(read('x-expires=1900000000&'+tail),false,tail)
+  }
+  const cache=await uploadCache('huawei','test','owner')
+  for(const key of ['x-orig-sign','x-orig-authkey']){
+    await cache.use(key,async()=>({url:'https://cdn.example/picture?'+key+'=private-placeholder'}))
+  }
+  assert.doesNotMatch(JSON.stringify(db),/private-placeholder/)
+})
 
 test('upload cache scopes committed media to the same account, platform, job, role and image bytes',async t=>{
   const db=setup(t)
@@ -327,6 +343,32 @@ test('Tencent verifies each checkpoint before skipping it, even when image count
   account='other'
   await assert.rejects(run('adc'),/账号已切换/)
   assert.equal(attempts.length,5)
+})
+
+test('51CTO renews only the expired photo on retry and never writes an expired link',async t=>{
+  setup(t)
+  let now=1800000000000,uploads=0,saves=0
+  t.mock.method(Date,'now',()=>now)
+  globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,YQ==';this.onload()}}
+  chrome.tabs={create:async()=>({id:1}),get:async()=>({url:'https://blog.51cto.com/blogger/publish'}),remove:async()=>{}}
+  chrome.scripting={async executeScript({func,args}){
+    if(func.name==='readCtoBlock')return [{result:null}]
+    if(args[0]==='ready')return [{result:{ready:true,account:'35'}}]
+    if(args[0]==='save'){
+      saves++
+      assert.equal(args[2],'https://s2.51cto.com/3.png https://s2.51cto.com/2.png')
+      return [{result:{url:'https://blog.51cto.com/blogger/draft/7812'}}]
+    }
+    if(++uploads===2)now+=90000
+    return [{result:{url:'https://s2.51cto.com/'+uploads+'.png'+(uploads===1?'?Expires=1800000100':'')}}]
+  }}
+  const images=['picA','picB'].map(marker=>({marker,source:'data:image/png;base64,AA=='}))
+  const send=()=>communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'picA picB'},()=>{})
+  await assert.rejects(send(),/1\/2 张图片链接已过期/)
+  assert.equal(saves,0)
+  await send()
+  assert.equal(saves,1)
+  assert.equal(uploads,3)
 })
 
 test('51CTO uses confirmed image addresses only when the same author resumes',async t=>{

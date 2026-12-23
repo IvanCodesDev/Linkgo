@@ -55,25 +55,28 @@ export async function verifyDraftAccount(platform,taskId,read){
 export function mediaLinkReady(url){
   const now=Date.now()/1000
   for(const [key,value] of url.searchParams){
-    if(/^(?:x-)?expires$/i.test(key)){
-      if(!/^\d+$/.test(value)||Number(value)<=now+60)return false
+    if(/^(?:x-(?:orig-)?)?expires$/i.test(key)){
+      if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=now+60)return false
     }else if(/^q-(?:key|sign)-time$/i.test(key)){
       if(!/^\d+;\d+$/.test(value))return false
       const [from,to]=value.split(';').map(Number)
-      if(from>now+60||from>=to||to<=now+60)return false
+      if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from>now+60||from>=to||to<=now+60)return false
     }
   }
   return true
 }
 
 function reusable(image,platform){
+  if(platform==='notion')return typeof image?.fileId==='string'&&
+    /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(image.fileId)&&
+    Number.isFinite(image.expiresAt)&&image.expiresAt>Date.now()+60000
   if(platform==='googledev')return /^upload:\/\/[a-z0-9_-]+\.(?:jpe?g|gif|png|webp)$/i.test(image?.url)
   try{
     const url=new URL(image.url)
     if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.href.length>4096)return false
     // Never persist signed upload requests or private session parameters.
     for(const name of url.searchParams.keys()){
-      if(/token|credential|signature|authorization|accesskey|secret|^sign$|^auth_key$/i.test(name))return false
+      if(/token|credential|signature|authorization|accesskey|secret|^(?:x-orig-)?sign$|^x-orig-authkey$|^auth_key$/i.test(name))return false
     }
     return mediaLinkReady(url)
   }catch{return false}
@@ -103,7 +106,7 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false){
     const result=await upload()
     if(!reusable(result,platform))return result
     const {url,uri,width,height,fileId}=result
-    record.entries[id]={url,uri,width,height,fileId}
+    record.entries[id]=platform==='notion'?{fileId,expiresAt:result.expiresAt}:{url,uri,width,height,fileId}
     if(cleared)return result
     record.times??={}
     record.times[id]=record.updatedAt=Date.now()

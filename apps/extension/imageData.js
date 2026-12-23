@@ -1,3 +1,13 @@
+import {animatedImage,headerLimit} from './imageMetadata.mjs'
+
+async function requireStill(blob){
+  if(blob.type==='image/gif')throw new Error('动图尺寸不符合要求，请调整尺寸后重试')
+  if(/^image\/(?:webp|a?png|avif)$/i.test(blob.type)&&
+    animatedImage(new Uint8Array(await blob.slice(0,headerLimit).arrayBuffer()))){
+    throw new Error('转换图片会丢失动画，请换用平台支持的 GIF 或静态图片')
+  }
+}
+
 // Encode each attempt from the original bitmap. Highly detailed screenshots
 // can exceed the upload budget even after the first JPEG conversion.
 async function fitUpload(blob,{maxBytes,minSide=0,formulaWidth=0}){
@@ -23,26 +33,34 @@ async function fitUpload(blob,{maxBytes,minSide=0,formulaWidth=0}){
 // Only repeat a transient source read, within the original 30 second budget.
 async function readImage(source){
   const signal=AbortSignal.timeout(30000)
-  const read=()=>fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal})
-  if(!/^https:/i.test(source))return read()
-  try{
-    const result=await read()
-    if(![408,502,503,504].includes(result.status)||result.headers?.has?.('retry-after'))return result
-    await result.body?.cancel().catch(()=>{})
-  }catch(error){
-    if(signal.aborted||error.name!=='TypeError')throw error
+  const remote=/^https:/i.test(source)
+  for(let attempt=0;attempt<2;attempt++){
+    const retry=remote&&attempt===0
+    try{
+      const response=await fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal})
+      const delayed=response.headers?.has?.('retry-after')
+      if(!response.ok||response.status===206){
+        await response.body?.cancel().catch(()=>{})
+        if(!retry||delayed||![206,408,502,503,504].includes(response.status))
+          throw new Error('原图读取失败（HTTP '+response.status+'）')
+      }else{
+        // Fetch may succeed and the body stream can still be interrupted.
+        const blob=await response.blob()
+        if(!blob.type.startsWith('image/'))throw new Error('原图地址未返回图片')
+        if(blob.size)return blob
+        if(!retry||delayed)throw new Error('原图为空，请检查图片地址')
+      }
+    }catch(error){
+      if(!retry||signal.aborted||error.name!=='TypeError')throw error
+    }
+    await new Promise(resolve=>setTimeout(resolve,400))
+    signal.throwIfAborted()
   }
-  await new Promise(resolve=>setTimeout(resolve,400))
-  signal.throwIfAborted()
-  return read()
 }
 
 export async function imageData(source,options={}) {
   if (!/^(https:\/\/|data:image\/)/i.test(source)) throw new Error('图片地址无效')
-  const response = await readImage(source)
-  if (!response.ok) throw new Error('原图读取失败（HTTP ' + response.status + '）')
-  let blob = await response.blob()
-  if (!blob.type.startsWith('image/')) throw new Error('原图地址未返回图片')
+  let blob=await readImage(source)
   if(options.minSide||options.formulaWidth||options.maxSide){
     const bitmap=await createImageBitmap(blob)
     try{
@@ -53,7 +71,7 @@ export async function imageData(source,options={}) {
       const width=Math.max(w,options.minSide||0,options.formulaWidth||0)
       const height=Math.max(h,options.minSide||0)
       if(width!==bitmap.width||height!==bitmap.height){
-        if(blob.type==='image/gif')throw new Error('动图尺寸不符合要求，请调整尺寸后重试')
+        await requireStill(blob)
         const canvas=new OffscreenCanvas(width,height)
         const context=canvas.getContext('2d')
         context.fillStyle='#fff'
@@ -64,6 +82,7 @@ export async function imageData(source,options={}) {
     }finally{bitmap.close()}
   }
   if(options.portable&&!/^image\/(?:png|jpeg|gif)$/i.test(blob.type)&&(!options.maxBytes||blob.size<=options.maxBytes)){
+    await requireStill(blob)
     const image=await createImageBitmap(blob)
     try{
       const canvas=new OffscreenCanvas(image.width,image.height)
@@ -75,6 +94,7 @@ export async function imageData(source,options={}) {
   // Padding or converting a compact WebP to PNG can itself exceed the limit.
   // Never flatten an animated GIF to its first frame.
   if(options.maxBytes&&blob.size>options.maxBytes&&blob.type!=='image/gif'){
+    await requireStill(blob)
     blob=await fitUpload(blob,options)
   }
   return new Promise((resolve, reject) => {

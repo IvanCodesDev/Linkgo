@@ -57,3 +57,47 @@ test('animation and small compatible files are never re-encoded',async t=>{
   assert.equal(png.type,'image/png')
   assert.deepEqual(frames,[])
 })
+
+test('a disrupted body, HTTP 206 or empty image retries only the source read with the same deadline',async t=>{
+  fixture(t,[])
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  const headers={'content-type':'image/png'}
+  const read=[]
+  const responses=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{read.push(options.signal);return responses.shift()})
+  for(const first of [
+    {ok:true,blob:async()=>{throw new TypeError('network stream closed')}},
+    new Response('part',{status:206,headers}),new Response('',{headers})
+  ]){
+    responses.push(first,new Response('whole',{headers}))
+    const image=await imageData('https://cdn.example/image.png')
+    assert.equal(await image.text(),'whole')
+    assert.equal(read.at(-1),read.at(-2))
+  }
+  assert.equal(read.length,6)
+  responses.push(new Response('partial',{status:206,headers:{...headers,'retry-after':'60'}}))
+  await assert.rejects(imageData('https://cdn.example/image.png'),/206/)
+  assert.equal(read.length,7)
+  responses.push(new Response('',{headers}),new Response('',{headers}))
+  await assert.rejects(imageData('https://cdn.example/image.png'),/原图为空/)
+  assert.equal(read.length,9)
+})
+
+test('canvas conversion never silently turns WebP, AVIF or APNG animations into one frame',async t=>{
+  const {frames}=fixture(t,[2])
+  const data=(format,hex)=>'data:image/'+format+';base64,'+Buffer.from(hex,'hex').toString('base64')
+  const webp=data('webp','524946462000000057454250565038580a00000002')
+  const avif=data('avif','0000001466747970617669660000000061766973')
+  const png=data('png','89504e470d0a1a0a000000086163544c000000020000000000000000')
+  for(const source of [webp,avif,png]){
+    assert.ok((await imageData(source)).size)
+    await assert.rejects(imageData(source,{maxSide:2000}),/丢失动画/)
+    await assert.rejects(imageData(source,{maxBytes:4}),/丢失动画/)
+  }
+  await assert.rejects(imageData(webp,{portable:true}),/丢失动画/)
+  assert.equal((await imageData(png,{portable:true})).type,'image/png')
+  assert.equal(frames.length,0)
+  const still=data('webp','524946462000000057454250565038580a00000010')
+  assert.equal((await imageData(still,{portable:true})).type,'image/png')
+  assert.equal(frames.length,1)
+})

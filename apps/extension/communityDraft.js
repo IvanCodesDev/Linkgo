@@ -17,11 +17,12 @@ function editAddress(platform,value){
   try{return draftLink(platform,value).url}catch{return}
 }
 
-function reusableTencentImage(value){
+function reusableImage(value,platform){
   if(typeof value!=='string'||!/^https:\/\//i.test(value)||/[\s<>\\]/.test(value))return false
   try{
     const url=new URL(value)
     if(url.username||url.password||url.pathname==='/')return false
+    if(platform==='51cto'&&!/(^|\.)51cto\.com$/i.test(url.hostname))return false
     return mediaLinkReady(url)
   }catch{return false}
 }
@@ -523,7 +524,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     const prior=resume&&(receipt.pendingUrls||receipt.urls)
     if(platform==='tencent'&&Array.isArray(prior)&&Array.isArray(receipt.digests)&&owner===receipt.owner){
       for(const [i,link] of prior.entries()){
-        if(receipt.digests[i]&&reusableTencentImage(link))resolved.set(receipt.digests[i],link)
+        if(receipt.digests[i]&&reusableImage(link))resolved.set(receipt.digests[i],link)
       }
     }
     const startedAt=resume?receipt.startedAt:Date.now()
@@ -538,15 +539,13 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
         digests.push(digest)
         if(platform==='tencent'){
           const cached=resolved.get(digest)
-          if(reusableTencentImage(cached)){
+          if(reusableImage(cached)){
             report(percent,'复用已上传图片 '+position)
             urls.push(cached)
             continue
           }
         }else if(prior?.[i]&&receipt.digests[i]===digest&&owner===receipt.owner){
-          const link=new URL(prior[i])
-          const expires=link.searchParams.get('q-sign-time')?.split(';')[1]
-          if(link.protocol==='https:'&&!link.username&&!link.password&&(!expires||Number(expires)*1000>Date.now()+60000)){
+          if(reusableImage(prior[i],platform)){
             report(percent,'复用已上传图片 '+position)
             urls.push(prior[i])
             continue
@@ -556,7 +555,8 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
         const uploaded=platform==='51cto'?await pageCall(tab,platform,uploadCto,[data,i]):
           await pageCall(tab,platform,markdownForm,[platform,'image','','',data,preferPaste])
         preferPaste=false
-        if(platform==='tencent'&&!reusableTencentImage(uploaded.url))
+        if(platform==='51cto'&&!reusableImage(uploaded.url,platform))throw Error('图片地址无效或已过期，请重试此平台')
+        if(platform==='tencent'&&!reusableImage(uploaded.url))
           throw Object.assign(Error('未取得有效的图片链接'),{code:'TENCENT_IMAGE_TIMEOUT'})
         if(platform==='tencent')resolved.set(digest,uploaded.url)
         urls.push(uploaded.url)
@@ -571,11 +571,15 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     if(platform==='tencent'){
       // A later occurrence may already have refreshed the same photo.
       for(const [i,digest] of digests.entries())urls[i]=resolved.get(digest)
-      const stale=urls.findIndex(url=>!reusableTencentImage(url))
+      const stale=urls.findIndex(url=>!reusableImage(url))
       if(stale>=0){
         failedImage=stale
         throw Object.assign(Error('腾讯云第 '+(stale+1)+'/'+urls.length+' 张图片链接已过期，请重试此平台'),{code:'TENCENT_IMAGE_TIMEOUT'})
       }
+    }
+    if(platform==='51cto'){
+      const stale=urls.findIndex(url=>!reusableImage(url,platform))
+      if(stale>=0)throw Error('51CTO 第 '+(stale+1)+'/'+urls.length+' 张图片链接已过期，尚未提交正文，请重试此平台')
     }
     const body=applyImages(restore(urls))
     await chrome.storage.local.set({[key]:{urls,digests,startedAt,owner,...(platform==='tencent'?{writing:true}:{})}})
