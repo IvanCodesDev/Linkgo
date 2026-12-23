@@ -89,13 +89,26 @@ scene.querySelectorAll(".destination").forEach(card => {
 const masthead = document.querySelector("header");
 const menuToggle = masthead.querySelector(".menu-toggle");
 const navigation = document.getElementById(menuToggle.getAttribute("aria-controls"));
-menuToggle.addEventListener("click", () => {
+menuToggle.addEventListener("click", event => {
   const open = menuToggle.getAttribute("aria-expanded") === "false";
   menuToggle.setAttribute("aria-expanded", String(open));
-  if (open) navigation.querySelector("a").focus({preventScroll:true});
+  if (!open) return;
+  navigation.querySelector(".menu-links").scrollTop = 0;
+  if (event.detail === 0) {
+    navigation.querySelector("a").focus({preventScroll:true});
+  } else {
+    menuToggle.blur();
+  }
 });
 document.addEventListener("click", event => {
-  if (!menuToggle.contains(event.target)) menuToggle.setAttribute("aria-expanded", "false");
+  if (menuToggle.contains(event.target)) return;
+  if (navigation.contains(event.target) && !event.target.closest("a")) return;
+  menuToggle.setAttribute("aria-expanded", "false");
+});
+document.addEventListener("focusin", event => {
+  if (!navigation.contains(event.target) && !menuToggle.contains(event.target)) {
+    menuToggle.setAttribute("aria-expanded", "false");
+  }
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && menuToggle.getAttribute("aria-expanded") === "true") {
@@ -103,7 +116,40 @@ document.addEventListener("keydown", event => {
     menuToggle.focus({preventScroll:true});
   }
 });
-matchMedia("(max-width:750px)").addEventListener("change", () => menuToggle.setAttribute("aria-expanded", "false"));
+const mobile = matchMedia("(max-width:750px)");
+mobile.addEventListener("change", () => menuToggle.setAttribute("aria-expanded", "false"));
+
+// Keep the desktop diagram and the no-script version fully expanded.
+document.querySelectorAll(".platform-group").forEach((group, index) => {
+  const heading = group.querySelector("h3");
+  const label = heading.querySelector("img");
+  const list = group.querySelector("ul");
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  list.id = "platform-list-" + index;
+  toggle.setAttribute("aria-controls", list.id);
+  toggle.append(String(list.children.length));
+  let expanded = index === 0;
+  function updateVisibility() {
+    list.hidden = mobile.matches && !expanded;
+    toggle.setAttribute("aria-expanded", String(expanded));
+  }
+  function renderGroup() {
+    updateVisibility();
+    if (mobile.matches) {
+      toggle.prepend(label);
+      heading.replaceChildren(toggle);
+    } else {
+      heading.replaceChildren(label);
+    }
+  }
+  toggle.addEventListener("click", () => {
+    expanded = !expanded;
+    updateVisibility();
+  });
+  mobile.addEventListener("change", renderGroup);
+  renderGroup();
+});
 const sectionLinks = Array.from(masthead.querySelectorAll('nav a[href^="#"]'));
 const sections = sectionLinks.map(link => document.querySelector(link.hash));
 const underline = masthead.querySelector(".nav-ink");
@@ -119,7 +165,8 @@ function updateSectionNav() {
   if (linkedIndex >= 0 && stops[linkedIndex].top === stops[index].top) index = linkedIndex;
   const start = stops[index];
   const end = stops[index + 1] || start;
-  const travel = Math.min(1, Math.max(0, (scrollY - start.top) / Math.max(1, end.top - start.top)));
+  const distance = end.top - start.top;
+  const travel = distance > 0 ? Math.min(1, Math.max(0, (scrollY - start.top) / distance)) : 0;
   const active = travel >= .5 ? index + 1 : index;
   const progress = reducedMotion.matches ? Math.round(travel) : travel;
   underline.style.setProperty("--ink-offset", (start.offset + (end.offset - start.offset) * progress) + "px");
@@ -152,6 +199,26 @@ window.addEventListener("scroll", updateSectionNav, { passive: true });
 window.addEventListener("hashchange", updateSectionNav);
 reducedMotion.addEventListener("change", updateSectionNav);
 measureSectionNav();
+
+const community = document.getElementById("community-dialog");
+const communityButton = document.querySelector('[aria-controls="community-dialog"]');
+communityButton.addEventListener("click", () => {
+  community.showModal();
+  if (!community.dataset.qr || community.querySelector("img")) return;
+  const message = community.querySelector("p");
+  const qr = new Image();
+  qr.alt = "LinkGo 产品交流群入群二维码";
+  message.textContent = "正在加载二维码…";
+  community.append(qr);
+  qr.onload = () => {
+    message.textContent = "扫码加入产品交流群";
+  };
+  qr.onerror = () => {
+    qr.remove();
+    message.textContent = "二维码加载失败，请稍后重试";
+  };
+  qr.src = community.dataset.qr;
+});
 
 for (const button of document.querySelectorAll(".scene-demo")) {
   let resetTimer;

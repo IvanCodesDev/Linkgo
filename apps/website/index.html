@@ -6,10 +6,14 @@
   <meta name="theme-color" content="#f5f7fa">
   <link rel="icon" type="image/svg+xml" href="assets/linkgo-mark.svg">
   <title>LinkGo · 多平台内容分发</title>
-  <link rel="stylesheet" href="home.css?v=platform-grid-2">
+  <link rel="stylesheet" href="home.css?v=h5-menu">
 </head>
 <body>
-  <svg class="svg-library" aria-hidden="true"><defs><symbol id="gh" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.57.1.78-.25.78-.55v-2.14c-3.18.69-3.85-1.35-3.85-1.35-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.75 1.18 1.75 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.52-2.54-.29-5.21-1.27-5.21-5.65 0-1.25.45-2.27 1.18-3.07-.12-.29-.51-1.45.11-3.02 0 0 .96-.31 3.14 1.17a10.9 10.9 0 0 1 5.72 0c2.18-1.48 3.14-1.17 3.14-1.17.62 1.57.23 2.73.11 3.02.74.8 1.18 1.82 1.18 3.07 0 4.39-2.68 5.35-5.23 5.64.41.36.78 1.05.78 2.12v3.14c0 .31.2.66.79.55A11.4 11.4 0 0 0 12 .8Z"/></symbol></defs></svg>
+  <svg class="svg-library" aria-hidden="true"><defs><symbol id="gh" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.57.1.78-.25.78-.55v-2.14c-3.18.69-3.85-1.35-3.85-1.35-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.75 1.18 1.75 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.52-2.54-.29-5.21-1.27-5.21-5.65 0-1.25.45-2.27 1.18-3.07-.12-.29-.51-1.45.11-3.02 0 0 .96-.31 3.14 1.17a10.9 10.9 0 0 1 5.72 0c2.18-1.48 3.14-1.17 3.14-1.17.62 1.57.23 2.73.11 3.02.74.8 1.18 1.82 1.18 3.07 0 4.39-2.68 5.35-5.23 5.64.41.36.78 1.05.78 2.12v3.14c0 .31.2.66.79.55A11.4 11.4 0 0 0 12 .8Z"/></symbol>
+    <symbol id="next-chevron" viewBox="0 0 24 24">
+      <path d="m4 5 8 7 8-7m-16 9 8 7 8-7" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </defs></svg>
   <header>
       <a href="./" class="brand" aria-label="LinkGo 首页">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 194.78 56" aria-hidden="true"><g id="linkgo-wordmark">
@@ -26,12 +30,20 @@
 </g></svg>
       </a>
       <button class="menu-toggle" type="button" aria-label="导航菜单" aria-expanded="false" aria-controls="primary-nav">
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg>
       </button>
       <nav id="primary-nav" aria-label="主导航">
-        <a class="active" href="#home" aria-current="location">首页<svg class="nav-ink" preserveAspectRatio="none" viewBox="0 0 74 12" aria-hidden="true"><path fill="#ff5539" d="M2 5Q3 2 13 2l12 1 9-2 15 1 13-1q12 1 11 5-1 4-11 4l-16-1-12 1-12-1-12 1Q0 10 2 5Z"/></svg></a>
-        <a href="#features">功能</a><a href="#scenes">使用场景</a><a href="#platforms">支持平台</a>
-        <a href="#how-to">使用方式</a><a href="docs/">文档</a>
+        <div class="menu-links">
+          <a class="active" href="#home" aria-current="location">
+            <span class="desktop-copy">首页</span><img class="mobile-copy" src="assets/menu/home.svg" width="80" height="40" loading="lazy" alt="首页">
+            <svg class="nav-ink" preserveAspectRatio="none" viewBox="0 0 74 12" aria-hidden="true"><path fill="#ff5539" d="M2 5Q3 2 13 2l12 1 9-2 15 1 13-1q12 1 11 5-1 4-11 4l-16-1-12 1-12-1-12 1Q0 10 2 5Z"/></svg>
+          </a>
+          <a href="#features"><span class="desktop-copy">功能</span><img class="mobile-copy" src="assets/menu/features.svg" width="80" height="40" loading="lazy" alt="功能"></a>
+          <a href="#scenes"><span class="desktop-copy">使用场景</span><img class="mobile-copy" src="assets/menu/scenes.svg" width="160" height="40" loading="lazy" alt="使用场景"></a>
+          <a href="#platforms"><span class="desktop-copy">支持平台</span><img class="mobile-copy" src="assets/menu/platforms.svg" width="160" height="40" loading="lazy" alt="支持平台"></a>
+          <a href="#how-to"><span class="desktop-copy">使用方式</span><img class="mobile-copy" src="assets/how-to/heading.svg" width="162" height="40" loading="lazy" alt="使用方式"></a>
+          <a href="docs/"><span class="desktop-copy">文档</span><img class="mobile-copy" src="assets/menu/docs.svg" width="80" height="40" loading="lazy" alt="文档"></a>
+        </div>
       </nav>
       <a class="repo" aria-label="GitHub" href="https://github.com/IvanCodesDev/Linkgo"><svg class="repo-shape" viewBox="0 0 156 50" preserveAspectRatio="none" aria-hidden="true"><path d="M25 1h106a24 24 0 0 1 0 48H25a24 24 0 0 1 0-48Z"/></svg><svg class="gh-icon" aria-hidden="true" viewBox="0 0 24 24"><use href="#gh"/></svg><span>GitHub</span><svg class="repo-arrow" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 16 16 4M6 4h10v10" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
     </header>
@@ -40,7 +52,7 @@
       <h1><img src="assets/headline.svg" alt="多平台内容分发，让创作更高效" width="613" height="208" fetchpriority="high"></h1>
       <p class="intro">文章写一次，正文和图片一起分发。<br>在各平台草稿箱检查后，再发布。</p>
       <div class="actions">
-        <a class="primary" href="install/"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>安装插件</a>
+        <a class="primary" href="install/"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>安装内测版</a>
         <a href="docs/quick-start/">首次使用教程 ↗</a>
       </div>
       <svg class="illustration" viewBox="0 0 784 466" role="group" aria-label="文章分发互动演示，选择平台可预览分发路线">
@@ -78,7 +90,7 @@
     <path id="route-juejin" d="M499 262 Q540 257 575 260"/>
     <path id="route-cloud" d="M491 316 Q510 343 544 354"/>
   </defs>
-  <g>
+  <g class="hero-scene">
     <g fill="url(#coral)"><path id="coral-wash" d="M139 416C115 386 107 341 126 302c17-45 63-81 122-111 75-41 151-52 207-86C513 69 582 12 657 23c89 4 136 91 123 180-5 57-28 119-71 159-45 43-100 54-172 62Z"/></g><use href="#coral-wash" fill="url(#pigment)" class="pigment-overlay"/>
     <path fill="#aed8f7" d="M123 144c-22 0-18-28-4-37q12-8 28-1c8-28 42-34 58-13l5 11c12-12 28-8 40 9 14-4 25 8 28 24-46 7-106 6-155 7Z"/>
     <g fill="#87c7f6"><path id="ground-wash" d="M10 436q20-15 67-20 138-11 276-6c107-12 208-10 284 4 39 7 74 20 90 35-115 2-210 7-341 1-141 1-274 1-376-9Z"/></g>
@@ -89,6 +101,7 @@
       <use href="#grass-left" fill="url(#pigment)"/>
       <path transform="translate(-32 5)" fill="#ffd466" d="M677 433q-15-32-5-26l11 13q-11-37-1-31l10 23q-3-38 5-30l5 27q6-33 13-25l-3 28q17-26 20-17l-12 23q21-14 21-5l-16 24Z"/>
     </g>
+    <g class="writing-desk">
     <g class="character" role="button" tabindex="0" aria-label="和创作者打招呼">
       <title>和创作者打招呼</title>
       <rect x="224" y="7" width="218" height="166" fill="transparent"/>
@@ -123,6 +136,7 @@
         <path d="M181-4c1-8 10-12 21-11 13 0 21 6 21 14v5c-1 6-7 6-9 1l-1-4-1 6c0 6-7 7-8 1l-1-5-1 7c-1 5-7 5-8 0l-1-7-2 5c-2 5-9 4-10-1Z"/>
       </g>
     </g>
+    </g>
     <g class="cat" role="button" tabindex="0" aria-label="摸摸小猫">
       <title>摸摸小猫</title>
       <rect x="71" y="296" width="186" height="130" fill="transparent"/>
@@ -154,11 +168,11 @@
     <g transform="translate(556 318) rotate(-2)"><g class="destination" data-platform="cloud" tabindex="0" role="button" aria-label="演示分发至腾讯云开发者社区"><title>演示分发至腾讯云开发者社区</title><g><path class="card-paper" fill="url(#card-stock)" d="M15 0Q5 1 2 10-1 22 1 62q1 12 14 13l145 -1q14 0 15-14l-1 -47q-1-14-15-13Z"/><image href="assets/tencent-cloud.svg" x="17" y="15" width="140" height="32.31"/><text x="68" y="61" font-size="14">开发者社区</text></g></g></g>
 </svg>
       <span class="sr-only" id="demo-status" role="status"></span>
-      <a class="next-section" href="#features" aria-label="查看核心功能"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 5 8 7 8-7m-16 9 8 7 8-7"/></svg></a>
+      <a class="next-section" href="#features" aria-label="查看核心功能"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#next-chevron"/></svg></a>
     </section>
     <section id="features" class="page capabilities" aria-labelledby="capabilities-title">
       <h2 id="capabilities-title"><img src="assets/features/heading.svg" alt="核心功能" width="283" height="81" loading="lazy" decoding="async"></h2>
-      <p class="capabilities-lead">围绕内容创作与分发，提供高效、简洁的全流程支持。</p>
+      <p class="capabilities-lead"><span class="desktop-copy">围绕内容创作与分发，提供高效、简洁的全流程支持。</span><span class="mobile-copy">从整理图文到分发草稿</span></p>
       <div class="capability-grid">
         <article class="capability">
           <div class="capability-picture"><img class="capability-art" src="assets/features/extract.webp?v=7541a626" alt="" loading="lazy" decoding="async"></div>
@@ -166,21 +180,22 @@
         </article>
         <article class="capability">
           <div class="capability-picture"><img class="capability-art" src="assets/features/images.webp?v=3f73c3f7" alt="" loading="lazy" decoding="async"></div>
-          <div><h3><img src="assets/features/images-title.svg" alt="迁移图片" width="142" height="51" loading="lazy" decoding="async"></h3><p>图片随文上传，保留原位。</p></div>
+          <div><h3><img src="assets/features/images-title.svg" alt="迁移图片" width="142" height="51" loading="lazy" decoding="async"></h3><p>图片随文上传，<span>保留原位。</span></p></div>
         </article>
         <article class="capability">
           <div class="capability-picture"><img class="capability-art" src="assets/features/drafts.webp?v=86101352" alt="" loading="lazy" decoding="async"></div>
-          <div><h3><img src="assets/features/drafts-title.svg" alt="保存草稿" width="142" height="51" loading="lazy" decoding="async"></h3><p>一次选择，各平台分别存稿。</p></div>
+          <div><h3><img src="assets/features/drafts-title.svg" alt="保存草稿" width="142" height="51" loading="lazy" decoding="async"></h3><p>一次选择，<span>各平台分别存稿。</span></p></div>
         </article>
         <article class="capability">
           <div class="capability-picture"><img class="capability-art" src="assets/features/retry.webp?v=7d30a065" alt="" loading="lazy" decoding="async"></div>
-          <div><h3><img src="assets/features/retry-title.svg" alt="失败重试" width="142" height="51" loading="lazy" decoding="async"></h3><p>查看各平台结果，只重试失败项。</p></div>
+          <div><h3><img src="assets/features/retry-title.svg" alt="失败重试" width="142" height="51" loading="lazy" decoding="async"></h3><p><span class="desktop-copy">查看各平台结果，只重试失败项。</span><span class="mobile-copy">只重试失败的平台。</span></p></div>
         </article>
       </div>
+      <a class="next-section" href="#scenes" aria-label="查看使用场景"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#next-chevron"/></svg></a>
     </section>
     <section id="scenes" class="page scenes" aria-labelledby="scenes-heading">
       <h2 id="scenes-heading"><img src="assets/scenes/heading.svg" alt="适用于多种创作场景" width="2061" height="312" loading="lazy" decoding="async"></h2>
-      <p class="scenes-intro">从技术笔记到日常分享，在工作台整理好图文，<br>再分别保存到各个平台。</p>
+      <p class="scenes-intro">从技术笔记到日常分享，在文章编辑器整理好图文，<br>再分别保存到各个平台。</p>
       <svg class="scenes-cord" viewBox="0 0 1558 88" aria-hidden="true">
         <defs>
           <linearGradient id="scene-string" x2="0" y2="1"><stop stop-color="#ffe4ac"/><stop offset=".65" stop-color="#ffc97e"/><stop offset="1" stop-color="#eeb16c"/></linearGradient>
@@ -211,7 +226,7 @@
             </svg>
           </button>
           <h3><img src="assets/scenes/technical-title.svg" alt="技术创作者" width="489" height="105" loading="lazy" decoding="async"></h3>
-          <p><span>用 Markdown 写好技术文章，<br>分发到 CSDN、稀土掘金等社区。</span></p>
+          <p><span class="desktop-copy">用 Markdown 写好技术文章，<br>分发到 CSDN、稀土掘金等社区。</span><span class="mobile-copy">用 Markdown 写作，分发到技术社区。</span></p>
         </article>
         <article class="scene-card individual">
           <button class="scene-demo" type="button" aria-label="个人创作者，演示写下笔记">
@@ -228,7 +243,7 @@
             </svg>
           </button>
           <h3><img src="assets/scenes/individual-title.svg" alt="个人创作者" width="507" height="111" loading="lazy" decoding="async"></h3>
-          <p><span>在文章库中整理图文，<br>随时继续编辑或分发。</span></p>
+          <p><span>在文章库<span class="desktop-copy">中</span>整理图文，<br>随时继续编辑<span class="desktop-copy">或分发</span>。</span></p>
         </article>
         <article class="scene-card team">
           <button class="scene-demo" type="button" aria-label="内容团队，演示协作审核">
@@ -245,13 +260,15 @@
             </svg>
           </button>
           <h3><img src="assets/scenes/team-title.svg" alt="内容团队" width="408" height="105" loading="lazy" decoding="async"></h3>
-          <p><span>将稿件存入飞书或语雀，<br>在文档里邀请同事校对。</span></p>
+          <p><span><span class="desktop-copy">将稿件</span>存入飞书、语雀或 Notion，<br><span class="desktop-copy">在文档里</span>邀请同事校对。</span></p>
         </article>
       </div>
+      <a class="next-section" href="#platforms" aria-label="查看支持平台"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#next-chevron"/></svg></a>
     </section>
     <section id="platforms" class="page platforms" aria-labelledby="platforms-title">
       <div class="platform-diagram">
         <h2 id="platforms-title"><img src="assets/platforms/heading.png" alt="支持平台" width="245" height="61" loading="lazy" decoding="async"></h2>
+        <p class="mobile-copy platform-intro">一站分发到多个内容平台，覆盖创作、资讯、技术与知识工具。</p>
         <div class="platform-hub">
           <div class="platform-root"><svg viewBox="0 0 194.78 56" role="img" aria-label="LinkGo"><use href="#linkgo-wordmark"/></svg></div>
           <img class="platform-friend" src="assets/platforms/peek.svg" alt="" loading="lazy" decoding="async">
@@ -323,45 +340,35 @@
         </div>
       </div>
       <a class="learn" href="platforms/">查看全部平台与限制 →</a>
+      <a class="next-section" href="#how-to" aria-label="查看使用方式"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#next-chevron"/></svg></a>
     </section>
     <section class="page how-to" id="how-to" aria-labelledby="how-to-title">
-      <h2 id="how-to-title">使用方式</h2>
+      <h2 id="how-to-title"><span class="desktop-copy">使用方式</span><img class="mobile-copy" src="assets/how-to/heading.svg" alt="使用方式" width="162" height="40" loading="lazy"></h2>
       <ol class="tour" aria-label="分发步骤示意">
         <li>
           <a href="docs/quick-start/#import">
-            <div class="sample" aria-hidden="true">
-              <div class="paper story"><b>城市散步指南</b>
-                <svg viewBox="0 0 200 54" aria-hidden="true"><rect width="200" height="54" rx="6" fill="#d6efff"/><circle cx="157" cy="17" r="10" fill="#ffd775"/><path d="M0 43Q29 9 62 29T126 31T200 37V54H0Z" fill="#91c6ef"/><path d="M0 48Q50 37 72 41T147 39T200 47V54H0Z" fill="#579dd7"/></svg>
-                <i></i><i></i>
-              </div>
-            </div>
-            <strong>打开原文</strong><span>导入文章，检查正文和图片。</span>
+            <div class="capability-picture"><img src="assets/how-to/edit.webp?v=2" width="1536" height="1024" alt="" loading="lazy" decoding="async"></div>
+            <strong><span class="desktop-copy">编辑或导入原文</span><img class="mobile-copy" src="assets/how-to/edit-title.svg" alt="编辑或导入原文" width="280" height="40" loading="lazy"></strong>
+            <span>在<span class="desktop-copy">文章</span>编辑器写作，或导入已有图文。</span>
           </a>
         </li>
         <li>
           <a href="platforms/">
-            <div class="sample" aria-hidden="true">
-              <div class="paper targets">
-                <span><img src="assets/platforms/wechat.svg" alt="" loading="lazy" decoding="async">微信公众号</span>
-                <span><img src="assets/platforms/csdn.svg" alt="" loading="lazy" decoding="async">CSDN</span>
-                <span><img src="assets/platforms/juejin.svg" alt="" loading="lazy" decoding="async">稀土掘金</span>
-              </div>
-            </div>
-            <strong>选择平台</strong><span>勾选目标，点击「一键分发」。</span>
+            <div class="capability-picture"><img src="assets/how-to/select.webp?v=2" width="1536" height="1024" alt="" loading="lazy" decoding="async"></div>
+            <strong><span class="desktop-copy">选择平台</span><img class="mobile-copy" src="assets/how-to/select-title.svg" alt="选择平台" width="160" height="40" loading="lazy"></strong>
+            <span>勾选目标，点击「一键分发」。</span>
           </a>
         </li>
         <li>
           <a href="docs/quick-start/#recovery">
-            <div class="sample" aria-hidden="true">
-              <div class="paper result"><b>城市散步指南</b><i></i>
-                <span>已建稿</span><em>打开草稿编辑页</em>
-              </div>
-            </div>
-            <strong>检查草稿</strong><span>逐个平台打开草稿，核对后自行发布。</span>
+            <div class="capability-picture"><img src="assets/how-to/review.webp?v=2" width="1536" height="1024" alt="" loading="lazy" decoding="async"></div>
+            <strong><span class="desktop-copy">检查草稿</span><img class="mobile-copy" src="assets/how-to/review-title.svg" alt="检查草稿" width="160" height="40" loading="lazy"></strong>
+            <span><span class="desktop-copy">逐个平台打开草稿，核对后自行发布。</span><span class="mobile-copy">核对各平台草稿，确认后发布。</span></span>
           </a>
         </li>
       </ol>
       <a class="learn" href="docs/quick-start/#example">用示例稿试一次分发 →</a>
+      <a class="next-section" href="#contact" aria-label="查看联系方式"><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#next-chevron"/></svg></a>
     </section>
   </main>
   <footer class="contact-footer" id="contact" aria-labelledby="contact-title">
@@ -378,16 +385,29 @@
       <div class="contact-links">
         <a class="contact-method" href="https://github.com/IvanCodesDev/Linkgo/issues">
           <svg viewBox="0 0 40 32" fill="none" aria-hidden="true"><rect x="1" y="2" width="38" height="28" rx="6" fill="#ffe6a0" stroke="#413727" stroke-width="2"/><path d="m3 6 15 10a4 4 0 0 0 4 0L37 6" stroke="#413727" stroke-width="2" stroke-linecap="round"/></svg>
-          <span>反馈问题<small>GitHub Issues</small></span>
+          <span>反馈问题<small>https://github.com/<wbr>IvanCodesDev/<wbr>Linkgo/<wbr>issues</small></span>
         </a>
         <a class="contact-method github" href="https://github.com/IvanCodesDev/Linkgo">
           <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#gh"/></svg>
-          <span>项目源码<small>IvanCodesDev / Linkgo</small></span>
+          <span>项目源码<small>https://github.com/<wbr>IvanCodesDev/<wbr>Linkgo</small></span>
         </a>
+        <button type="button" class="contact-method" aria-haspopup="dialog" aria-controls="community-dialog">
+          <svg viewBox="0 0 40 40" aria-hidden="true" stroke="#263934" stroke-width="2" stroke-linejoin="round">
+            <path fill="#a1e3ca" d="M27 16c0 6-6 11-13 11l-7 3 1-5C4 23 2 20 2 16 2 10 7 5 15 5s12 5 12 11Z"/>
+            <path fill="#fffdf6" d="M38 23c0 3-2 6-5 8l1 5-6-3c-7 1-14-3-14-10 0-6 5-10 12-10s12 4 12 10Z"/>
+            <path d="M21 23h.1m5 0h.1m5 0h.1" stroke-width="3" stroke-linecap="round"/>
+          </svg>
+          <span>产品交流群<small>查看入群二维码</small></span>
+        </button>
       </div>
     </div>
-    <div class="more-links"><a href="docs/">使用文档</a><a href="changelog/">更新记录</a><a href="privacy/">隐私说明</a></div>
+    <dialog id="community-dialog" aria-labelledby="community-title" data-qr="">
+      <form method="dialog"><button aria-label="关闭" autofocus>×</button></form>
+      <h2 id="community-title">产品交流群</h2>
+      <p role="status">入群二维码暂未开放</p>
+    </dialog>
+    <div class="more-links"><a href="docs/">使用文档</a><a href="changelog/">更新记录 · <span data-extension-version>1.0 Beta</span></a><a href="privacy/">隐私说明</a></div>
   </footer>
-  <script src="home.js?v=load-1214"></script>
+  <script src="home.js?v=h5-menu"></script>
 </body>
 </html>

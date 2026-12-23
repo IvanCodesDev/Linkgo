@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 240">
+  <defs>
+    <linearGradient id="coral" x2=".2" y2="1"><stop stop-color="#ff624b"/><stop offset="1" stop-color="#ff886b"/></linearGradient>
+    <linearGradient id="sky" x2=".7" y2="1"><stop stop-color="#58adfb"/><stop offset="1" stop-color="#8dcfff"/></linearGradient>
+    <linearGradient id="paper" x2="0" y2="1"><stop stop-color="#ffefd5"/><stop offset="1" stop-color="#ffdf9f"/></linearGradient>
+  </defs>
+  <!-- Home -->
+  <path fill="url(#paper)" d="M6 18 20 6l14 12v16q0 3-3 3H9q-3 0-3-3Z"/>
+  <path fill="#ff8b54" d="M15 37V26a5 5 0 0 1 10 0v11Z"/>
+  <path d="M3.5 19 19 5q1-1 2 0l15.5 14" fill="none" stroke="url(#coral)" stroke-width="6" stroke-linecap="round"/>
+  <!-- Layers -->
+  <g transform="translate(0 40)">
+    <path fill="url(#coral)" d="M3 24 17 16q3-2 6 0l14 8q4 4-1 7l-13 7q-3 1-7-1L3 30q-4-3 0-6Z"/>
+    <path fill="#ffe4d9" d="M4 17 20 9l16 8q4 3 0 6l-13 8q-3 1-6 0L4 23q-4-3 0-6Z"/>
+    <path fill="url(#sky)" d="M3 11 17 3q3-2 6 0l14 8q4 3 0 7l-14 8q-3 2-7 0L3 18q-5-3 0-7Z"/>
+  </g>
+  <!-- Creators -->
+  <g transform="translate(0 80)">
+    <path fill="#ffb6b0" d="M1 22C0 15 5 13 9 12 12 3 23 5 24 14S19 28 12 29Q2 30 1 22"/>
+    <path fill="url(#sky)" d="M17 29Q16 21 23 20C28 10 40 14 39 24S30 35 25 35Q18 35 17 29"/>
+    <path stroke="#262021" stroke-width="1.8" stroke-linecap="round" d="M7 18v.5m9-3v.5M24 26v.4m9-3v.3"/>
+    <path stroke="#8c4639" stroke-width="1.3" stroke-linecap="round" fill="none" d="M11 19q2 2 3-1M27 27q2 2 3-1"/>
+    <path stroke="#ff898b" stroke-width="2" stroke-linecap="round" d="M5 21h1m12-3h1m3 11h1m12-3h1"/>
+  </g>
+  <!-- Platforms -->
+  <g transform="translate(0 120)">
+    <rect x="3" y="3" width="15" height="15" rx="4" fill="#ffcc61"/>
+    <rect x="22" y="3" width="15" height="15" rx="4.5" fill="#80c6ff"/>
+    <rect x="3" y="22" width="15" height="15" rx="4.5" fill="#afcf7a"/>
+    <rect x="22" y="22" width="15" height="15" rx="4" fill="#c3a6ee"/>
+  </g>
+  <!-- Paper plane -->
+  <g transform="translate(0 160)">
+    <path fill="url(#sky)" d="M2 18 36 4q3-1 2 2L26 37q-1 2-3 0l-9-11L2 21q-3-1 0-3Z"/>
+    <path fill="#4796e8" d="M13 25 37 5 17 28l-4 7Z"/>
+    <path fill="#3184ce" d="m13 35 4-7 3 4Z"/>
+  </g>
+  <!-- Documentation -->
+  <g transform="translate(0 200)">
+    <path fill="#ffb453" d="M2 9Q11 6 20 13Q29 6 38 9v25q-11-2-18 4-6-5-18-4Z"/>
+    <path fill="url(#paper)" d="M2 6Q13 2 20 9Q28 2 38 6v25q-10-2-18 4-9-6-18-4Z"/>
+    <path fill="none" stroke="#ffb95b" stroke-width="1.6" stroke-linecap="round" d="M20 9v26M7 13q4-1 9 2M7 19q4-1 9 2M7 25q4-1 9 2M24 15q5-3 9-2M24 21q5-3 9-2M24 27q5-3 9-2"/>
+  </g>
+</svg>

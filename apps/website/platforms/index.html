@@ -6,12 +6,23 @@
   <link rel="icon" type="image/svg+xml" href="../assets/linkgo-mark.svg">
   <title>平台与分发方式 · LinkGo</title>
   <link rel="stylesheet" href="../guide.css">
+  <script defer src="../platforms/catalog.js"></script>
 </head>
 <body>
   <main>
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>平台与分发方式</h1>
-    <p>适用于 LinkGo <span data-extension-version>0.6.72</span>。清单按当前扩展的接入情况整理，实际保存还需要对应账号的写作权限。LinkGo 不会自动发布文章。</p>
+    <p>LinkGo <span data-extension-version>1.0 Beta</span> 支持将文章保存为草稿或文档。分发前请确认账号有写作权限，保存后请打开稿件检查。公开发布由你在目标平台完成。</p>
+    <p>第一次使用可以先<a href="../docs/quick-start/#example">试用示例稿</a>。Obsidian 可<a href="../docs/quick-start/#import">导入原稿</a>，也可<a href="../docs/quick-start/#obsidian-delivery">保存本地笔记</a>。</p>
+    <details>
+      <summary>从导入的文章选择目标平台</summary>
+      <p>在「内容确认」页点「选择目标平台」，勾选这次要分发的平台。下图以微信公众号和 CSDN 为例。</p>
+      <figure class="guide-shot">
+        <a href="../assets/guide/targets.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+          <img src="../assets/guide/targets.png" width="1008" height="567" alt="目标设置页已勾选微信公众号和 CSDN，文章图片检查通过" loading="lazy">
+        </a>
+      </figure>
+    </details>
     <section id="filters" hidden aria-label="筛选平台">
       <input type="search" aria-label="搜索平台" placeholder="搜索平台名称" autocomplete="off">
       <div class="choices" role="group" aria-label="平台用途">
@@ -19,7 +30,7 @@
         <button type="button" data-filter="source" aria-pressed="false">原文提取</button>
         <button type="button" data-filter="draft" aria-pressed="false">图文草稿</button>
         <button type="button" data-filter="document" aria-pressed="false">云文档</button>
-        <button type="button" data-filter="other" aria-pressed="false">其他</button>
+        <button type="button" data-filter="local" aria-pressed="false">本地笔记</button>
       </div>
       <p role="status"></p>
     </section>
@@ -46,7 +57,7 @@
       </li>
       <li id="51cto" data-kind="draft" data-keywords="">
         <img src="../assets/platforms/51cto.png" width="32" height="32" alt="">
-        <div><strong>51CTO</strong><span>如写作页要求真人验证，请完成验证后回工作台继续。</span></div>
+        <div><strong>51CTO</strong><span>如写作页要求真人验证，请完成验证后回文章编辑器继续。</span></div>
         <small>图文草稿</small>
       </li>
       <li id="infoq" data-kind="draft" data-keywords="写作社区">
@@ -144,15 +155,15 @@
         <div><strong>语雀</strong><span>选择个人私密知识库，可展开选择分组。未入目录时可在任务详情补加。</span></div>
         <small>云文档</small>
       </li>
-      <li id="notion" data-kind="other" data-keywords="原文提取 导入" data-source="true">
+      <li id="notion" data-kind="document" data-keywords="原文提取 导入" data-source="true">
         <img src="../assets/platforms/notion.svg" width="32" height="32" alt="">
-        <div><strong>Notion</strong><span>点击 Notion 页面右上角的 LinkGo，可将图文导入工作台，或直接选择目标平台一键分发。暂不支持写回。</span></div>
-        <small>可导入</small>
+        <div><strong>Notion</strong><span>网页端可导入笔记。连接后可新建私人页面，或指定父页面保存图文和封面。<a href="../docs/quick-start/#notion-delivery">Notion 分发教程</a></span></div>
+        <small>云文档</small>
       </li>
-      <li id="obsidian" data-kind="other" data-keywords="本地笔记 导入">
+      <li id="obsidian" data-kind="local" data-keywords="本地笔记 导入">
         <img src="../assets/platforms/obsidian.svg" width="32" height="32" alt="">
-        <div><strong>Obsidian</strong><span>可从本地笔记库选择单篇笔记，导入配图、简介和封面，暂不支持写回。</span></div>
-        <small>可导入</small>
+        <div><strong>Obsidian</strong><span>可导入笔记库中的图文，也可将文章保存为仓库中的 Markdown 笔记。同名文件自动编号。<a href="../docs/quick-start/#obsidian-delivery">Obsidian 分发教程</a></span></div>
+        <small>本地笔记</small>
       </li>
       <li id="sohu" data-kind="draft" data-keywords="Sohu">
         <img src="../assets/platforms/sohu.png" width="32" height="32" alt="">
@@ -168,8 +179,6 @@
     <nav class="pager" hidden aria-label="平台翻页">
       <button type="button" id="prev">上一页</button><span></span><button type="button" id="next">下一页</button>
     </nav>
-    <p><a href="../docs/quick-start/">首次使用教程</a>　<a href="../install/">安装与更新</a></p>
-    <script src="catalog.js"></script>
   </main>
 </body>
 </html>
