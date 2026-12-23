@@ -426,6 +426,28 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false}={}){
     const range=w.getSelection().getRangeAt(0)
     files.push([file.name,file.type,range.startContainer.nextElementSibling?.textContent])
     add(range.startContainer)
+    if(change==='sleep'&&files.length===1){
+      const tick=w.setTimeout
+      w.setTimeout=fn=>{
+        w.setTimeout=tick
+        tick(fn,60000)
+      }
+    }
+    if(change==='remount'&&files.length===1){
+      const toast=doc.createElement('div')
+      toast.textContent='正在上传图片 0 / 1'
+      doc.body.append(toast)
+      const tick=w.setTimeout
+      w.setTimeout=(fn,ms)=>tick(()=>{
+        const img=editor.querySelector('img')
+        if(img&&files.length===1){
+          const parent=img.parentElement
+          img.remove()
+          add(parent)
+        }
+        fn()
+      },ms)
+    }
     if(change==='body')editor.querySelector('h2').textContent='已修改'
     if(change==='id')w.history.replaceState({},'','/draft/456')
   }
@@ -437,6 +459,24 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false}={}){
   const verify=()=>call(editRich,'infoq','verify',title,html,{url})
   return {files,editor,loadDraft,repair,verify,run:()=>call(editRich,'infoq','write',title,html,{url}),saves:()=>saves}
 }
+
+test('InfoQ checks remote pictures again after a suspended timer without repeating a paste',async t=>{
+  const sample=strippedInfo(t,{change:'sleep'})
+  const result=await sample.run()
+  assert.equal(result.ok,true,result.error)
+  assert.equal(sample.files.length,13)
+  assert.equal(sample.saves(),1)
+  assert.equal((await sample.verify()).ok,true)
+})
+
+test('InfoQ tracks a remounted remote picture at its exact offset despite a stale 0/1 toast',async t=>{
+  const sample=strippedInfo(t,{change:'remount'})
+  const result=await sample.run()
+  assert.equal(result.ok,true,result.error)
+  assert.equal(sample.files.length,13)
+  assert.equal(sample.saves(),1)
+  assert.equal((await sample.verify()).ok,true)
+})
 
 test('InfoQ imports complex HTML once without sending Python comments as Markdown',async t=>{
   for(const native of [true,false]){
@@ -1014,6 +1054,18 @@ test('XHS stops on partial upload and resumes only the missing files of an uncha
     image.src='https://example.org/'+file.name
     Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
     w.getSelection().getRangeAt(0).insertNode(image)
+    if(files.length===1){
+      const stale=doc.createElement('span')
+      stale.setAttribute('role','status')
+      const tick=w.setTimeout
+      w.setTimeout=fn=>{
+        w.setTimeout=tick
+        tick(fn,90000)
+      }
+      stale.setAttribute('aria-label','上传中')
+      stale.setAttribute('aria-hidden','true')
+      editor.append(stale)
+    }
   }
   const initial=await call(editRich,'xiaohongshu','write',title,source)
   assert.equal(initial.interrupted,true,initial.error)
@@ -1027,7 +1079,39 @@ test('XHS stops on partial upload and resumes only the missing files of an uncha
   editor.prepend(existing)
   assert.match((await repair()).error,/位置已变化/)
   paragraph.append(existing)
+  // A failed upload can leave the stored counter behind a valid autosave.
+  // A count mismatch alone must never cause another insertion.
+  receipt.inserted=0
+  assert.match((await repair()).error,/位置已变化/)
+  let placement=0
+  editor.editor={view:{dom:editor,state:{doc:{descendants(visit){
+    visit({isText:true,text:editor.textContent.slice(0,placement)})
+    visit({isAtom:true,type:{name:'image'}})
+  }}}}}
+  assert.match((await repair()).error,/位置已变化/)
+  placement='起点中间'.length
+  const expired=existing.cloneNode()
+  expired.src='blob:expired'
+  Object.defineProperty(expired,'complete',{value:true})
+  existing.replaceWith(expired)
+  const view=editor.editor.view
+  const tr={docChanged:false,setNodeMarkup(pos,_,attrs){
+    assert.equal(pos,5)
+    assert.equal(attrs.url,src)
+    this.docChanged=true
+  }}
+  view.state.doc.descendants=visit=>{
+    visit({isText:true,text:editor.textContent.slice(0,placement)})
+    visit({isAtom:true,type:{name:'image'},attrs:{url:'blob:expired'}},5)
+  }
+  view.state.tr=tr
+  view.dispatch=transaction=>{
+    assert.equal(transaction,tr)
+    expired.replaceWith(existing)
+  }
   const result=await repair()
+  assert.equal(tr.docChanged,true)
+  delete editor.editor
   assert.equal(result.ready,true,result.error)
   assert.equal(result.insertedNow,1)
   assert.deepEqual(files,['article-2.png','article-1.png','article-1.png'])

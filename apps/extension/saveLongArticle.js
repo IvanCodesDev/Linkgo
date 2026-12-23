@@ -95,6 +95,13 @@ export async function saveLongArticle(title,html,repair,insertedNow=0){
       if(tr.docChanged)view.dispatch(tr)
     }
     // Do not save a transient node update while a native upload is running.
+    function hiddenStatus(el){
+      for(let node=el;node&&node!==editor;node=node.parentElement){
+        const style=getComputedStyle(node)
+        if(style.display==='none'||style.visibility==='hidden'||style.opacity==='0')return true
+      }
+      return false
+    }
     let stable=0
     for(let i=0;i<120;i++){
       await pause()
@@ -103,7 +110,8 @@ export async function saveLongArticle(title,html,repair,insertedNow=0){
         visible(el)&&el.getAttribute('aria-disabled')!=='true'&&!el.closest('button:disabled,[aria-disabled=true]')&&
         (el.matches('button,[role=button]')||!el.children.length)&&/^(暂存离开|保存草稿)$/.test(el.textContent.trim()))
       const busy=[...editor.querySelectorAll('[role=status],[aria-label*="图片加载失败"]')].some(el=>
-        visible(el)&&getComputedStyle(el).visibility!=='hidden'&&/上传中|正在上传|正在处理|图片加载失败/.test(el.getAttribute('aria-label')||el.innerText||''))
+        visible(el)&&!el.closest('[hidden],[aria-hidden=true]')&&/上传中|正在上传|正在处理|图片加载失败/.test(el.innerText||el.getAttribute('aria-label')||'')&&
+        !hiddenStatus(el))
       const nodes=cleanImages()
       stable=save&&!busy&&nodes.length===images.length&&nodes.every(isLoaded)?stable+1:0
       if(stable<4)continue

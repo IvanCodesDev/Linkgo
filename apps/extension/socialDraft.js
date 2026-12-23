@@ -65,7 +65,8 @@ export async function enterInfoq() {
 
 async function pageCall(tab, url, func, args) {
   const expected = new URL(url)
-  for (let i=0;i<90;i++) {
+  const attempts=url===redEditor?180:90
+  for (let i=0;i<attempts;i++) {
     await wait(250)
     const current = await chrome.tabs.get(tab.id)
     if (current.pendingUrl||current.url==='about:blank')continue
@@ -82,6 +83,7 @@ async function pageCall(tab, url, func, args) {
     if (!response?.result || response.result.error) throw new Error(response?.result?.error || '未收到编辑器确认')
     return response.result
   }
+  if(url===redEditor)throw new Error('小红书长文编辑页加载超时，请核对草稿箱')
   throw new Error('编辑页加载超时')
 }
 
@@ -90,14 +92,16 @@ export async function editRich(platform, mode, title, html, wantedId) {
   try {
     if(location.origin!==({xiaohongshu:'https://creator.xiaohongshu.com',zhihu:'https://zhuanlan.zhihu.com',infoq:'https://xie.infoq.cn'})[platform]) return {error:'目标编辑页已改变，已停止写入'}
     const pause = ms => new Promise(resolve=>setTimeout(resolve,ms))
-    async function until(read, timeout=15000) {
+    async function until(read, timeout=15000, finalRead=false) {
       const end = Date.now()+timeout
       do {
         const result = await read()
         if (result) return result
         await pause(200)
       } while (Date.now()<end)
-      return null
+      // Timers in inactive tabs can sleep past the deadline. Give image
+      // checks one final observation without replaying their file event.
+      return finalRead?read(true):null
     }
     const visible = el => el && el.getClientRects().length && !el.disabled
     const button = (labels,scope=document) => [...scope.querySelectorAll('button,[role=button],a,.btn,.new-btn,.save-btn,.tab,.draft-btn,span,div')].find(el=>visible(el)&&labels.includes(el.textContent.trim()) && (el.matches('button,a,[role=button]') || !el.children.length))
@@ -133,9 +137,14 @@ export async function editRich(platform, mode, title, html, wantedId) {
       for(const control of copy.querySelectorAll(controls))control.remove()
       return normalize(copy.textContent)
     }
-    const uploading=el=>[...el.querySelectorAll('[role=status]')].some(status=>
-      visible(status)&&getComputedStyle(status).visibility!=='hidden'&&
-      /上传中|正在上传|正在处理/.test(status.innerText||status.getAttribute('aria-label')||''))
+    const uploading=el=>[...el.querySelectorAll('[role=status]')].some(status=>{
+      if(!visible(status)||status.closest('[hidden],[aria-hidden=true]'))return false
+      for(let node=status;node&&node!==el;node=node.parentElement){
+        const style=getComputedStyle(node)
+        if(style.visibility==='hidden'||style.display==='none'||style.opacity==='0')return false
+      }
+      return /上传中|正在上传|正在处理/.test(status.innerText||status.getAttribute('aria-label')||'')
+    })
     const broken=el=>[...el.querySelectorAll('button,[role=button],[aria-label*="图片加载失败"]')].some(node=>
       visible(node)&&!node.closest('[hidden],[aria-hidden=true]')&&getComputedStyle(node).visibility!=='hidden'&&
       /图片加载失败/.test(node.getAttribute('aria-label')||node.innerText||''))
@@ -375,11 +384,67 @@ export async function editRich(platform, mode, title, html, wantedId) {
         }
         if(wantedId?.pending&&positional&&Number.isInteger(wantedId.inserted)&&wantedId.inserted<count){
           await pause(1200)
-          const existing=picturesIn(doc.editor)
-          if(!doc.editor.isConnected||doc.input.value!==title||!existing.length||existing.length!==wantedId.inserted||
-            !suffixMatches(doc.editor,existing.length)||uploading(doc.editor)||broken(doc.editor)||
-            !existing.every(visibleImage)||doc.editor.querySelectorAll('[data-type=image]').length>existing.length)
-            throw new Error('小红书原稿配图数量或位置已变化，已停止修复，请核对草稿箱')
+          let existing=picturesIn(doc.editor)
+          const view=doc.editor.editor?.view||doc.editor.pmViewDesc?.view
+          const model=view?.dom===doc.editor?view.state?.doc:doc.editor.pmViewDesc?.node
+          const positions=[],references=[]
+          let offset=0
+          model?.descendants?.((node,pos)=>{
+            if(node.isText)offset+=normalize(node.text).length
+            else if(/image|picture|^img$|^photo$/i.test(node.type.name)&&(node.isAtom||node.isLeaf)){
+              positions.push(offset)
+              references.push({node,pos})
+              return false
+            }
+          })
+          // A local autosave can finish after the extension has lost its
+          // response. Accept only a suffix confirmed by both document layers.
+          let restore='等待加载'
+          const exact=model&&positions.length===existing.length&&positions.every((pos,i)=>pos===slots[count-existing.length+i]?.[1])
+          // Some failed native uploads leave expired local previews in the
+          // autosave. Only rehydrate the confirmed suffix of this same draft.
+          if(exact&&existing.length&&existing.length<=count&&view?.dom===doc.editor&&view.dispatch&&
+            wantedId.uid===uid&&doc.editor.isConnected&&doc.input.value===title&&
+            suffixMatches(doc.editor,existing.length)&&!uploading(doc.editor)&&!existing.every(visibleImage)){
+            await visitPictures(doc.editor,()=>doc.input.isConnected&&doc.input.value===title&&doc.editor.isConnected)
+            if(model!==view.state.doc||!doc.editor.isConnected||doc.input.value!==title||!suffixMatches(doc.editor,existing.length)||uploading(doc.editor))
+              throw Error('小红书图片位置尚未确认，配图正在变化，请稍后核对草稿箱')
+            const originals=picturesIn(source).slice(-existing.length)
+            const tr=view.state.tr
+            for(const [i,img] of existing.entries()){
+              if(visibleImage(img)||!img.complete)continue
+              const {node,pos}=references[i]
+              const src=originals[i].getAttribute('src')
+              const attrs=node.attrs
+              if(!/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(src)||!attrs)continue
+              const fields=['src','url','originUrl','originalUrl','previewUrl','localUrl','imageUrl','originalSrc']
+              const sources=fields.filter(k=>typeof attrs[k]==='string'&&attrs[k])
+              const keys=sources.filter(key=>attrs[key]===img.getAttribute('src')||attrs[key].startsWith('blob:'))
+              if(!keys.length&&sources.length===1)keys.push(sources[0])
+              if(!keys.length&&!sources.length&&Object.hasOwn(attrs,'src'))keys.push('src')
+              if(!keys.length){restore='未匹配到失效图片地址';continue}
+              const updated={...attrs}
+              for(const key of keys)updated[key]=src
+              tr.setNodeMarkup(pos,undefined,updated,node.marks)
+            }
+            if(tr.docChanged){
+              view.dispatch(tr)
+              restore='编辑器未载入替换图'
+              await until(()=>picturesIn(doc.editor).every(visibleImage)&&!broken(doc.editor),8000)
+              existing=picturesIn(doc.editor)
+              if(existing.length!==positions.length)throw Error('小红书图片节点数量发生变化，已停止补图，请核对草稿箱')
+            }
+          }
+          const issue=!doc.editor.isConnected||doc.input.value!==title?'标题变化':
+            !existing.length||existing.length>count||!suffixMatches(doc.editor,existing.length)?'段落位置已变化':
+            uploading(doc.editor)?'平台仍在上传':broken(doc.editor)||!existing.every(visibleImage)?'图片未加载':
+            doc.editor.querySelectorAll('[data-type=image]').length>existing.length?'尚有图片占位':
+            !exact&&(model||existing.length!==wantedId.inserted)?'文档位置已变化':''
+          if(issue){
+            const detail=issue==='图片未加载'&&exact?restore:issue
+            throw new Error('小红书图片位置尚未确认（'+detail+'，已加载 '+existing.filter(visibleImage).length+'/'+count+' 张），请核对草稿箱')
+          }
+          if(existing.length===count)return {ready:true,uid,hash:await fingerprint(expected),imageCount:count}
           return {resume:doc,inserted:existing.length}
         }
         return {ready:true,uid,hash:await fingerprint(expected),imageCount:count}
@@ -483,7 +548,10 @@ export async function editRich(platform, mode, title, html, wantedId) {
       !editor.querySelector('figure,video,audio,iframe,table,pre,[data-upload-id],[data-type=image]')&&!uploading(editor)
     // Local previews may already decode while InfoQ is transferring the
     // files. Its progress message lives outside the editable document.
-    let remoteSince=0,remoteLast
+    // The editor may remount its image elements while a progress toast
+    // is still visible. Track the ordered remote sources, not DOM identity.
+    let remoteSince=0,remoteLast=''
+    const remoteKey=images=>JSON.stringify(images.map(img=>img.currentSrc||img.src))
     const infoUpload=()=>{
       if(!info||mode==='verify')return
       const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
@@ -502,7 +570,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
           // In background tabs a 0/1 toast can stay frozen after the
           // editor has replaced the local URL. Require a *new* remote
           // image at the exact requested offset for at least 4 seconds.
-          if(ready&&count[1]==='0'&&count[2]==='1'&&images[0]===remoteLast&&remoteSince&&Date.now()-remoteSince>=4000)continue
+          if(ready&&count[1]==='0'&&count[2]==='1'&&remoteLast&&remoteKey(images)===remoteLast&&remoteSince&&Date.now()-remoteSince>=4000)continue
           return count[1]+'/'+count[2]
         }
       }
@@ -834,7 +902,8 @@ export async function editRich(platform, mode, title, html, wantedId) {
           return {error:'小红书编辑器正文或图片位置变化，请核对草稿箱'}
         const insert=document.querySelector('button[aria-label="插入图片"],button[title="插入图片"],[role=button][aria-label="插入图片"]')
         let picker
-        if(insert&&!resumeImages){
+        if(insert&&visible(insert)&&!insert.closest('[aria-hidden=true],[hidden],[aria-disabled=true]')&&
+           (!resumeImages||resumeImages.empty)){
           // The toolbar creates its input lazily. Capture only its own
           // synchronous image picker, and never open a system file dialog.
           const original=HTMLInputElement.prototype.click
@@ -853,24 +922,28 @@ export async function editRich(platform, mode, title, html, wantedId) {
         // XHS first inserts a local preview, a status label and a spinner.
         // Do not advance the cursor until all three have been replaced.
         const start=Date.now()
-        let readySince=0,observed=false
-        const uploaded=await until(()=>{
+        let readySince=0,observed=false,readyKey=''
+        let failed=false
+        const uploaded=await until(final=>{
+          if(!editor.isConnected||!input.isConnected||input.value!==title)throw Error('小红书编辑页已变化，已停止插图，请核对草稿箱')
           const nodes=picturesIn(editor)
           for(const img of nodes)if(img.loading==='lazy')img.loading='eager'
           const busy=uploading(editor)
           const message=[...document.querySelectorAll('[role=alert],[class*=toast i],[class*=message-content]')]
             .find(el=>visible(el)&&/图片.{0,15}(上限|限制|格式|过大|失败)|最多.{0,8}张|上传失败/.test(el.innerText))
+          if(message&&/^图片上传失败[，,]?请重新上传[。.]?$/.test(message.innerText.trim())){failed=true;return true}
           if(message)throw new Error('小红书提示'+message.innerText.trim().slice(0,55)+'，请核对草稿箱')
           if(nodes.length>count+1)throw new Error('小红书插入了多余图片，已停止，请核对草稿箱')
           if(busy||nodes.length!==count||broken(editor)||!button(['暂存离开','保存草稿']))observed=true
           // Only fall back to paste if the picker never started. A late
           // preview or a transient spinner rules out a second insertion.
-          if(!observed&&picker&&Date.now()-start>8000&&editor.isConnected&&input.value===title&&content(editor)===bodyText){
+          if(!final&&!observed&&picker&&Date.now()-start>8000&&editor.isConnected&&input.value===title&&content(editor)===bodyText){
             observed=true
             editor.focus()
             selection.removeAllRanges()
             selection.addRange(range)
-            if(!atSlot()||!suffixMatches(editor,count))throw Error('小红书图片位置已变化，停止插图，请核对草稿箱')
+            if(!atSlot()||!suffixMatches(editor,count)||!count&&resumeImages?.empty&&!resumeImages.empty())
+              throw Error('小红书图片位置已变化，停止插图，请核对草稿箱')
             editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}))
           }
           if(nodes.length!==count+1||!nodes.every(visibleImage)||busy||broken(editor)||
@@ -879,14 +952,15 @@ export async function editRich(platform, mode, title, html, wantedId) {
             return false
           }
           // There can be a short gap before the writer disables its save action.
-          readySince ||= Date.now()
+          const key=remoteKey(nodes)
+          if(!readySince||readyKey!==key){readySince=Date.now();readyKey=key}
           if(nextPhoto&&nodes[0]===nextPhoto&&Date.now()-readySince>=1000)
             throw new Error('小红书相邻图片顺序已变化，已停止插图，请核对草稿箱')
           return Date.now()-readySince>=1000
-        },80000)
-        if(!uploaded){
+        },80000,true)
+        if(failed||!uploaded){
           const nodes=picturesIn(editor)
-          const reason=broken(editor)?'解码失败':uploading(editor)?'平台仍在上传':
+          const reason=failed?'平台提示图片上传失败':broken(editor)?'解码失败':uploading(editor)?'平台仍在上传':
             content(editor)!==bodyText?'正文发生变化':!button(['暂存离开','保存草稿'])?'暂存按钮尚未就绪':
             nodes.length<=count?'未插入图片':nodes.filter(img=>!visibleImage(img)).length+' 张图片未加载'
           const message='小红书第 '+(i+1)+' 张图片上传未确认，已读到 '+nodes.length+' 张（'+reason+'），请核对草稿箱'
@@ -1014,15 +1088,17 @@ export async function editRich(platform, mode, title, html, wantedId) {
               if(imgs.length>pictures.length-i)throw new Error(stop+'出现多余图片，已停止，请核对草稿箱')
               if(imgs.length===pictures.length-i&&imgs.every(img=>visibleImage(img)&&/^https:\/\//i.test(img.src))&&
                 signature(editor)===partialSignature(i)){
-                if(remoteLast!==imgs[0]||!remoteSince)remoteSince=Date.now()
-                remoteLast=imgs[0]
-              }else remoteSince=0
+                const key=remoteKey(imgs)
+                if(remoteLast!==key||!remoteSince){remoteSince=Date.now();stable=0}
+                remoteLast=key
+              }else{remoteSince=0;remoteLast=''}
               stable=imgs.length===pictures.length-i&&imgs.every(img=>visibleImage(img)&&/^https:\/\//i.test(img.src))&&
                 unchanged(i)?stable+1:0
-              if(stable>=4&&nextPhoto&&imgs[0]===nextPhoto)
+              const settled=stable>=4||stable>=2&&!!remoteSince&&Date.now()-remoteSince>=600
+              if(settled&&nextPhoto&&imgs[0]===nextPhoto)
                 throw new Error(stop+'与相邻图片顺序不符，已停止插图，请核对草稿箱')
-              return stable>=4
-            },30000)){
+              return settled
+            },30000,true)){
               const imgs=picturesIn(editor)
               const pos=JSON.parse(signature(editor)).slice(1).find(a=>a[0]==='IMG')?.[1]
               const detail=!imgs.length?'没有图片节点':pos!==offset?'位置 '+pos+'/'+offset:
@@ -1125,7 +1201,7 @@ async function writeWithProgress(tab,page,args,report){
   finally{stopped=true;clearTimeout(timer)}
 }
 
-// One bounded continuation, confined to the exact draft from this invocation.
+// A continuation is confined to the exact draft from this invocation.
 // Never turn a read-only check or an explicit repair into another write.
 export async function socialDraft(article,report) {
   const fresh=!article.repair&&!article.verifyOnly&&!article.openOnly&&!article.confirmedNoDraft&&
@@ -1137,16 +1213,40 @@ export async function socialDraft(article,report) {
     report(93,'重开本次草稿，核对已上传的图片')
     const {url,uid,hash}=checkpoint.interrupted
     if(url){
-      // The editor can persist fewer images than the previous page showed.
-      // Use only a freshly read, position-verified tail of the same article.
-      try{return await socialAttempt({...article,verifyOnly:true},report,{url})}
-      catch(verification){
-        const match=/^重开草稿后已确认尾部配图（(\d+)\/(\d+)），请核对草稿箱$/.exec(verification.message)
-        if(!match||Number(match[1])<=0||Number(match[1])>=Number(match[2]))throw verification
-        return socialAttempt({...article,repair:true,imagesOnly:true,suffix:Number(match[1])},report,{url})
+      // InfoQ may persist only a few images at a time (e.g. 6, 10, 13).
+      // Require strictly increasing, independently verified suffixes. Never
+      // replay a file after a stall with no durable progress.
+      const total=article.html.match(/<img\b/gi)?.length||0
+      let suffix=0
+      for(let attempt=0;;attempt++){
+        try{return await socialAttempt({...article,verifyOnly:true},report,{url})}
+        catch(verification){
+          const match=/^重开草稿后已确认尾部配图（(\d+)\/(\d+)），请核对草稿箱$/.exec(verification.message)
+          if(!match||Number(match[2])!==total||Number(match[1])<=suffix||Number(match[1])>=total||attempt>=3)throw verification
+          suffix=Number(match[1])
+        }
+        report(93,'InfoQ 已保存 '+suffix+'/'+total+' 张，继续补齐原稿配图')
+        const retry={url}
+        try{return await socialAttempt({...article,repair:true,imagesOnly:true,suffix},report,retry)}
+        catch(error){if(retry.interrupted?.url!==url)throw error}
       }
     }
-    if(uid&&hash)return socialAttempt({...article,repair:true},report,{uid,hash})
+    if(uid&&hash){
+      // Autosave can keep new image slots even if the uploader reports a
+      // transient error. Never replay the body or restart without progress.
+      let {inserted,imageCount}=checkpoint.interrupted
+      for(let attempt=1;;attempt++){
+        const retry={uid,hash}
+        try{return await socialAttempt({...article,repair:true},report,retry)}
+        catch(stall){
+          const next=retry.interrupted
+          if(!next||next.uid!==uid||next.hash!==hash||next.imageCount!==imageCount||
+            next.inserted<=inserted||attempt>=3)throw stall
+          inserted=next.inserted
+          report(93,'重开小红书原稿，核对 '+inserted+'/'+imageCount+' 个图片位置')
+        }
+      }
+    }
     throw error
   }
 }
@@ -1181,8 +1281,9 @@ async function socialAttempt(article,report,checkpoint) {
       if(status.interrupted&&['write','repair'].includes(mode)&&status.uid&&status.hash?.startsWith('v2:')){
         const {uid,hash,inserted,imageCount}=status
         await chrome.storage.local.set({[key]:{uid,hash,inserted,imageCount,pending:true}})
-        if(mode==='write'&&!saved&&inserted<imageCount&&/平台仍在上传/.test(status.message))
-          checkpoint.interrupted={uid,hash}
+        const canResume=mode==='write'&&!saved||mode==='repair'&&checkpoint.uid===uid&&checkpoint.hash===hash
+        if(canResume&&Number.isInteger(inserted)&&inserted>0&&inserted<imageCount&&/平台仍在上传|平台提示图片上传失败/.test(status.message))
+          checkpoint.interrupted={uid,hash,inserted,imageCount}
         throw new Error(status.message+'。可继续补齐配图')
       }
       if(!status.ready)return status.opened?{...status,...await checkExcerpt(tab,redEditor,article.title,article.excerpt)}:status
@@ -1263,12 +1364,13 @@ async function socialAttempt(article,report,checkpoint) {
     if(!article.verifyOnly&&!article.repair&&!stored)await prepareExcerpt(tab,page,article.title,article.excerpt)
     if(article.repair){
       if(page!==stored)throw new Error('InfoQ 编辑地址已改变，未修改草稿')
-      await writeWithProgress(tab,page,['infoq','repair',article.title,content,
-        article.imagesOnly?{url:page,imagesOnly:true,suffix:article.suffix}:{url:page,original:html,emptyOnly:article.emptyOnly===true}],report)
-    }else if(isInfoq){
-      try{await writeWithProgress(tab,page,['infoq','write',article.title,content,{url:page}],report)}
+    }
+    if(isInfoq){
+      const target=article.imagesOnly?{url:page,imagesOnly:true,suffix:article.suffix}:
+        article.repair?{url:page,original:html,emptyOnly:article.emptyOnly===true}:{url:page}
+      try{await writeWithProgress(tab,page,['infoq',article.repair?'repair':'write',article.title,content,target],report)}
       catch(error){
-        if(!stored&&pattern.test(page)&&/^InfoQ 第 \d+\/\d+ 张图片未确认上传或位置（图片状态未稳定）/.test(error.message))
+        if((!stored||article.imagesOnly&&checkpoint.url===page)&&pattern.test(page)&&/^InfoQ 第 \d+\/\d+ 张图片未确认上传或位置（(?:图片状态未稳定|平台仍在上传 0\/1)），请核对草稿箱$/.test(error.message))
           checkpoint.interrupted={url:page}
         throw error
       }
