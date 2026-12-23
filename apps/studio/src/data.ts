@@ -34,7 +34,7 @@ export const platforms = [
 export type ArticleSource = {platform:'csdn'|'wechat'|'notion',url:string}
 export type DocumentPlatform='yuque'|'feishu'
 export type Destination={account:string,id:string,label:string,parent?:string}
-export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian'}, recovered?:boolean }
+export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft'|'obsidian',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian'}, recovered?:boolean }
 const bodyPolicy={ALLOWED_TAGS:['p','div','br','strong','b','em','i','u','ul','ol','li','blockquote','h1','h2','h3','h4','h5','h6','del','s','hr','pre','code','details','summary','table','thead','tbody','tr','th','td','a','img','span','video','audio','mark','sup','sub'], ALLOWED_ATTR:['href','src','alt','class','align','start','colspan','rowspan','data-local-image','controls','preload','download']}
 export const cleanBody = (value: string) => DOMPurify.sanitize(value,bodyPolicy)
 // Consumers that need to inspect or rewrite markup can use the sanitized,
@@ -47,7 +47,7 @@ export function legacyWorkspace(): { drafts: Draft[], active: string } {
   if(old===null)return {drafts:[sample],active:sample.id}
   const data=JSON.parse(old)
   if(!Array.isArray(data?.drafts)||!data.drafts.every((d:Draft)=>d&&typeof d.id==='string'&&typeof d.title==='string'&&typeof d.body==='string'&&Array.isArray(d.targets))){
-    throw new Error('无法读取旧版工作台草稿')
+    throw new Error('无法读取旧版文章编辑器草稿')
   }
   return {drafts:data.drafts.map(({category:_obsolete,...d}:Draft & {category?:string})=>({...d,targets:d.targets.filter(id=>id!=='cnblogs')})),
     active:typeof data.active==='string'?data.active:data.drafts[0]?.id??''}
