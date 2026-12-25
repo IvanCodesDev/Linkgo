@@ -1,6 +1,8 @@
 import {storeFile} from './articleFiles'
 import {clipboardImageFields,clipboardImageSource,clipboardTemplate,missingPicture,pastedMarkdown} from './markdown'
 import {importImages} from './importImages'
+import {isDingTalkImage} from '../scripts/clipboardCdn.mjs'
+import {tencentImage} from './tencentClipboard'
 
 // Desktop clipboard files often share "image.png". Reserve unambiguous
 // matches first, then pair the remaining files in clipboard order only
@@ -86,7 +88,7 @@ export function matchClipboardImages(urls:string[],files:File[],pairTemporary=fa
 
 const temporary=/^(file:|blob:|cid:|data:image\/|$)/i
 const embedded=/^data:image\//i
-const signed=/[?&](?:x-amz-[\w-]+|access_token|token|key-pair-id|signature|x-signature|x-goog-signature)=/i
+const signed=/[?&](?:x-amz-[\w-]+|access_token|token|key-pair-id|signature|x-signature|x-goog-signature|x-oss-signature|x-oss-security-token|ossaccesskeyid|tmpCode)=/i
 const limit=24*1024*1024
 
 export function temporaryImageLink(href:string,candidates:string[],base?:string){
@@ -164,7 +166,13 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
       }
       inner.throwIfAborted()
       if(!path&&remote){
-        path=candidates.find(src=>/^https?:\/\//i.test(src)&&!signed.test(src))
+        // A document-only resource can appear to work for the author but
+        // cannot be relied on by readers or other publishing platforms.
+        path=candidates.find(src=>{
+          if(!/^https?:\/\//i.test(src)||signed.test(src))return false
+          const url=new URL(src)
+          return !isDingTalkImage(url)&&!tencentImage(url)
+        })
         if(path)linked++
       }
       if(path){

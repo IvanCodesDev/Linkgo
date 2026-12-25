@@ -1,4 +1,6 @@
 import {firstListNumber} from './clipboardLists'
+import {normalizeDingTalk,unwrapDingTalk} from './dingTalkClipboard'
+import {normalizeTencentDocs} from './tencentClipboard'
 
 // Desktop clipboard HTML may carry both the surrounding document and the
 // selected fragment. Do this before matching files, resolving links or
@@ -8,7 +10,9 @@ export function clipboardSelection(html:string){
   const header=/^\uFEFF?Version:\s*\d+(?:\.\d+)?[ \t]*\r?\n(?:(?:StartHTML|EndHTML|StartFragment|EndFragment|StartSelection|EndSelection|SourceURL):[^\r\n]*\r?\n)+/i.exec(html)?.[0]
   fragment.innerHTML=header?html.slice(header.length):html
   const root=fragment.content
-  const base=root.querySelector('base[href]')?.getAttribute('href')||header?.match(/^SourceURL:[ \t]*([^\r\n]+)/im)?.[1].trim()
+  const dingTalk=unwrapDingTalk(root)
+  const base=root.querySelector('base[href]')?.getAttribute('href')||header?.match(/^SourceURL:[ \t]*([^\r\n]+)/im)?.[1].trim()||
+    (dingTalk?'https://alidocs.dingtalk.com/':undefined)
   if(/<!--\s*StartFragment/i.test(html)){
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_COMMENT)
     let start:Node|undefined,end:Node|undefined
@@ -48,6 +52,8 @@ export function clipboardSelection(html:string){
       if(bare)fragment.innerHTML=bare
     }
   }
+  if(dingTalk)normalizeDingTalk(root)
+  if(html.includes('tdoc-data-src'))normalizeTencentDocs(root)
   if(base&&!root.querySelector('base[href]')){
     try{
       const url=new URL(base)

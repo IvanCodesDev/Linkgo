@@ -290,10 +290,14 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
           }
           if(typeof paste==='function'){
             event.preventDefault()
+            const dingTalk=html&&/data-(?:clipboard-cangjie|cangjie-content|cangjie-leaf-block)\b/i.test(html)
+            const tencentDocs=html?.includes('tdoc-data-src')
             void imports.enqueue(v.state.selection.main,'正在保存粘贴的图片…',async(signal,progress)=>{
               const {source,missing,linked,unloadedYuque}=await paste(signal,(done,total)=>progress('正在保存粘贴的图片 '+done+'/'+total))
               signal.throwIfAborted()
               if(unloadedYuque&&unloadedYuque===missing)callbacks.current.notify('语雀有 '+unloadedYuque+' 张图未加载。请在原文滚动查看图片后重新复制，或在「管理文件」中补图。')
+              else if(missing&&dingTalk)callbacks.current.notify('钉钉文档有 '+missing+' 处图片未导入。请在原文加载后重新复制，或在「管理文件」中补图。')
+              else if(missing&&tencentDocs)callbacks.current.notify('腾讯文档有 '+missing+' 处图片未导入。请等原文加载完成后重新复制，或在「管理文件」中补图。')
               else if(missing)callbacks.current.notify(missing+' 处图片未导入，可在「管理文件」中按行号补选原图。')
               else if(linked)callbacks.current.notify(linked+' 张图片已保留原链接，可在「管理文件」中重试转存。')
               return source
@@ -341,7 +345,19 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
     setHeading(headingLevel(view.state.doc.line(1).text))
     return ()=>{imports.cancel();cm.current=null;view.destroy()}
   },[initial,imports])
-  useEffect(()=>{if(mode!=='预览')cm.current?.requestMeasure()},[mode])
+  // Imports may mount in a background tab with an unmeasurable viewport.
+  // Re-measure the existing view when it becomes visible, keeping its undo state.
+  useEffect(()=>{
+    if(mode==='预览')return
+    const measure=()=>{if(!document.hidden)cm.current?.requestMeasure()}
+    measure()
+    document.addEventListener('visibilitychange',measure)
+    window.addEventListener('pageshow',measure)
+    return ()=>{
+      document.removeEventListener('visibilitychange',measure)
+      window.removeEventListener('pageshow',measure)
+    }
+  },[mode])
   const [linked,setLinked]=useState(true)
   useEffect(()=>{
     const target=host.current?.parentElement?.querySelector<HTMLElement>('.md-preview')

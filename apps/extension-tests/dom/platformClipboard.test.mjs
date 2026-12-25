@@ -34,6 +34,177 @@ async function paste(html,plain='',files=[],download,uri){
   return {...result,calls,body:renderMarkdownElement(result.source,new Map())}
 }
 
+function tencentDoc(body,story,drawings=[]){
+  const mainStory=[{operationType:'InsertText',param:{text:story,range:{gcpBegin:0}}}]
+  for(const [gcpBegin,embed] of drawings){
+    const pic={blipFill:{blip:{embed}}}
+    mainStory.push({operationType:'ModifyDrawingProp',param:{range:{gcpBegin,len:1},
+      property:{inlineKeyword:{graphic:{graphicData:{pic}}}}}})
+  }
+  const raw=JSON.stringify({mainStory,subStory:['不要导入']}).replaceAll('&','&amp;').replaceAll('"','&quot;')
+  return '<div tdoc-data-src="'+raw+'" data-version="3.0.0" inner_data_type="webData"></div>'+
+    '<div class="document"><div class="section">'+body+'</div></div>'
+}
+
+test('Tencent Docs complete copy prefers embedded image bytes and retains rich HTML once',async()=>{
+  const url='https://docimg5.docs.qq.com/image/abc.png?w=1280&h=380'
+  const {source,body,calls,missing}=await paste(tencentDoc(
+    '<h2 class="paragraph tco-title-heading 2"><span style="font-weight:bold">旅行</span><span style="font-weight:bold">手记</span></h2>'+
+    '<p><span style="font-weight:bold">照片</span><span class="image-wrapper">'+
+    '<img src="data:image/png;base64,YQ==" thumb="'+url+'"></span><a href="https://example.org/map">地图</a><span><o:p></o:p></span></p>'+
+    '<ul><li>清晨<ol><li>散步</li></ol></li></ul><table><tr><td colspan="2">路线</td></tr><tr><td>东</td><td>西</td></tr></table>',
+    '旅行手记\r照片\b\x13HYPERLINK https://example.org/map normalLink \x14地图\x15\r',[[7,url]]),
+    '旅行手记',[],async()=>assert.fail('must not replace embedded bytes with a thumbnail'))
+  assert.equal(calls,1)
+  assert.equal(missing,0)
+  assert.ok(source.startsWith('## 旅行手记'))
+  assert.equal(body.querySelector('strong').textContent,'照片')
+  assert.equal(body.querySelectorAll('img').length,1)
+  assert.equal(body.querySelectorAll('a').length,1)
+  assert.equal(body.querySelector('ul ol li').textContent.trim(),'散步')
+  assert.equal(body.querySelector('td[colspan="2"]').textContent.trim(),'路线')
+  assert.doesNotMatch(source,/tdoc-data|docimg|不要导入|HYPERLINK|base64/)
+})
+
+test('Tencent Docs quick copy places consecutive, inline and standalone images in UTF-16 order',async()=>{
+  const urls=[1,2,3,4].map(i=>'https://docimg'+i+'.docs.qq.com/image/'+i+'.png?w=640&h=300')
+  const story='📷前\b\b后\r\b\r左\b右\r'
+  const positions=[...story.matchAll(/\x08/g)].map((match,i)=>[match.index,urls[i]])
+  const html=tencentDoc('<p><span>📷前后</span></p><p><span><o:p>&nbsp;</o:p></span></p><p>左<span>右</span></p>',story,positions.reverse())
+  const seen=[]
+  const {body,calls,missing}=await paste(html,'',[],async url=>{seen.push(url);return new File([url],'photo.png',{type:'image/png'})})
+  assert.deepEqual(seen,urls)
+  assert.equal(calls,4)
+  assert.equal(missing,0)
+  body.querySelectorAll('img').forEach((img,i)=>img.replaceWith('图'+(i+1)))
+  assert.equal(body.textContent.replace(/\s/g,''),'📷前图1图2后图3左图4右')
+})
+
+test('Tencent Docs quick copy restores hyperlinks but never prints field codes or unsafe URLs',async()=>{
+  const story='查看\x13HYPERLINK "https://example.org/a" normalLink \x14原文\x15和\x13HYPERLINK javascript:bad \x14附件\x15\r'
+  const {body,source}=await paste(tencentDoc('<p>查看<span>原</span><span>文</span>和附件</p>',story))
+  assert.equal(body.querySelectorAll('a').length,1)
+  assert.equal(body.querySelector('a').textContent,'原文')
+  assert.equal(body.querySelector('a').getAttribute('href'),'https://example.org/a')
+  assert.doesNotMatch(source,/HYPERLINK|javascript|不要导入/)
+})
+
+test('Tencent Docs omitted image uses a clipboard file or leaves a repairable slot',async()=>{
+  const url='https://docimg10.docs.qq.com/image/test.png?w=340'
+  const html=tencentDoc('<p>前后</p>','前\b后\r',[[1,url]])
+  const missing=await paste(html,'',[],async()=>undefined)
+  assert.equal(missing.missing,1)
+  assert.equal(missing.linked,0)
+  assert.doesNotMatch(missing.source,/docs\.qq\.com/)
+  const local=await paste(html,'',[new File(['image'],'test.png',{type:'image/png'})],async()=>assert.fail())
+  assert.equal(local.calls,1)
+  assert.equal(local.missing,0)
+  const invalid=await paste(tencentDoc('<p>前后</p>','前\b后\r',[[1,'https://docimg1.docs.qq.com.invalid/image/f.png']]))
+  assert.equal(invalid.calls,0)
+  assert.equal(invalid.missing,1)
+})
+
+test('Tencent Docs existing image slots use a valid thumbnail only when bytes are absent',async()=>{
+  const url='https://docimg3.docs.qq.com/image/photo.png'
+  const html=tencentDoc('<p>甲<img src="blob:old" thumb="'+url+'">乙</p>','甲\b乙\r',[[1,url]])
+  const seen=[]
+  const {body,calls}=await paste(html,'',[],async src=>{seen.push(src);return new File(['a'],'photo.png',{type:'image/png'})})
+  assert.deepEqual(seen,[url])
+  assert.equal(calls,1)
+  assert.equal(body.querySelectorAll('img').length,1)
+})
+
+test('Tencent Docs clipboard respects selected text and ignores malformed or mismatched metadata',async()=>{
+  const url='https://docimg1.docs.qq.com/image/outside.png'
+  const partial=await paste(tencentDoc('<p>前<!--StartFragment-->选中<!--EndFragment-->后</p>','前\b选中后\r',[[1,url]]))
+  assert.equal(partial.source,'选中')
+  assert.equal(partial.calls,0)
+  assert.equal((await paste('<div tdoc-data-src="invalid"></div><p>原文</p>')).source,'原文')
+})
+
+test('DingTalk clipboard retains inline styles, tasks, table and nested lists once',async()=>{
+  const html='<article class="4ever-article" data-clipboard-cangjie=\'["root",{},["p",{},"备用文本"]]\'>'
+    +'<h1><span data-type="text" style="font-weight:bold">出发</span></h1>'
+    +'<p><span data-type="text" style="font-weight:bold">行</span><span data-type="text" style="font-weight:bold;color:red">程</span>'
+    +'<span data-type="text" style="font-style:italic">规划</span><span data-type="text" style="text-decoration:underline">明天</span>'
+    +'<span data-type="text" style="text-decoration:line-through">今天</span></p>'
+    +'<ul><li><div><input type="checkbox" checked readonly>订票</div></li></ul>'
+    +'<ol><li><div>第一天</div><ol><li><div><a href="/i/nodes/test">地图</a></div></li></ol></li></ol>'
+    +'<table><tbody><tr><td colspan="2">目的地</td></tr><tr><td>西湖</td><td>宋城</td></tr></tbody></table></article>'
+  const {body,source}=await paste(html,'纯文本')
+  assert.ok(source.startsWith('# 出发'))
+  assert.equal(body.querySelector('strong').textContent,'行程')
+  for(const [tag,word] of [['em','规划'],['u','明天'],['del','今天'],['td[colspan="2"]','目的地']])
+    assert.equal(body.querySelector(tag)?.textContent.trim(),word)
+  assert.match(source,/\[x\] 订票/)
+  assert.equal(body.querySelector('ol ol a').getAttribute('href'),'https://alidocs.dingtalk.com/i/nodes/test')
+  assert.doesNotMatch(source,/备用文本|纯文本|cangjie/)
+})
+
+test('DingTalk wrapped fragment clips before localizing images and preserves numbering',async()=>{
+  const path='/core/api/resources/img/'+'a'.repeat(204)+'?tmpCode=sample'
+  const html='<article data-clipboard-cangjie=""><template><ol start="3"><li>忽略</li><li><!--StartFragment-->图文'
+    +'<img src="'+path+'">结尾<!--EndFragment--></li></ol><img src="https://example.com/ignore"></template></article>'
+  const seen=[]
+  const {source,calls,missing}=await paste(html,'',[],async url=>{
+    seen.push(url)
+    return new File(['bytes'],'photo.png',{type:'image/png'})
+  })
+  assert.deepEqual(seen,['https://alidocs.dingtalk.com'+path])
+  assert.equal(calls,1)
+  assert.equal(missing,0)
+  assert.match(source,/^4\.\s+图文.*\/_linkgo\/files\/image\/1.*结尾/)
+  assert.doesNotMatch(source,/忽略|tmpCode|example.com/)
+  const expired=await paste(html,'',[],async()=>undefined)
+  assert.equal(expired.missing,1)
+  assert.equal(expired.linked,0)
+  assert.doesNotMatch(expired.source,/tmpCode|alidocs/)
+  const file=await paste(html,'',[new File(['saved'],'image.png',{type:'image/png'})],async()=>{seen.push('unexpected')})
+  assert.equal(file.calls,1)
+  assert.equal(seen.length,1)
+})
+
+test('DingTalk browser list rows restore depth and stop at paragraphs',async()=>{
+  const row=(level,symbol,value)=>'<div data-testid="list" data-listid="abc" data-isordered="true" data-level="'+level+'">'
+    +'<div data-testid="group-list-container"><span data-testid="list-symbol-wrapper">'+symbol+'</span>'
+    +'<div data-type="paragraph"><span data-cangjie-leaf="true">'+value+'</span></div></div></div>'
+  const {body,source}=await paste('<article data-cangjie-content="true">'+row(0,'3.','景点')+row(1,'3.1','公园')+
+    row(2,'3.1.1','西门')+'<p>休息</p>'+row(0,'1.','回程')+'<img data-type="image" src="blob:sample"></article>')
+  assert.equal(body.querySelector('ol').start,3)
+  assert.equal(body.querySelector('ol ol ol li').textContent.trim(),'西门')
+  assert.equal(body.querySelectorAll('ol').length,4)
+  assert.equal(body.querySelectorAll('li').length,4)
+  assert.doesNotMatch(source,/3\.1/)
+})
+
+test('DingTalk metadata fallback decodes only a bounded content tree and ignores handlers',async()=>{
+  const html=tree=>'<article data-clipboard-cangjie=\''+JSON.stringify(tree)+'\'></article>'
+  const {body,source}=await paste(html(['root',{},['h2',{},'记录'],['p',{list:{level:0,isTaskList:true,isChecked:true}},
+    ['span',{'data-type':'text'},['span',{bold:true,onclick:'ignored'},'完成']]],
+    ['p',{},['span',{underline:{value:'single'}},'标题'],['span',{strike:true},'旧版']],
+    ['table',{},['tr',{},['tc',{colSpan:2},['p',{},'表格']],['tc',{hidden:true},['p',{},'已合并']]]]]))
+  assert.equal(body.querySelector('h2').textContent,'记录')
+  assert.equal(body.querySelector('strong').textContent,'完成')
+  assert.match(source,/\[x\]/)
+  assert.equal(body.querySelector('u').textContent,'标题')
+  assert.equal(body.querySelector('del').textContent,'旧版')
+  assert.match(body.querySelector('table').textContent,/表格/)
+  assert.doesNotMatch(source,/ignored|已合并/)
+  const unsafe=clipboardSelection(html(['root',{},['script',{},'bad']]))
+  assert.equal(unsafe.content.querySelector('script'),null)
+  assert.equal((await paste('<article data-clipboard-cangjie="bad"><p>保留</p></article>')).source,'保留')
+  assert.equal((await paste('<p>可见</p><template><p>隐藏</p></template>')).source,'可见')
+})
+
+test('DingTalk clipboard reader only accepts document image and CDN paths',()=>{
+  const id='ab'.repeat(102)
+  for(const address of ['https://alidocs.dingtalk.com/core/api/resources/img/'+id+'?tmpCode=code',
+    'https://alidocs2-zjk-cdn.dingtalk.com/res/abc/img/photo.png'])assert.ok(isClipboardCdn(new URL(address)))
+  for(const address of ['https://alidocs.dingtalk.com/i/nodes/test','https://alidocs.dingtalk.com/core/api/resources/img/abc',
+    'https://alidocs2-zjk-cdn.dingtalk.com/noAuth.png','https://alidocs.oss-cn-zhangjiakou.aliyuncs.com/noAuth.png',
+    'https://alidocs.dingtalk.com.example.com/core/api/resources/img/'+id])assert.ok(!isClipboardCdn(new URL(address)))
+})
+
 test('all workbench platforms have a clipboard fixture',()=>assert.deepEqual(Object.keys(cases).sort(),platforms.map(([id])=>id).sort()))
 for(const [name,img] of Object.entries(cases)){
   test('clipboard shape · '+name,async()=>{

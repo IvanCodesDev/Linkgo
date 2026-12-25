@@ -248,7 +248,7 @@ function normalize(root:DocumentFragment){
     if(tex&&!el.dataset.tex)el.dataset.tex=tex
   }
   for(const el of Array.from(root.querySelectorAll<HTMLElement>('[role=img][style],figure[style],[data-block-type=image],[data-type=image],picture')).reverse()){
-    if(el.querySelector('img')||el.closest('pre,code'))continue
+    if(el.matches('img')||el.querySelector('img')||el.closest('pre,code'))continue
     const url=el.dataset.src||el.dataset.original||
       /^url\(["']?(.+?)["']?\)$/.exec(el.style.backgroundImage)?.[1]
     if(!url&&!el.matches('[data-block-type=image],[data-type=image],picture'))continue
