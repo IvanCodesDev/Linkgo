@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 1024" fill="#211f20">
+  <title>戴红帽子的小读者正在翻书</title>
+  <path fill="#b9d9ff" d="M210 770C52 686 56 507 169 438Q225 405 297 420L791 126
+    C1023 -35 1333 128 1305 400C1558 569 1419 831 1234 812L303 824Q244 813 210 770Z"/>
+
+  <!-- Cap and face -->
+  <path fill="#c0331c" d="M435 297C353 325 272 398 276 459Q279 517 402 489Z"/>
+  <path fill="#ffdfd3" d="M359 660C319 497 375 344 631 238C823 158 1059 267 1032 520
+    L1020 696H359Z"/>
+  <path fill="#ff6b4c" d="M418 393C309 247 481 65 664 65C763 65 850 125 876 231
+    C700 272 503 330 418 393Z"/>
+  <path fill="#bd321c" d="M654 237C657 193 765 148 795 189Q808 210 787 215
+    Q732 230 673 250Q653 257 654 237Z"/>
+  <g transform="rotate(-18 826 400)">
+    <circle cx="764" cy="400" r="25"/>
+    <circle cx="888" cy="400" r="25"/>
+    <g fill="#ffafa6">
+      <ellipse cx="695" cy="432" rx="37" ry="21" transform="rotate(-7 695 432)"/>
+      <ellipse cx="954" cy="454" rx="37" ry="21" transform="rotate(-7 954 454)"/>
+    </g>
+    <path d="M754 547Q808 580 864 547" fill="none" stroke="#211f20" stroke-width="16" stroke-linecap="round"/>
+  </g>
+
+  <!-- The moving leaf rests behind the page stack at both ends of the loop. -->
+  <defs>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fffefa"/>
+      <stop offset=".48" stop-color="#fff8eb"/>
+      <stop offset="1" stop-color="#ebcb9d"/>
+    </linearGradient>
+  </defs>
+  <style>
+    @media (prefers-reduced-motion: reduce) {
+      #leaf { display: none }
+      .hand, .hand path { transform: none !important }
+    }
+  </style>
+  <path id="leaf" fill="url(#paper)" stroke="#e3bb90" stroke-width="6" stroke-linejoin="round"
+        d="M766 660C926 553 1140 534 1236 571Q1253 579 1250 595C1249 613 1245 642 1240 675L766 680Z">
+    <animate attributeName="d" dur="3.6s" repeatCount="indefinite"
+      keyTimes="0;.10;.14;.18;.22;.26;.30;.34;.38;.42;.46;.50;1"
+      values="
+        M766 660C926 553 1140 534 1236 571Q1253 579 1250 595C1249 613 1245 642 1240 675L766 680Z;
+        M766 660C926 553 1140 534 1236 571Q1253 579 1250 595C1249 613 1245 642 1240 675L766 680Z;
+        M766 660C913 536 1106 527 1221 514Q1240 512 1242 529C1246 563 1243 612 1233 675L766 680Z;
+        M766 660C903 511 1060 493 1166 442Q1181 435 1186 451C1202 503 1201 568 1192 675L766 680Z;
+        M766 660C878 494 984 469 1054 405Q1067 393 1076 408C1114 473 1116 559 1101 675L766 680Z;
+        M766 660C842 515 879 459 916 426Q928 415 938 430C981 491 995 554 970 675L766 680Z;
+        M766 660C793 538 761 497 740 477Q727 465 743 465C815 465 869 552 833 675L766 680Z;
+        M606 675C571 586 543 502 558 450Q563 432 580 439C671 475 721 531 766 660L766 680Z;
+        M473 675C447 595 433 528 444 460Q447 442 465 448C579 485 682 510 766 660L766 680Z;
+        M391 675C376 622 370 574 373 530Q375 512 393 514C501 527 658 542 766 660L766 680Z;
+        M357 675C350 654 345 630 346 606Q347 590 362 588C463 574 644 563 766 660L766 680Z;
+        M374 675C366 668 361 661 357 649Q352 635 368 626C441 585 635 582 766 660L766 680Z;
+        M374 675C366 668 361 661 357 649Q352 635 368 626C441 585 635 582 766 660L766 680Z"/>
+  </path>
+
+  <!-- Pages, plain cover and spine -->
+  <path fill="#fff5e2" d="M330 658C325 564 631 553 767 647C921 531 1294 491 1291 603
+    L1245 716H362Z"/>
+  <path fill="#7fc2fc" d="M315 674Q317 654 341 644C430 603 612 597 748 661
+    Q765 670 782 660C923 583 1152 544 1279 589Q1313 601 1303 634L1215 910
+    Q1204 948 1164 940C1023 910 883 887 735 957Q712 968 686 957
+    C561 906 440 891 339 915Q294 924 298 881Z"/>
+  <path fill="#64afed" d="M739 657Q765 672 786 658L773 941Q751 949 735 957Q728 960 723 961Z"/>
+
+  <!-- The right hand lifts the page and releases it over the spine.
+       The left hand catches the falling edge and smooths it down. -->
+  <g class="hand">
+    <animateTransform attributeName="transform" type="translate" dur="3.6s" repeatCount="indefinite"
+      keyTimes="0;.22;.25;.28;.31;.34;.36;.39;.42;.46;.49;.53;1"
+      values="0 0;0 0;0 6;16 -8;52 -73;22 -142;-5 -133;-34 -81;-42 -32;-25 4;-11 7;0 0;0 0"/>
+    <path d="M497 597C489 519 624 499 648 576C662 633 611 650 600 604
+      C595 640 553 639 546 602C538 634 500 627 497 597Z">
+      <animateTransform attributeName="transform" type="rotate" dur="3.6s" repeatCount="indefinite"
+        keyTimes="0;.25;.31;.34;.39;.46;.53;1"
+        values="0 574 580;0 574 580;-14 574 580;-10 574 580;9 574 580;4 574 580;0 574 580;0 574 580"/>
+    </path>
+  </g>
+  <g class="hand">
+    <animateTransform attributeName="transform" type="translate" dur="3.6s" repeatCount="indefinite"
+      keyTimes="0;.055;.10;.14;.18;.22;.25;.27;.30;.33;.36;.40;1"
+      values="0 0;0 0;27 5;39 -18;7 -62;-59 -108;-85 -99;-81 -66;-39 -12;-10 5;0 2;0 0;0 0"/>
+    <path d="M1005 534C1004 468 1114 436 1147 505C1170 558 1117 585 1105 545
+      C1095 578 1058 574 1053 545C1041 576 1006 565 1005 534Z">
+      <animateTransform attributeName="transform" type="rotate" dur="3.6s" repeatCount="indefinite"
+        keyTimes="0;.055;.14;.22;.25;.31;.36;1"
+        values="0 1080 518;0 1080 518;-8 1080 518;12 1080 518;19 1080 518;7 1080 518;0 1080 518;0 1080 518"/>
+    </path>
+  </g>
+</svg>

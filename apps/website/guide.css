@@ -10,6 +10,11 @@ li { padding:8px 0 12px 6px } li::marker { color:#517f9a; font-weight:bold } li 
 .guide-shot { margin:20px 0 28px }
 .guide-shot a { display:block; width:fit-content; max-width:100%; margin-inline:auto; cursor:zoom-in; border-radius:12px }
 .guide-shot img { display:block; max-width:100%; height:auto; border:1px solid #d4dce0; border-radius:inherit }
+.guide-shot a:has(.shot-notes), .guide-viewer .shot-frame { position:relative }
+.guide-viewer .shot-frame { display:block; width:max-content }
+.shot-notes { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; color:#e43e22 }
+.shot-notes rect,.shot-notes path { stroke:currentColor; stroke-width:1.4; fill:none; stroke-linejoin:round }
+.shot-notes text { fill:currentColor; font-size:14px; font-weight:700; stroke:white; stroke-width:3px; stroke-linejoin:round; paint-order:stroke }
 .guide-shot video { display:block; width:100%; height:auto; border-radius:12px; background:#e7eff6 }
 .guide-shot:has(video) figcaption { display:none }
 .guide-shot figcaption { margin-top:8px; color:#58616b; font-size:14px; text-align:center }
@@ -39,6 +44,7 @@ button:disabled { opacity:.52; cursor:default }
 button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-weight:600 }
 #filters { scroll-margin-top:24px; margin-top:30px }
 #filters input { width:100%; background:#ffffffb3 }
+#filters input:focus { outline:none; background:#fff }
 .choices { margin:14px 0; display:flex; gap:8px; flex-wrap:wrap; font-size:15px }
 #filters [role=status] { font-size:15px; margin-bottom:0 }
 .catalog { padding:0; list-style:none; margin:.5em 0 1em }
@@ -101,8 +107,7 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
 .docs-search input::placeholder { color:#58616b }
 #guide-nav a { display:block; color:#285979; padding:6px 0; text-decoration:none }
 #guide-nav a:focus-visible { outline-offset:-2px }
-.docs-search input:focus-visible { outline:2px solid #586b7d; outline-offset:-2px }
-.docs-search input:hover { outline:none }
+.docs-search input:focus { outline:none; background:#fff }
 #guide-nav a[aria-current=page] {
   color:#242421;
   font-weight:700;
@@ -199,9 +204,11 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
   #guide-nav > a:first-child { --icon:25% }
   #guide-nav > a:nth-child(2) { --icon:0% }
   #guide-nav > a:nth-child(3) { --icon:12.5% }
-  #guide-nav > a:nth-child(4) { --icon:37.5% }
-  #guide-nav > a:nth-child(5) { --icon:87.5% }
-  #guide-nav > a:nth-child(6) { --icon:100% }
+  #guide-nav > a[href$="/editor/"],.guide-links a[href="editor/"] { --icon:12.5% }
+  #guide-nav > a[href$="/platforms/"] { --icon:37.5% }
+  #guide-nav > a[href$="/distribution/"],.guide-links a[href="distribution/"] { --icon:62.5% }
+  #guide-nav > a[href$="/changelog/"] { --icon:87.5% }
+  #guide-nav > a[href$="/privacy/"] { --icon:100% }
   #guide-nav > a[aria-current] {
     font-weight:400;
     background:linear-gradient(#ffe39a,#ffe39a) 37px 68% / calc(100% - 35px) 7px no-repeat;
@@ -282,7 +289,7 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
   .guide-index { position:relative; padding-top:clamp(26px,8vw,48px); padding-bottom:76px }
   .guide-index::before {
     content:""; position:absolute; right:-2%; top:0; width:52%; max-width:235px; aspect-ratio:1.5;
-    background:url("assets/guide/reader.webp") center/contain no-repeat;
+    background:url("assets/guide/reader.svg") center/contain no-repeat;
   }
   .docs .guide-index h1 { font-size:clamp(30px,9.45vw,48px); margin:0 0 5px }
   .guide-index h1::before { left:-.25em; top:.03em; width:1.2em; height:1.18em; background:#ffdc7b; border-radius:56% 46% 53% 45%; transform:rotate(-12deg) }
@@ -310,11 +317,10 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
   }
   .guide-links a[href="../install/"] { --icon:0% }
   .guide-links a[href="quick-start/"] { --icon:12.5% }
-  .guide-links a[href$="#example"] { --icon:25% }
   .guide-links a[href="../platforms/"] { --icon:37.5% }
   .guide-links a[href$="#documents"] { --icon:50% }
-  .guide-links a[href$="#notion-delivery"]::before { background:url("assets/platforms/notion.svg") center / 88% no-repeat }
-  .guide-links a[href$="#obsidian-delivery"]::before { background:url("assets/platforms/obsidian.svg") center / 88% no-repeat }
+  #guide-nav > a[href$="/notion/"]::before,.guide-links a[href="notion/"]::before { background:url("assets/platforms/notion.svg") center / 88% no-repeat }
+  #guide-nav > a[href$="/obsidian/"]::before,.guide-links a[href^="obsidian/"]::before { background:url("assets/platforms/obsidian.svg") center / 88% no-repeat }
   .guide-links a[href$="#recovery"] { --icon:62.5% }
   .guide-links a[href$="#backup"] { --icon:75% }
   .guide-links a[href="../changelog/"] { --icon:87.5% }
