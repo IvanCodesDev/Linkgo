@@ -383,14 +383,14 @@ test('InfoQ waits for the platform upload queue even after the local preview dec
   assert.equal(polls,5)
 })
 
-function strippedInfo(t,{change,skip=false,late=false,complex=false}={}){
+function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}){
   const {w,editor,call}=fixture(t,url)
   const doc=w.document
   const input=doc.querySelector('input')
   input.value=''
   const code='def f():\n    # Python 注释\n    return 1'
   const html='<h2>开头</h2>'+(complex?'<h3>摘要</h3><h4>示例</h4><h5>程序</h5><pre>'+code+'</pre>':'')+
-    Array.from({length:13},(_,i)=>(complex?'<h2>路段 '+i+'</h2>':'')+
+    Array.from({length:count},(_,i)=>(complex?'<h2>路段 '+i+'</h2>':'')+
     '<p><img src="data:image/png;base64,QQ=="></p><p>图 '+i+'</p>').join('')+'<h5>结束</h5>'
   const files=[]
   let saves=0
@@ -426,6 +426,19 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false}={}){
     const range=w.getSelection().getRangeAt(0)
     files.push([file.name,file.type,range.startContainer.nextElementSibling?.textContent])
     add(range.startContainer)
+    if(file.name==='article-4.png'&&['slow-preview','stuck-preview'].includes(change)){
+      const image=editor.querySelector('img')
+      image.src='blob:https://xie.infoq.cn/preview'
+      const tick=w.setTimeout
+      const start=w.Date.now()
+      w.setTimeout=(fn,ms)=>tick(()=>{
+        if(change==='slow-preview'&&w.Date.now()-start>=42000){
+          image.src='https://example.org/image-4'
+          w.setTimeout=tick
+        }
+        fn()
+      },ms)
+    }
     if(change==='sleep'&&files.length===1){
       const tick=w.setTimeout
       w.setTimeout=fn=>{
@@ -459,6 +472,23 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false}={}){
   const verify=()=>call(editRich,'infoq','verify',title,html,{url})
   return {files,editor,loadDraft,repair,verify,run:()=>call(editRich,'infoq','write',title,html,{url}),saves:()=>saves}
 }
+
+test('InfoQ waits for image 4/12 to become remote after 42 seconds without duplicate pastes',async t=>{
+  const sample=strippedInfo(t,{change:'slow-preview',count:12})
+  const result=await sample.run()
+  assert.equal(result.ok,true,result.error)
+  assert.deepEqual(sample.files.map(([name])=>name),Array.from({length:12},(_,i)=>'article-'+(12-i)+'.png'))
+  assert.equal(sample.saves(),1)
+  assert.equal((await sample.verify()).ok,true)
+})
+
+test('InfoQ never saves a decoded but permanently local image 4/12',async t=>{
+  const sample=strippedInfo(t,{change:'stuck-preview',count:12})
+  const result=await sample.run()
+  assert.match(result.error,/第 4\/12 张图片未确认上传或位置（仍为临时预览）/)
+  assert.equal(sample.files.length,9)
+  assert.equal(sample.saves(),0)
+})
 
 test('InfoQ checks remote pictures again after a suspended timer without repeating a paste',async t=>{
   const sample=strippedInfo(t,{change:'sleep'})
@@ -1215,6 +1245,29 @@ test('XHS rehydrates failed opaque local image references at verified offsets',a
   assert.equal(result.staged,true,result.error)
   assert.deepEqual(stats,{saves:1,transactions:1})
   assert.deepEqual(seen.map(([,attrs])=>attrs.src),urls)
+})
+
+test('InfoQ 9/12 receipt fills just the first three images and never repastes existing content',async t=>{
+  const sample=strippedInfo(t,{count:12})
+  sample.loadDraft()
+  const {editor}=sample
+  const heading=editor.querySelector('h2')
+  const saved=[...editor.querySelectorAll('p')].filter(p=>!p.textContent).slice(3).map((p,i)=>{
+    const img=editor.ownerDocument.createElement('img')
+    img.src='https://example.org/image-'+(4+i)
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:840},naturalHeight:{value:400}})
+    p.append(img)
+    return img
+  })
+  assert.match((await sample.verify()).error,/已确认尾部配图（9\/12）/)
+  assert.equal(sample.files.length,0)
+  const result=await sample.repair({suffix:9})
+  assert.equal(result.ok,true,result.error)
+  assert.deepEqual(sample.files.map(([name])=>name),['article-3.png','article-2.png','article-1.png'])
+  assert.deepEqual([...editor.querySelectorAll('img')].slice(3),saved)
+  assert.equal(editor.querySelector('h2'),heading)
+  assert.equal(sample.saves(),1)
+  assert.equal((await sample.verify()).ok,true)
 })
 
 test('InfoQ only resumes a verified image suffix and preserves all previously saved nodes',async t=>{

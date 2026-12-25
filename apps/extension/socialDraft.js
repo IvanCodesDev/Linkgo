@@ -552,6 +552,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
     // is still visible. Track the ordered remote sources, not DOM identity.
     let remoteSince=0,remoteLast=''
     const remoteKey=images=>JSON.stringify(images.map(img=>img.currentSrc||img.src))
+    const remoteImage=img=>/^https:\/\//i.test(img.src)&&/^https:\/\//i.test(img.currentSrc||img.src)
     const infoUpload=()=>{
       if(!info||mode==='verify')return
       const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT)
@@ -565,7 +566,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
           // The writer can keep its completed "1 / 1" label mounted.
           // Require actual decoded remote pictures as independent evidence.
           const images=picturesIn(editor)
-          const ready=images.length&&images.every(img=>visibleImage(img)&&/^https:\/\//i.test(img.src))
+          const ready=images.length&&images.every(img=>visibleImage(img)&&remoteImage(img))
           if(ready&&count[1]===count[2])continue
           // In background tabs a 0/1 toast can stay frozen after the
           // editor has replaced the local URL. Require a *new* remote
@@ -637,7 +638,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
       const [actualPictures,expectedPictures]=count(imageSelector)
       if(actualPictures!==expectedPictures){
         if(info&&actualPictures>0&&actualPictures<expectedPictures&&suffixMatches(live,actualPictures)&&
-          picturesIn(live).every(img=>visibleImage(img)&&img.src.startsWith('https://'))&&
+          picturesIn(live).every(img=>visibleImage(img)&&remoteImage(img))&&
           !uploading(live)&&!broken(live))return '已确认尾部配图（'+actualPictures+'/'+expectedPictures+'）'
         if(info&&!actualPictures&&!suffixMatches(live,0))return '原稿标题、代码或段落位置已变化，未补图'
         return '图片数量不符（'+actualPictures+'/'+expectedPictures+'）'
@@ -677,7 +678,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
     const fillMissing=info&&mode==='repair'&&wantedId?.imagesOnly===true
     const insertedInfo=fillMissing&&Number.isSafeInteger(wantedId?.suffix)?wantedId.suffix:0
     const exactSuffix=()=>insertedInfo>=0&&insertedInfo<slots.length&&suffixMatches(editor,insertedInfo)&&
-      picturesIn(editor).length===insertedInfo&&picturesIn(editor).every(img=>visibleImage(img)&&img.src.startsWith('https://'))
+      picturesIn(editor).length===insertedInfo&&picturesIn(editor).every(img=>visibleImage(img)&&remoteImage(img))
     if(fillMissing){
       checkDraft()
       // Reopening can mount a blank form first, then replace it entirely.
@@ -746,7 +747,8 @@ export async function editRich(platform, mode, title, html, wantedId) {
       return {ok:true}
     }
     if(!resumeImages&&!fillMissing&&!emptyRecovery){
-      if (input.value.trim() || !emptyEditor()) return {error:'编辑页已有其他内容，已停止写入'}
+      if (input.value.trim() || !emptyEditor()) return {error:info?
+        'InfoQ 编辑页已有其他内容，已停止写入，请核对草稿箱':'编辑页已有其他内容，已停止写入'}
       if (input.maxLength>0 && title.length>input.maxLength) return {error:'标题超过平台长度限制'}
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),'value').set.call(input,title)
       input.dispatchEvent(new Event('input',{bubbles:true}))
@@ -1082,27 +1084,42 @@ export async function editRich(platform, mode, title, html, wantedId) {
               throw new Error(stop+'插入前正文已变化，请核对草稿箱')
             editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:clipboard,bubbles:true,cancelable:true}))
             let stable=0
-            if(!await until(()=>{
+            const settledUpload=()=>{
               checkDraft()
+              if(!editor.isConnected||!input.isConnected||input.value!==title)
+                throw new Error(stop+'上传时编辑页已变化，请核对草稿箱')
               const imgs=picturesIn(editor)
               if(imgs.length>pictures.length-i)throw new Error(stop+'出现多余图片，已停止，请核对草稿箱')
-              if(imgs.length===pictures.length-i&&imgs.every(img=>visibleImage(img)&&/^https:\/\//i.test(img.src))&&
-                signature(editor)===partialSignature(i)){
+              for(const img of imgs)if(img.loading==='lazy')img.loading='eager'
+              const ready=imgs.length===pictures.length-i&&imgs.every(img=>visibleImage(img)&&remoteImage(img))
+              if(ready&&signature(editor)===partialSignature(i)){
                 const key=remoteKey(imgs)
                 if(remoteLast!==key||!remoteSince){remoteSince=Date.now();stable=0}
                 remoteLast=key
               }else{remoteSince=0;remoteLast=''}
-              stable=imgs.length===pictures.length-i&&imgs.every(img=>visibleImage(img)&&/^https:\/\//i.test(img.src))&&
-                unchanged(i)?stable+1:0
+              stable=ready&&unchanged(i)?stable+1:0
               const settled=stable>=4||stable>=2&&!!remoteSince&&Date.now()-remoteSince>=600
               if(settled&&nextPhoto&&imgs[0]===nextPhoto)
                 throw new Error(stop+'与相邻图片顺序不符，已停止插图，请核对草稿箱')
               return settled
-            },30000,true)){
+            }
+            let complete=await until(settledUpload,30000,true)
+            if(!complete){
+              // The writer inserts a blob preview before the server returns
+              // an image. Give only the expected slot a longer upload window.
+              // Do not paste again or move the cursor during this wait.
+              const imgs=picturesIn(editor)
+              if(imgs.length===pictures.length-i&&!broken(editor)&&signature(editor)===partialSignature(i)&&
+                (!remoteImage(imgs[0])||infoUpload()||uploading(editor)||remoteSince)){
+                complete=await until(settledUpload,60000,true)
+              }
+            }
+            if(!complete){
               const imgs=picturesIn(editor)
               const pos=JSON.parse(signature(editor)).slice(1).find(a=>a[0]==='IMG')?.[1]
               const detail=!imgs.length?'没有图片节点':pos!==offset?'位置 '+pos+'/'+offset:
-                !imgs.every(visibleImage)?'图片未加载':!imgs.every(img=>/^https:\/\//i.test(img.src))?'仍为临时预览':
+                imgs.some(img=>/^(blob:|data:image\/)/i.test(img.currentSrc||img.src))?'仍为临时预览':
+                !imgs.every(visibleImage)?'图片未加载':!imgs.every(remoteImage)?'图片状态未稳定':
                 infoUpload()?'平台仍在上传 '+infoUpload():uploading(editor)||broken(editor)?'图片仍在处理':
                 signature(editor)!==partialSignature(i)?mismatch(editor):'图片状态未稳定'
               throw new Error(stop+'未确认上传或位置（'+detail+'），请核对草稿箱')
@@ -1354,12 +1371,21 @@ async function socialAttempt(article,report,checkpoint) {
     if(pattern.test(page))await chrome.storage.local.set({[key]:page})
     report(84,article.repair?article.imagesOnly?'核对原稿并补齐配图':'核对原稿并修复标题':article.verifyOnly?'核对原稿':'写入标题和正文')
     const content=isInfoq?await pageCall(tab,page,prepareToutiaoHtml,[html,'infoq']):html
-    if(isInfoq&&article.verifyOnly){
-      // This tab already reopened the exact stored draft. No second editor
-      // session is needed for a user-requested, read-only verification.
+    if(isInfoq&&!article.repair&&(article.verifyOnly||stored)){
+      // A failed upload can leave a complete or partial draft behind. Even
+      // an old Studio's retry must first read that exact draft. A partial
+      // match returns the checked suffix receipt for explicit image repair.
       report(94,'核对已保存的稿件')
-      await pageCall(tab,page,editRich,['infoq','verify',article.title,content,{url:page}])
-      return {url:page,...await checkExcerpt(tab,page,article.title,article.excerpt)}
+      let blank=false
+      try{await pageCall(tab,page,editRich,['infoq','verify',article.title,content,{url:page}])}
+      catch(error){
+        if(article.verifyOnly||!article.confirmedNoDraft||
+          error.message!=='InfoQ 重开后标题和正文均为空，未确认保存，请核对草稿箱')throw error
+        // The explicit blank retry below still has its own hydration,
+        // URL, title and empty-editor guards before any paste.
+        blank=true
+      }
+      if(!blank)return {url:page,...await checkExcerpt(tab,page,article.title,article.excerpt)}
     }
     if(!article.verifyOnly&&!article.repair&&!stored)await prepareExcerpt(tab,page,article.title,article.excerpt)
     if(article.repair){
@@ -1370,7 +1396,7 @@ async function socialAttempt(article,report,checkpoint) {
         article.repair?{url:page,original:html,emptyOnly:article.emptyOnly===true}:{url:page}
       try{await writeWithProgress(tab,page,['infoq',article.repair?'repair':'write',article.title,content,target],report)}
       catch(error){
-        if((!stored||article.imagesOnly&&checkpoint.url===page)&&pattern.test(page)&&/^InfoQ 第 \d+\/\d+ 张图片未确认上传或位置（(?:图片状态未稳定|平台仍在上传 0\/1)），请核对草稿箱$/.test(error.message))
+        if((!stored||article.imagesOnly&&checkpoint.url===page)&&pattern.test(page)&&/^InfoQ 第 \d+\/\d+ 张图片未确认上传或位置（(?:仍为临时预览|图片状态未稳定|平台仍在上传 0\/1)），请核对草稿箱$/.test(error.message))
           checkpoint.interrupted={url:page}
         throw error
       }

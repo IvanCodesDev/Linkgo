@@ -25,6 +25,36 @@ test('InfoQ readback uses one existing draft and no source files',async t=>{
   assert.deepEqual(calls,['open','verify','close'])
 })
 
+test('InfoQ retries read the recorded draft before any write, even after a no-draft confirmation',async t=>{
+  const url='https://xie.infoq.cn/draft/42'
+  const store={'editor:infoq:partial':url}
+  const modes=[]
+  let error
+  globalThis.chrome={
+    tabs:{create:async opts=>{assert.equal(opts.url,url);return {id:1}},get:async()=>({url}),remove:async()=>{}},
+    storage:{local:{get:async()=>store,set:async values=>assert.deepEqual(values,store)}},
+    scripting:{executeScript:async({func,args})=>{
+      if(func.name==='prepareToutiaoHtml')return [{result:args[0]}]
+      assert.equal(func.name,'editRich')
+      modes.push(args[1])
+      assert.equal(args[4].url,url)
+      return [{result:error?{error}:{ok:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const article={platform:'infoq',taskId:'partial',title:'原稿',html:'<p>段落</p><img src="abc">'.repeat(12),
+    images:[{marker:'abc',source:'data:image/png;base64,AA=='}]}
+  error='重开草稿后已确认尾部配图（9/12），请核对草稿箱'
+  await assert.rejects(socialDraft(article,()=>{}),{message:error})
+  error='InfoQ 重开后文章标题不符，请核对草稿箱'
+  await assert.rejects(socialDraft({...article,confirmedNoDraft:true},()=>{}),{message:error})
+  error='InfoQ 重开后标题和正文均为空，未确认保存，请核对草稿箱'
+  await assert.rejects(socialDraft({...article,verifyOnly:true},()=>{}),{message:error})
+  error=undefined
+  assert.deepEqual(await socialDraft(article,()=>{}),{url})
+  assert.deepEqual(modes,['verify','verify','verify','verify'])
+})
+
 function longArticle(t,read,imageCount=2){
   const store={},modes=[],events=[]
   const url='https://creator.xiaohongshu.com/publish/publish?from=menu&target=article'
@@ -84,7 +114,7 @@ for(const stalled of [true,false])test('XHS only continues an increasing image s
   }
 })
 
-for(const state of ['图片状态未稳定','平台仍在上传 0/1'])
+for(const state of ['图片状态未稳定','平台仍在上传 0/1','仍为临时预览'])
 test('InfoQ continues only the verified suffix after '+state+' without pasting twice',async t=>{
   const store={},tabs=new Map(),calls=[],url='https://xie.infoq.cn/draft/42'
   let id=0
