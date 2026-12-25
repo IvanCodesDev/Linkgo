@@ -1,6 +1,8 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {runInNewContext} from 'node:vm'
 import {canRestoreFile,canRestoreImage,digest,ensureFileService,repairFiles,restoreImages,resumeFileService,storeFile} from '../../studio/src/articleFiles.ts'
 
 const origin='http://127.0.0.1:5176'
@@ -24,6 +26,98 @@ function browser(t){
   }
   return {service,entries,cache}
 }
+
+// Exercise the actual worker and Cache API response objects without installing
+// a registration or touching the browser's normal profile.
+function localWorker(t){
+  const {entries,cache}=browser(t)
+  const listeners={}
+  const self={location:new URL(origin),addEventListener:(type,fn)=>{listeners[type]=fn}}
+  const worker=readFileSync(new URL('../../studio/public/article-files.js',import.meta.url),'utf8')
+  runInNewContext(worker,{self,URL,Response,Headers,caches})
+  cache.match=async url=>entries.get(new URL(url,origin).pathname)?.clone()
+  function request(path,range,method='GET'){
+    let pending
+    listeners.fetch({request:new Request(new URL(path,origin),{method,headers:range?{Range:range}:{}}),
+      respondWith(value){pending=value}})
+    return pending
+  }
+  return {entries,cache,request}
+}
+
+test('local worker never serves partial cache entries as full files or turns them into successful seeks',async t=>{
+  const {entries,request,cache}=localWorker(t)
+  const key='/_linkgo/files/video/old-clip'
+  for(const entry of [
+    new Response('bad',{status:206}),
+    new Response('bad',{headers:{'Content-Range':'bytes 2-4/100'}}),
+    new Response('bad',{headers:{'Content-Range':''}}),
+    new Response('bad',{headers:{'Content-Length':'30'}}),
+    new Response('bad',{headers:{'Content-Length':'3.0'}}),
+    new Response(''),
+    new Response('temporary',{status:503}),
+    new Response('accepted',{status:202})
+  ]){
+    entries.set(key,entry)
+    for(const range of [undefined,'bytes=0-1']){
+      const response=await request(key,range)
+      assert.equal(response.status,422)
+      assert.equal(response.headers.has('Content-Range'),false)
+      assert.equal(response.headers.get('Cache-Control'),'no-store')
+    }
+    assert.equal(entries.get(key),entry)
+  }
+  cache.match=async()=>{throw new Error('cache unavailable')}
+  assert.equal((await request(key)).status,503)
+})
+
+test('local worker supports metadata requests, media seeks and repaired originals without leaking other routes',async t=>{
+  const {entries,request}=localWorker(t)
+  const key='/_linkgo/files/video/old-clip'
+  assert.equal(request('/article-files.js'),undefined)
+  assert.equal(request('https://other.invalid'+key),undefined)
+  assert.equal((await request(key)).status,404)
+  entries.set(key,new Response('abcdef',{headers:{'Content-Type':'video/mp4','Content-Security-Policy':'sandbox'}}))
+  assert.equal((await request(key,undefined,'POST')).status,405)
+  const head=await request(key,undefined,'HEAD')
+  assert.equal(head.status,200)
+  assert.equal(head.headers.get('Content-Length'),'6')
+  assert.equal(head.body,null)
+  assert.equal(await (await request(key)).text(),'abcdef')
+  for(const [range,text,span] of [['bytes=2-3','cd','2-3'],['bytes=-2','ef','4-5'],['bytes=4-','ef','4-5'],
+    ['bytes=3-999','def','3-5'],['BYTES=0-0','a','0-0']]){
+    const res=await request(key,range)
+    assert.equal(res.status,206)
+    assert.equal(res.headers.get('Content-Range'),'bytes '+span+'/6')
+    assert.equal(res.headers.get('Content-Length'),String(text.length))
+    assert.equal(res.headers.get('Accept-Ranges'),'bytes')
+    assert.equal(res.headers.get('Content-Security-Policy'),'sandbox')
+    assert.equal(res.headers.get('Content-Type'),'video/mp4')
+    assert.equal(await res.text(),text)
+  }
+  for(const range of ['bytes=6-','bytes=4-2','bytes=-0','bytes=-','bytes=0-1,3-4']){
+    const res=await request(key,range)
+    assert.equal(res.status,416)
+    assert.equal(res.headers.get('Content-Range'),'bytes */6')
+  }
+  const pdf=await storeFile(new File(['original'],'报告.pdf',{type:'application/pdf'}))
+  const res=await request(pdf)
+  assert.match(res.headers.get('Content-Disposition'),/attachment/)
+  assert.equal(res.headers.get('X-Content-Type-Options'),'nosniff')
+  assert.equal(await res.text(),'original')
+})
+
+test('adding a photo again replaces cached bytes with an empty range header',async t=>{
+  const {entries,cache}=browser(t)
+  const file=image('photo')
+  const key=await storeFile(file)
+  const headers=new Headers(entries.get(key).headers)
+  headers.set('Content-Range','')
+  entries.set(key,new Response(file,{headers}))
+  assert.equal(await storeFile(file),key)
+  assert.equal(cache.writes,2)
+  assert.equal(entries.get(key).headers.has('Content-Range'),false)
+})
 
 test('existing media reattaches the local worker on startup and parallel requests wait for control',async t=>{
   const {service,entries}=browser(t)
@@ -158,6 +252,22 @@ test('cancelled uploads do not start a cache write while waiting for an existing
   cache.match=async()=>{controller.abort()}
   await assert.rejects(storeFile(image('cancel'),controller.signal),{name:'AbortError'})
   assert.equal(cache.writes,0)
+})
+
+test('cancelling during a cache write reports cancellation but leaves shared bytes usable on retry',async t=>{
+  const {cache,entries}=browser(t)
+  const controller=new AbortController()
+  const put=cache.put
+  cache.put=async(key,response)=>{
+    await put(key,response)
+    controller.abort()
+  }
+  const file=image('shared original')
+  await assert.rejects(storeFile(file,controller.signal),{name:'AbortError'})
+  const key=path('shared original')
+  assert.equal(await entries.get(key).clone().text(),'shared original')
+  assert.equal(await storeFile(file),key)
+  assert.equal(cache.writes,1)
 })
 
 test('adding an original again heals a corrupt same-size cached object while keeping the stable URL',async t=>{

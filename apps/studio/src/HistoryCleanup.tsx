@@ -51,14 +51,14 @@ function LocalFiles(){
         </dl>}
         {report.total.count>0&&<p className="muted">相同文件只计一次。清理任务记录不会删除这些文件。</p>}
         {report.total.unknown>0&&<p className="muted">有 {report.total.unknown} 个文件未记录大小，未计入容量。</p>}
-        {report.legacy>0&&<p className="muted">{report.legacy} 个旧版文件没有校验信息，仅检查是否存在。缺失时请在原文重新添加。</p>}
+        {report.legacy>0&&<p className="muted">{report.legacy} 个旧版文件无法与原件比对。缺失或损坏时请在原文重新添加。</p>}
         {report.unreadable>0&&<p role="alert">{report.unreadable} 个文件暂时无法读取，请重新检查。</p>}
         {report.verifiable>report.images?(verify?<p role="status">已校验 {report.verifiable} 个文件，{report.damaged?report.damaged+' 个与原文件不符。':'均与原文件一致。'}</p>:
           <button className="text-action" onClick={()=>{reset();setVerify(true)}}>校验文件内容（{report.verifiable} 个）</button>):
           report.images>0&&(verify?<p role="status">已校验 {report.images} 张图片，{report.damaged?report.damaged+' 张与原图不符。':'均与原图一致。'}</p>:
           <button className="text-action" onClick={()=>{reset();setVerify(true)}}>校验图片内容（{report.images} 张）</button>)}
         {problems.length>0&&<>
-          <p role="status">{report.unreadable?'需检查':report.damaged?'缺少或损坏':'缺少'} {report.missing.length} 个本地文件，涉及以下文章或任务。</p>
+          <p role="status">{report.unreadable?'需检查':report.damaged||report.incomplete?'缺少或损坏':'缺少'} {report.missing.length} 个本地文件，涉及以下文章或任务。</p>
           <ul>{problems.slice((page-1)*size,page*size).map(({href,title,count})=>
             <li key={href}><a className="text-action" href={href}>{title}</a><span>{href.startsWith('#task/')?'任务':'文章'} · {count} 个待修复</span></li>)}</ul>
           {last>1&&<Pagination current={page} last={last} total={problems.length} unit="条" change={setPage}/>}

@@ -1,4 +1,4 @@
-import {canRestoreFile,canRestoreImage,digest,existingFileCache,filePath,matchesAsset,originalName} from './articleFiles'
+import {canRestoreFile,canRestoreImage,completeCachedFile,digest,existingFileCache,filePath,matchesAsset,originalName,validCacheHeaders} from './articleFiles'
 import type {Draft} from './data'
 import {renderDraftBody} from './markdown'
 import {openTasks} from './tasks'
@@ -79,6 +79,7 @@ export async function inspectStorage(signal:AbortSignal,verify?:(index:number,to
   const cache=await existingFileCache()
   const files=new Map<string,number|undefined>()
   const unreadable=new Set<string>()
+  const incomplete=new Set<string>()
   if(cache){
     const requests=(await cache.keys()).values()
     async function measure(){
@@ -98,6 +99,11 @@ export async function inspectStorage(signal:AbortSignal,verify?:(index:number,to
           continue
         }
         if(!response||response.ok===false)continue
+        if(!validCacheHeaders(response)){
+          files.set(path,undefined)
+          incomplete.add(path)
+          continue
+        }
         // The file service writes Content-Length. Avoid materializing large
         // video bodies just to count bytes on legacy entries without it.
         const raw=response.headers.get('Content-Length')
@@ -135,12 +141,13 @@ export async function inspectStorage(signal:AbortSignal,verify?:(index:number,to
         const response=await cache.match(path)
         signal.throwIfAborted()
         unreadable.delete(path)
+        incomplete.delete(path)
         if(!response?.ok){files.delete(path);continue}
         const blob=await response.blob()
         files.set(path,blob.size)
         const hash=await digest(blob,signal)
         const type=blob.type.split(';')[0]||'application/octet-stream'
-        if(!blob.size||!await matchesAsset(path,type,originalName(response),hash,signal))damaged.add(path)
+        if(!completeCachedFile(response,blob)||!await matchesAsset(path,type,originalName(response),hash,signal))damaged.add(path)
         checked++
         if(canRestoreImage(path))images++
       }catch{
@@ -153,7 +160,7 @@ export async function inspectStorage(signal:AbortSignal,verify?:(index:number,to
   const problems:Problem[]=[]
   for(const {title,href,refs} of records){
     let count=0
-    for(const path of refs)if(!files.has(path)||damaged.has(path)||unreadable.has(path)){
+    for(const path of refs)if(!files.has(path)||damaged.has(path)||unreadable.has(path)||incomplete.has(path)){
       missing.add(path)
       count++
     }
@@ -166,6 +173,7 @@ export async function inspectStorage(signal:AbortSignal,verify?:(index:number,to
   }
   // This is an observation across separate stores, never permission to delete.
   return {total,current,archived,unused,missing:[...missing],problems,
+    incomplete:[...incomplete].filter(path=>referenced.has(path)).length,
     images:verify?images:candidates.filter(canRestoreImage).length,verifiable:verify?checked:candidates.length,
     damaged:damaged.size,unreadable:unreadable.size,legacy:[...referenced].filter(path=>!canRestoreFile(path)).length}
 }

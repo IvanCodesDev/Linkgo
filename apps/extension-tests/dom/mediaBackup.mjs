@@ -72,7 +72,7 @@ async function library(){
   globalThis.caches={has:async()=>true,open:async()=>({
     match:async url=>{
       assert.equal(url,path)
-      return {ok:true,headers:new Headers({'Content-Length':String(clip.size)}),blob:async()=>clip}
+      return {ok:true,status:200,headers:new Headers({'Content-Length':String(clip.size)}),blob:async()=>clip}
     },
     put:async(url,response)=>{
       assert.equal(url,path)

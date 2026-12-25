@@ -43,7 +43,7 @@ globalThis.caches={
   has:async name=>name==='linkgo-article-files-v1',
   open:async()=>({
     keys:async()=>localFiles,
-    match:async()=>({headers:new Headers({'Content-Length':String(photo.size)})})
+    match:async()=>({ok:true,status:200,headers:new Headers({'Content-Length':String(photo.size)})})
   })
 }
 const open=()=>openWorkspace(()=>({active:'a',drafts:[initial]}),cleanBody)

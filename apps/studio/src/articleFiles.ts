@@ -1,10 +1,20 @@
+import {cacheName,ensureFileService} from './fileService.ts'
+export {ensureFileService,existingFileCache,openFileCache,resumeFileService} from './fileService.ts'
+
 export type FileKind='image'|'video'|'audio'|'file'
 export const fileKinds:Record<FileKind,string>={image:'图片',video:'视频',audio:'音频',file:'附件'}
 export function kindOf(file:Pick<File,'type'>):FileKind{
   for(const kind of ['image','video','audio'] as const)if(file.type.startsWith(kind+'/'))return kind
   return 'file'
 }
-const cacheName='linkgo-article-files-v1'
+// Page, time and crop fragments belong to each occurrence, not to the
+// shared file. Escape delimiters when inserting a URL back into Markdown.
+export function assetFragment(raw:string){
+  const index=raw.indexOf('#')
+  if(index<0)return ''
+  return raw.slice(index).replace(/[\s"'<>\\()\x60]/g,c=>
+    /['()]/.test(c)?'%'+c.charCodeAt(0).toString(16):encodeURIComponent(c))
+}
 // Identify local media without following URLs from the document.
 export function filePath(raw:string|null|undefined){
   if(!raw?.includes('/_linkgo/files/'))return
@@ -14,52 +24,6 @@ export function filePath(raw:string|null|undefined){
     if(url.origin===origin&&!url.username&&!url.password&&!url.search&&/^\/_linkgo\/files\/(?:image|file|audio|video)\/[\w-]+$/.test(url.pathname))return url.pathname
   }catch{ /* Ignore malformed links in older drafts. */ }
 }
-// Inventory must work without installing a worker or creating an empty cache.
-export async function existingFileCache(){
-  if(!globalThis.caches)throw new Error('当前浏览器无法访问本地文件缓存。')
-  if(await caches.has(cacheName))return caches.open(cacheName)
-}
-const workerPath='/article-files.js'
-let starting:Promise<void>|undefined
-function controlled(service:ServiceWorkerContainer){
-  return service.controller?.scriptURL===new URL(workerPath,location.origin).href
-}
-
-// A registration alone doesn't guarantee this tab can resolve local URLs.
-// Wait for control, bounding registration and activation by one deadline.
-export async function ensureFileService(){
-  const service=navigator.serviceWorker
-  if(!service)throw new Error('当前浏览器无法保存本地媒体，请使用 HTTPS 或本机预览地址。')
-  if(controlled(service))return
-  if(!starting)starting=new Promise<void>((resolve,reject)=>{
-    const check=()=>{if(controlled(service))finish()}
-    const finish=(error?:Error)=>{
-      clearTimeout(timer)
-      service.removeEventListener('controllerchange',check)
-      if(error)reject(error)
-      else resolve()
-    }
-    const timer=setTimeout(()=>finish(new Error('本地文件服务未就绪，请重试。')),8000)
-    service.addEventListener('controllerchange',check)
-    Promise.resolve().then(()=>service.register(workerPath)).then(registration=>{
-      // An already active registration won't fire "activate" again on reload.
-      if(controlled(service))finish()
-      else registration.active?.postMessage('linkgo:claim-files')
-    }).catch(()=>finish(new Error('本地文件服务启动失败，请检查浏览器设置。')))
-  }).finally(()=>{starting=undefined})
-  await starting
-}
-
-export async function resumeFileService(){
-  if(!globalThis.caches||!navigator.serviceWorker||controlled(navigator.serviceWorker))return
-  if(await caches.has(cacheName))await ensureFileService()
-}
-
-export async function openFileCache(){
-  await ensureFileService()
-  return caches.open(cacheName)
-}
-
 // Keep the same SHA-256 as existing images and ZIPs. WebCrypto needs one
 // contiguous buffer, so feed large blobs to an incremental hash instead.
 export async function digest(blob:Blob,signal?:AbortSignal,progress?:(percent:number)=>void){
@@ -98,6 +62,17 @@ export function originalName(response:Response){
   const value=response.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
   try{return value?attachmentName(decodeURIComponent(value)):undefined}catch{return}
 }
+// Only for raw, local cache entries. A digest calculated from a truncated
+// legacy file would otherwise make the incomplete copy look authoritative.
+export function validCacheHeaders(response:Response){
+  const length=response.headers.get('Content-Length')
+  return response.ok&&response.status===200&&!response.headers.has('Content-Range')&&
+    (length===null||/^\d+$/.test(length)&&Number.isSafeInteger(Number(length))&&Number(length)>0)
+}
+export function completeCachedFile(response:Response,blob:Blob){
+  const length=response.headers.get('Content-Length')
+  return validCacheHeaders(response)&&blob.size>0&&(length===null||Number(length)===blob.size)
+}
 function storedType(file:Pick<File,'type'>){
   return kindOf(file)==='file'?'application/octet-stream':file.type.split(';')[0]
 }
@@ -125,6 +100,20 @@ export async function matchesAsset(path:string,type:string,name:string|undefined
 }
 export function canRestoreImage(src:string){
   return /^\/_linkgo\/files\/image\/[0-9a-f]{64}$/.test(src)
+}
+// Preview and dispatch must agree on the bytes, including on legacy URLs
+// where there is no content hash. A decoder can display a partial JPEG.
+export class ChangedImage extends Error {}
+export async function checkedLocalImage(response:Response,path:string,signal:AbortSignal){
+  signal.throwIfAborted()
+  // The file worker rejects partial entries with 422 before serving any bytes.
+  if(!response.ok&&response.status!==422)throw new Error('无法读取稿件图片')
+  if(!validCacheHeaders(response))throw new ChangedImage('不完整，请补回原图后再分发')
+  const blob=await response.blob()
+  signal.throwIfAborted()
+  if(!completeCachedFile(response,blob)||!blob.type.startsWith('image/'))throw new ChangedImage('不完整，请补回原图后再分发')
+  if(canRestoreImage(path)&&!path.endsWith('/'+await digest(blob,signal)))throw new ChangedImage('与保存时的原图不符，请补回原图后再分发')
+  return blob
 }
 export function isLocalImage(src:string){
   return src.startsWith('/_linkgo/files/image/')||!!filePath(src)?.startsWith('/_linkgo/files/image/')
@@ -159,14 +148,17 @@ async function writeFile(file:File,kind:FileKind,url:string,signal?:AbortSignal,
         // A valid-looking cache key and byte count do not prove the stored
         // content survived intact. A fresh original can heal that exact key.
         const cached=await existing.blob().catch(()=>undefined)
-        if(cached?.size===file.size&&await digest(cached,signal)===reuseHash)return url
+        if(cached&&completeCachedFile(existing,cached)&&await digest(cached,signal)===reuseHash)return url
       }
     }
     signal?.throwIfAborted()
     await cache.put(url,new Response(file,{headers}))
+    // Cache.put cannot be interrupted. Never delete a content-addressed
+    // file shared by other drafts, but stop the cancelled caller here.
+    signal?.throwIfAborted()
   }catch(error){
     signal?.throwIfAborted()
-    if(error instanceof Error&&error.name==='QuotaExceededError')
+    if((error instanceof Error||error instanceof DOMException)&&error.name==='QuotaExceededError')
       throw new DOMException('浏览器存储空间不足，请腾出空间后重试。','QuotaExceededError')
     throw new Error('无法保存本地文件，请检查浏览器存储设置。')
   }
