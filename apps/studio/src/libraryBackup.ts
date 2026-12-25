@@ -1,7 +1,8 @@
 import {archiveLimit,payloadLimit as limit,storedArchive} from './storedArchive'
-import {assetKey,attachmentName,canRestoreFile,digest,existingFileCache,filePath,kindOf,matchesAsset,openFileCache,originalName,storeBackupAsset} from './articleFiles'
+import {assetFragment,assetKey,attachmentName,canRestoreFile,completeCachedFile,digest,existingFileCache,filePath,kindOf,matchesAsset,openFileCache,originalName,storeBackupAsset} from './articleFiles'
 import {cleanBody,platforms,type Draft} from './data'
 import {markdownParser} from './markdown'
+import {isObsidianNoteId} from './markdownMetadata'
 import {archive} from './markdownExport'
 import {references} from './storageUsage'
 import {articleSource} from '../../extension/articleSource.js'
@@ -36,7 +37,10 @@ function articleCopy(value:Saved):Saved{
       article.variants[id]={title:v.title,excerpt:v.excerpt,cover:v.cover}
     }
   }
-  if(source?.platform==='markdown'||source?.platform==='obsidian')article.source={platform:source.platform}
+  if(source?.platform==='markdown')article.source={platform:'markdown'}
+  else if(source?.platform==='obsidian'){
+    article.source=isObsidianNoteId(source.noteId)?{platform:'obsidian',noteId:source.noteId}:{platform:'obsidian'}
+  }
   else if(source?.platform==='notion'&&typeof source.url==='string'&&/^https:\/\/www\.notion\.so\/[a-f0-9]{32}$/.test(source.url)){
     article.source={platform:'notion',url:source.url}
   }else if(source&&typeof source.url==='string'){
@@ -79,6 +83,7 @@ export async function backupLibrary(drafts:Draft[],signal:AbortSignal,progress:P
     if(Number(response.headers.get('Content-Length'))>limit-total)throw new Error(tooLarge)
     const blob=await response.blob()
     if(!blob.size)throw new Error(missing)
+    if(!completeCachedFile(response,blob))throw new Error('《'+title.slice(0,60)+'》的本地文件不完整，请补回原文件后再备份。')
     total+=blob.size
     if(total>limit)throw new Error(tooLarge)
     const hash=await digest(blob,signal,percent=>progress(step+' · 校验 '+percent+'%'))
@@ -184,7 +189,7 @@ export async function repairFromBackup(backup:Blob,missing:string[],signal:Abort
 function remap(article:Saved,resolve:(path:string)=>string):Saved{
   const restored=(raw:string)=>{
     const path=filePath(raw)
-    return path?resolve(path):raw
+    return path?resolve(path)+assetFragment(raw):raw
   }
   const draft={...article}
   if(draft.cover)draft.cover=restored(draft.cover)
@@ -256,7 +261,7 @@ async function restoreAssets(plan:Plan,signal:AbortSignal,progress:Progress){
       const stored=await cache.match(candidate)
       if(!stored)continue
       const blob=await stored.blob()
-      if(stored.ok&&blob.type.split(';')[0]===file.type&&blob.size===file.size&&await digest(blob,signal)===hash&&
+      if(completeCachedFile(stored,blob)&&blob.type.split(';')[0]===file.type&&blob.size===file.size&&await digest(blob,signal)===hash&&
         (kind!=='file'||(originalName(stored)??candidate.split('/').at(-1))===file.name)){
         urls.set(path,candidate)
         reuse=true

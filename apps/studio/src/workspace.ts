@@ -4,15 +4,19 @@ type WorkspaceData={drafts:Draft[],active:string}
 export type Version={revision:string,time:number,title:string,size:number}
 type StoredDraft={id:string,revision:string,draft:Draft,versions?:Version[]}
 const versionKey=(id:string,revision:string)=>['version',id,revision]
+export class VersionSaveError extends Error {}
 function checkpoint(store:IDBObjectStore,row:StoredDraft,force=false){
   const versions=row.versions??[]
   const {draft,revision,id}=row
   const time=Date.now()
   if(versions[0]?.revision===revision||!force&&versions[0]&&time-versions[0].time<300000)return versions
-  if(!draft.body&&!draft.markdown&&!draft.title&&!draft.excerpt&&!draft.cover)return versions
+  if(!(draft.markdown??draft.body)?.trim()&&!draft.title?.trim()&&!draft.excerpt?.trim()&&!draft.cover){
+    if(force)throw new VersionSaveError('请先填写文章内容')
+    return versions
+  }
   const size=JSON.stringify(draft).length*2
   if(size>24*1024*1024){
-    if(force)throw Error('当前稿件过大，请使用文章库备份')
+    if(force)throw new VersionSaveError('当前稿件过大，请使用文章库备份')
     return versions
   }
   const list=[{revision,time,title:draft.title,size},...versions]
@@ -29,6 +33,11 @@ function checkpoint(store:IDBObjectStore,row:StoredDraft,force=false){
 }
 type Recovery={local:Draft,copy:Draft,original?:Draft}
 export class DraftConflict extends Error {}
+export function importQuotaError(reason:unknown){
+  if((reason instanceof Error||reason instanceof DOMException)&&reason.name==='QuotaExceededError'){
+    return '浏览器存储空间不足，文章尚未导入。请腾出空间后在此重试。'
+  }
+}
 export type BackupSnapshot=(items:Draft[],all:boolean,signal:AbortSignal)=>Promise<Draft[]>
 
 const importsChannel='linkgo-imports'
@@ -80,18 +89,29 @@ function initialize(db:IDBDatabase,legacy:()=>WorkspaceData){
     let rows:StoredDraft[],active:string
     tx.oncomplete=()=>resolve({rows,active})
     tx.onabort=()=>reject(tx.error)
+    function chooseActive(preferred:string){
+      if(preferred&&rows.some(row=>row.id===preferred))return preferred
+      // Older tabs could leave the key pointing to a deleted record. Use
+      // the latest edit, without materializing any of the article bodies.
+      let latest:StoredDraft|undefined
+      for(const row of rows)if(!latest||(row.draft.modified??0)>(latest.draft.modified??0))latest=row
+      return latest?.id??''
+    }
     request.onsuccess=()=>{
       if(request.result!==undefined){
-        active=request.result
         const all=drafts.getAll()
-        all.onsuccess=()=>{rows=all.result}
+        all.onsuccess=()=>{
+          rows=all.result
+          active=chooseActive(request.result)
+          if(active!==request.result)meta.put(active,'active')
+        }
         return
       }
       try{
         const data=legacy()
         rows=data.drafts.map(draft=>({id:draft.id,draft,revision:crypto.randomUUID()}))
         for(const entry of rows)drafts.add(entry)
-        active=data.active
+        active=chooseActive(data.active)
         meta.put(active,'active')
       }catch(error){tx.abort();reject(error)}
     }
@@ -155,6 +175,7 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
         const store=tx.objectStore('drafts')
         const changes:StoredDraft[]=[]
         const removed:string[]=[]
+        const added:string[]=[]
         const meta=tx.objectStore('meta')
         tx.oncomplete=()=>{
           for(const id of removed){stored.delete(id);deleted.add(id)}
@@ -163,6 +184,10 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
           if(remove){stored.delete(remove);deleted.add(remove)}
           lastActive=activeId
           resolve([...recovered.values()])
+          // Announce version, backup and conflict copies together. Never
+          // broadcast an editor's blank draft or its first keystroke. Other
+          // tabs intentionally do not refresh revisions under local edits.
+          if(added.length)announce(added)
         }
         tx.onabort=()=>reject(tx.error)
         function update(sourceId:string,draft?:Draft){
@@ -186,6 +211,7 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
               const copy={...draft,id:crypto.randomUUID(),recovered:true}
               const row={draft:copy,id:copy.id,revision:crypto.randomUUID()}
               changes.push(row)
+              added.push(row.id)
               store.add(row)
               recovered.set(sourceId,{local:draft,copy,original:prior?prior.original:remote?.draft})
               if(activeId===id){
@@ -199,6 +225,7 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
                 checkpoint(meta,remote):remote?.versions
               const row={draft:value,id,revision:crypto.randomUUID(),versions}
               changes.push(row)
+              if(!remote&&(!autosave||value.recovered)&&/^[0-9a-f-]{36}$/.test(id))added.push(id)
               store.put(row)
             }else{
               for(const version of remote?.versions??[])meta.delete(versionKey(id,version.revision))
@@ -208,7 +235,32 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
         }
         for(const draft of edits)update(draft.id,draft)
         if(remove)update(remove)
-        if(activeId!==lastActive)meta.put(activeId,'active')
+        const firstNew=edits.find(draft=>!stored.has(draft.id)&&!redirects.has(draft.id))
+        if(activeId!==lastActive||remove||firstNew){
+          // lastActive belongs to this tab. Another tab may have selected
+          // the draft being removed, deleted our next selection or imported
+          // the only surviving article while this tab was asleep.
+          const shared=meta.get('active')
+          shared.onsuccess=()=>{
+            if(activeId!==requested)return // conflict copy already selected
+            const previous=shared.result as string
+            if(previous&&previous!==remove&&(!activeId||activeId===lastActive))return
+            // update() has now enqueued its puts/deletes. Check keys after
+            // those writes, in this same transaction, without reading bodies.
+            const selected=store.getKey(activeId)
+            selected.onsuccess=()=>{
+              if(selected.result!==undefined){
+                if(activeId!==previous)meta.put(activeId,'active')
+              }else if(!previous||previous===remove){
+                if(firstNew)meta.put(firstNew.id,'active')
+                else{
+                  const first=store.openKeyCursor()
+                  first.onsuccess=()=>meta.put(first.result?.primaryKey??'','active')
+                }
+              }
+            }
+          }
+        }
       })
       // A failed transaction has written nothing. Give the live article
       // priority over the optional automatic checkpoint if storage is full.
@@ -243,7 +295,7 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
       signal.addEventListener('abort',cancel,{once:true})
       tx.onabort=()=>{
         signal.removeEventListener('abort',cancel)
-        reject(signal.reason??tx.error??new Error('所选文章已在其他窗口修改或删除，请刷新后重新选择。'))
+        reject(signal.reason??tx.error??new DraftConflict('所选文章已在其他窗口修改或删除，请刷新后重新选择。'))
       }
       tx.oncomplete=()=>{
         signal.removeEventListener('abort',cancel)
@@ -284,17 +336,19 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
       return new Promise<Draft>((resolve,reject)=>{
         const tx=db.transaction(['drafts','meta'],'readwrite')
         const store=tx.objectStore('drafts')
-        const cancel=()=>tx.abort()
+        const cancel=()=>{try{tx.abort()}catch{/* The import is already committed. */}}
         signal.addEventListener('abort',cancel,{once:true})
         let selected:StoredDraft
+        let matchingCopy:StoredDraft|undefined
         let inserted=false
         const cursor=store.openCursor()
         cursor.onsuccess=()=>{
           const entry=cursor.result
-          if(entry){
-            const row:StoredDraft=entry.value
+          const row:StoredDraft|undefined=entry?.value
+          if(entry&&row){
             const prior=row.draft
             if(prior.source?.platform!==source.platform||
+              (source.platform==='obsidian'&&prior.source.platform==='obsidian'&&source.noteId!==prior.source.noteId)||
               (source.platform==='notion'&&(prior.cover!==draft.cover||(prior.excerpt||'')!==(draft.excerpt||'')))||
               (source.platform==='markdown'||source.platform==='obsidian'
                 ?prior.cover!==draft.cover||(prior.excerpt||'')!==(draft.excerpt||'')
@@ -303,12 +357,23 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
               entry.continue()
               return
             }
-            const local=stored.get(row.id)
-            if(local&&local.revision!==row.revision){
+            // UUIDs of restored copies normally sort before source-* IDs.
+            // Keep the copy as a fallback only, so its platform settings
+            // and its revision cannot shadow the original import.
+            if(prior.recovered){
+              if(!matchingCopy||row.id===lastActive)matchingCopy=row
+              entry.continue()
+              return
+            }
+          }
+          const match=row??matchingCopy
+          if(match){
+            const local=stored.get(match.id)
+            if(local&&local.revision!==match.revision){
               tx.abort()
               return
             }
-            selected=local??row
+            selected=local??match
             if(!local)selected.draft.body=clean(selected.draft.body)
           }else{
             selected={id:draft.id,revision:crypto.randomUUID(),draft}
@@ -441,11 +506,12 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
     const ids=copies.map(d=>d.id)
     if(new Set(ids).size!==ids.length||ids.some(id=>stored.has(id)||deleted.has(id)))throw new DraftConflict()
     await commit(copies,next)
-    announce(ids)
   }
-  // Do not retain a second copy of the opening snapshot after a deletion or edit.
-  async function versions(id:string,pin=false){
+  // A failed autosave settles the queue too. Pin only the exact draft the
+  // author saw, never the preceding successful write with the same ID.
+  async function versions(id:string,pin?:Draft){
     await tail
+    if(pin&&stored.get(id)?.draft!==pin)throw new VersionSaveError('当前修改尚未保存，请先重新保存文章。')
     return new Promise<Version[]>((resolve,reject)=>{
       const tx=db.transaction(['drafts','meta'],pin?'readwrite':'readonly')
       const store=tx.objectStore('drafts')
@@ -476,5 +542,9 @@ export async function openWorkspace(legacy:()=>WorkspaceData,clean:(body:string)
       request.onerror=()=>reject(request.error)
     })
   }
-  return {active,get drafts(){return Array.from(stored.values(),row=>row.draft)},commit,autosave,backupSnapshot,importDraft,restoreCopies,readAdded,watchAdded,versions,readVersion,close:()=>db.close()}
+  function revisionOf(draft:Draft){
+    const row=stored.get(draft.id)
+    return row?.draft===draft?row.revision:undefined
+  }
+  return {active,get drafts(){return Array.from(stored.values(),row=>row.draft)},revisionOf,commit,autosave,backupSnapshot,importDraft,restoreCopies,readAdded,watchAdded,versions,readVersion,close:()=>db.close()}
 }

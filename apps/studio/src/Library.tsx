@@ -51,7 +51,10 @@ export function Library({drafts,remove,restore,snapshot}:{drafts:Draft[],remove:
       <div><strong>{d.recovered&&<small className="muted">副本 · </small>}{d.title}</strong><p>{d.excerpt}</p></div></a><time>{d.modified?dateFormat.format(d.modified):'—'}</time><button className="delete-article" aria-label={'删除文章：'+d.title} onClick={()=>setPending(d)}><Trash2/></button></div>)}
     {!filtered.length && <p className="empty">{drafts.length?'没有符合条件的文章':'文章库为空，请前往文章编辑器新建或导入文章。'}</p>}
     {last>1&&<Pagination current={current} last={last} total={filtered.length} unit="篇" change={setPage}/>}
-    <dialog ref={dialog} aria-labelledby="delete-heading" onCancel={()=>setPending(null)}><h2 id="delete-heading">删除文章</h2>
+    <dialog ref={dialog} aria-labelledby="delete-heading" onCancel={event=>{
+      if(removing)event.preventDefault()
+      else setPending(null)
+    }}><h2 id="delete-heading">删除文章</h2>
       <p>永久删除《{pending?.title}》的本地原稿？已创建的分发记录和稿件快照会保留。</p>
       <div className="delete-actions"><button autoFocus disabled={removing} onClick={()=>setPending(null)}>取消</button><button disabled={removing} onClick={async()=>{
         if(!pending||removing)return

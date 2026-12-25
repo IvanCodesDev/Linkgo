@@ -1,7 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import type {Draft} from './data'
 import type {inspectLibrary} from './libraryBackup'
-import {formatBytes} from './articleFiles'
 import type {BackupSnapshot} from './workspace'
 
 type Plan=Awaited<ReturnType<typeof inspectLibrary>>
@@ -52,7 +51,9 @@ export function BackupDialog({drafts,page,filtered,snapshot,restore}:Props){
   }
   function backup(selection?:Draft[]){
     return run(async(signal,progress)=>{
-      const [{backupLibrary},{downloadMarkdown}]=await Promise.all([import('./libraryBackup'),import('./markdownExport')])
+      const [{backupLibrary},{downloadMarkdown},{formatBytes}]=await Promise.all([
+        import('./libraryBackup'),import('./markdownExport'),import('./articleFiles')
+      ])
       const items=await snapshot(selection??drafts,!selection,signal)
       const archive=await backupLibrary(items,signal,progress)
       signal.throwIfAborted()

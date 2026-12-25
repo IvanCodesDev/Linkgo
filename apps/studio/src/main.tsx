@@ -198,7 +198,7 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
       }} editCopy={editCopy} cover={{busy:coverBusy,setBusy:setCoverBusy}}/>}
     {editing&&panel==='accounts'&&<AccountDialog close={()=>setPanel(undefined)}/>}
     {editing&&panel==='platforms'&&<PlatformOptions article={draft} update={update} close={()=>setPanel(undefined)}/>}
-    {editing&&panel==='versions'&&<VersionDialog workspace={initial} id={draft.id} restore={copy=>{setPanel(undefined);editCopy(copy)}} close={()=>setPanel(undefined)}/>}
+    {editing&&panel==='versions'&&<VersionDialog key={draft.id} workspace={initial} draft={draft} restore={copy=>{setPanel(undefined);editCopy(copy)}} close={()=>setPanel(undefined)}/>}
     {importOpen&&<MarkdownImportDialog workspace={initial} onClose={()=>setImportOpen(false)} onSaved={article=>{
       imported(article)
       setImportOpen(false)

@@ -3,6 +3,7 @@ import {test,after} from 'node:test'
 import {createRequire,registerHooks} from 'node:module'
 import {createHash} from 'node:crypto'
 import {JSDOM} from 'jsdom'
+import {IDBFactory,IDBKeyRange} from 'fake-indexeddb'
 
 const studio=createRequire(new URL('../../studio/package.json',import.meta.url))
 const {zipSync,unzipSync}=studio('fflate')
@@ -48,6 +49,53 @@ function destination(t){
   })
   return {stored,writes}
 }
+test('library restore keeps same-text Obsidian notes distinct on reimport and in subsequent local history',async t=>{
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const {readHistoryPage,saveTask}=await import('../../studio/src/tasks.ts')
+  for(const [key,value] of [['indexedDB',new IDBFactory()],['IDBKeyRange',IDBKeyRange]]){
+    const old=Object.getOwnPropertyDescriptor(globalThis,key)
+    Object.defineProperty(globalThis,key,{value,configurable:true})
+    t.after(()=>old?Object.defineProperty(globalThis,key,old):Reflect.deleteProperty(globalThis,key))
+  }
+  t.mock.method(globalThis,'fetch',()=>assert.fail('offline restore'))
+  const notes=[crypto.randomUUID(),crypto.randomUUID()].map((noteId,i)=>({
+    ...draft,id:'source-'+i,markdown:'正文',source:{platform:'obsidian',noteId},targets:['csdn']
+  }))
+  const {blob}=await backupLibrary(notes,signal,noop)
+  const copies=await restoreLibrary(await inspectLibrary(blob,signal,noop),signal,noop)
+  const db=await openWorkspace(()=>({drafts:[],active:''}),body=>body)
+  t.after(()=>db.close())
+  await db.restoreCopies(copies,copies[0].id)
+  for(const [i,note] of notes.entries()){
+    const again=await db.importDraft({...note,id:'source-'+crypto.randomUUID()},signal)
+    assert.equal(again.id,copies[i].id)
+    assert.deepEqual(again.source,note.source)
+    await saveTask({article:again,id:'new-'+i,created:1+i})
+  }
+  assert.equal(db.drafts.length,2)
+  for(const [i,note] of notes.entries()){
+    const page=await readHistoryPage(1,{obsidianNote:note.source.noteId})
+    assert.deepEqual(page.rows.map(row=>row.id),['new-'+i])
+  }
+  const edit=await db.importDraft({...notes[0],excerpt:'新版简介'},signal)
+  assert.notEqual(edit.id,copies[0].id)
+  assert.equal(db.drafts.length,3)
+})
+
+test('the backup includes only a valid Obsidian note identifier and no vault location or access settings',async()=>{
+  const valid=crypto.randomUUID()
+  const inputs=[valid,undefined,'private-dir/note.md',valid+'\nmore','-'.repeat(36),[valid],null]
+  const notes=inputs.map(noteId=>({...draft,markdown:'正文',source:{platform:'obsidian',noteId,path:'private-dir/笔记.md'},
+    destinations:{obsidian:{id:'secret-vault',account:'private-profile'}}}))
+  const {blob}=await backupLibrary(notes,signal,noop)
+  const json=new TextDecoder().decode(unzipSync(new Uint8Array(await blob.arrayBuffer()))['linkgo-library.json'])
+  assert.doesNotMatch(json,/private-dir|secret-vault|private-profile|private-id|destinations/)
+  const expected=inputs.map((_,i)=>i?{platform:'obsidian'}:{platform:'obsidian',noteId:valid})
+  assert.deepEqual(JSON.parse(json).articles.map(row=>row.source),expected)
+  const plan=await inspectLibrary(blob,signal,noop)
+  assert.deepEqual(plan.articles.map(row=>row.source),expected)
+})
+
 test('library ZIP keeps Markdown, shared cover, audio/video and file names across origins without network access',async t=>{
   const {reads}=cache(t)
   const code=String.fromCharCode(96)+pdf+String.fromCharCode(96)
@@ -105,6 +153,65 @@ test('backup refuses missing files, corrupt cached pictures and invalid cover li
     blob:()=>assert.fail('oversize media must not be loaded')
   })})
   await assert.rejects(backupLibrary([{...draft,markdown:'[视频]('+video+')'}],signal,noop),/超过 256 MB/)
+})
+
+test('backup and Markdown export refuse partial legacy files even when their cache entry looks successful',async t=>{
+  const {exportMarkdown}=await import('../../studio/src/markdownExport.ts')
+  cache(t)
+  const {stored}=destination(t)
+  const source='[报告.pdf]('+pdf+')'
+  const backup=()=>backupLibrary([{...draft,markdown:source}],signal,noop)
+  const markdown=()=>exportMarkdown({title:'模拟文章',source,images:new Map()},signal,noop)
+  const type={'Content-Type':'application/octet-stream'}
+  for(const init of [{status:206,headers:type},{headers:{...type,'Content-Range':'bytes 0-2/12'}},
+    {headers:{...type,'Content-Length':'12'}},{headers:{...type,'Content-Length':'2'}}]){
+    stored.set(pdf,new Response('pdf',init))
+    await assert.rejects(backup(),/本地文件不完整/)
+    await assert.rejects(markdown(),/无法读取/)
+  }
+  for(const headers of [type,{...type,'Content-Length':'3'}]){
+    stored.set(pdf,new Response('pdf',{headers}))
+    assert.equal((await inspectLibrary((await backup()).blob,signal,noop)).files.size,1)
+    assert.ok((await markdown()).filename.endsWith('.zip'))
+  }
+})
+
+test('restore rejects conflicting content lengths without overwriting the cached original',async t=>{
+  cache(t)
+  const {blob}=await backupLibrary([{...draft,cover:image}],signal,noop)
+  const plan=await inspectLibrary(blob,signal,noop)
+  const {stored,writes}=destination(t)
+  stored.set(image,new Response('photo',{headers:{'Content-Type':'image/png','Content-Length':'4'}}))
+  await assert.rejects(restoreLibrary(plan,signal,noop),/未覆盖/)
+  assert.deepEqual(writes,[])
+  assert.deepEqual(await repairFromBackup(blob,[image],signal,noop),[image])
+  assert.equal(stored.get(image).headers.get('Content-Length'),'5')
+  assert.equal((await restoreLibrary(plan,signal,noop))[0].cover,image)
+  assert.deepEqual(writes,[image])
+})
+
+test('library restore keeps distinct PDF page anchors and temporal media offsets on shared files',async t=>{
+  cache(t)
+  const markdown=['[第一页]('+location.origin+pdf+'#page=1)','[第二页][ref]','[ref]: '+pdf+'#page=2',
+    '<details><summary>片段</summary><video src="'+video+'#t=4,9"></video></details>',
+    '\x60'+pdf+'#page=3\x60'].join('\n\n')
+  const original={...draft,markdown}
+  original.body=renderDraftBody(original)
+  const {blob}=await backupLibrary([original],signal,noop)
+  const plan=await inspectLibrary(blob,signal,noop)
+  assert.equal(plan.files.size,2)
+  const {writes}=destination(t)
+  const [copy]=await restoreLibrary(plan,signal,noop)
+  const file=writes.find(path=>path.includes('/file/'))
+  const clip=writes.find(path=>path.includes('/video/'))
+  assert.ok(copy.markdown.includes('[第一页]('+file+'#page=1)'),copy.markdown)
+  assert.ok(copy.markdown.includes('[ref]: '+file+'#page=2'))
+  assert.ok(copy.markdown.includes('\x60'+pdf+'#page=3\x60'))
+  for(const body of [copy.body,renderDraftBody(copy)]){
+    assert.ok(body.includes(file+'#page=1'))
+    assert.ok(body.includes(file+'#page=2'))
+    assert.ok(body.includes(clip+'#t=4,9'))
+  }
 })
 
 test('embedded HTML tables, details and bracketed URLs point to restored files without changing code samples',async t=>{

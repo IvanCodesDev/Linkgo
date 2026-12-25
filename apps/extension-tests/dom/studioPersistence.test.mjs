@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {IDBFactory,IDBIndex,IDBObjectStore,IDBKeyRange} from 'fake-indexeddb'
-import {applyRecoveries,openWorkspace,DraftConflict} from '../../studio/src/workspace.ts'
+import {applyRecoveries,openWorkspace,openWorkspaceDatabase,DraftConflict} from '../../studio/src/workspace.ts'
 import {canCancelTask,canVerifyResult,preparingDelivery,reserveDelivery,saveTask,saveTaskResult,readTasks,cancelTask,readHistoryPage,deleteCancelledTasks,watchTasks} from '../../studio/src/tasks.ts'
 
 const draft={id:'a',title:'测试稿',body:'<p>内容</p>',targets:['x'],cover:'/_linkgo/files/image/test'}
@@ -183,6 +183,94 @@ test('concurrent windows edit different articles without overwriting the library
   for(const session of [a,b,after])session.close()
 })
 
+async function activeKey(){
+  const db=await openWorkspaceDatabase()
+  try{
+    return await new Promise((resolve,reject)=>{
+      const read=db.transaction('meta').objectStore('meta').get('active')
+      read.onsuccess=()=>resolve(read.result)
+      read.onerror=()=>reject(read.error)
+    })
+  }finally{db.close()}
+}
+
+test('deleting a background draft also moves the shared pointer when another tab had selected it',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(()=>({drafts:['a','b','c'].map(id=>({...draft,id})),active:'b'}),clean)
+  const library=await open(),editor=await open()
+  await editor.autosave(editor.drafts,'c')
+  assert.equal(await activeKey(),'c')
+  await library.commit([],'b','c')
+  assert.equal(await activeKey(),'b')
+  // Visiting the stale tab must not reselect the deleted row or delete
+  // its in-memory text. A later real edit still gets a conflict copy.
+  await editor.autosave(editor.drafts,'a')
+  await editor.autosave(editor.drafts,'c')
+  assert.equal(await activeKey(),'a')
+  const [change]=await editor.autosave([{...editor.drafts[2],title:'保留未保存的输入'}],'c')
+  assert.equal(await activeKey(),change.copy.id)
+  const fresh=await open()
+  assert.equal(fresh.drafts.find(row=>row.id===fresh.active).title,'保留未保存的输入')
+  assert.ok(!fresh.drafts.some(row=>row.id==='c'))
+  for(const tab of [library,editor,fresh])tab.close()
+})
+
+test('removing the last visible draft in a suspended tab retains a newer import as active',async t=>{
+  reset(t)
+  const first=await openWorkspace(legacy,clean),second=await openWorkspace(legacy,clean)
+  const added={...draft,id:'source-new',source:{platform:'markdown'},markdown:'新文章'}
+  await second.importDraft(added,new AbortController().signal)
+  await first.commit([],'','a')
+  assert.equal(await activeKey(),added.id)
+  const after=await openWorkspace(legacy,clean)
+  assert.equal(after.active,added.id)
+  assert.deepEqual(after.drafts,[added])
+  for(const tab of [first,second,after])tab.close()
+})
+
+test('restoring from a stale selection never leaves a deleted ID as the resume target',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(()=>({drafts:['a','b','c'].map(id=>({...draft,id})),active:'a'}),clean)
+  const library=await open(),editor=await open()
+  await editor.commit([],'c','b')
+  const copy={...draft,id:crypto.randomUUID(),recovered:true}
+  await library.restoreCopies([copy],'b')
+  assert.equal(await activeKey(),'c')
+  await editor.commit([],'a','c')
+  await library.commit([],'c','a')
+  assert.equal(await activeKey(),copy.id)
+  const after=await open()
+  assert.deepEqual(after.drafts,[copy])
+  for(const tab of [library,editor,after])tab.close()
+})
+
+test('the first restored copy becomes active after a different tab cleared the library',async t=>{
+  reset(t)
+  const library=await openWorkspace(legacy,clean),editor=await openWorkspace(legacy,clean)
+  await editor.commit([],'','a')
+  const copies=Array.from({length:2},()=>({...draft,id:crypto.randomUUID(),recovered:true}))
+  await library.restoreCopies(copies,'a')
+  assert.equal(await activeKey(),copies[0].id)
+  const after=await openWorkspace(legacy,clean)
+  assert.equal(after.active,copies[0].id)
+  for(const tab of [library,editor,after])tab.close()
+})
+
+test('startup repairs a retired active key using the latest edit without eagerly cleaning bodies',async t=>{
+  reset(t)
+  const before=await openWorkspace(()=>({drafts:[{...draft,modified:1},{...draft,id:'b',modified:2}],active:'a'}),clean)
+  before.close()
+  const db=await openWorkspaceDatabase()
+  const tx=db.transaction('meta','readwrite')
+  tx.objectStore('meta').put('missing','active')
+  await new Promise(resolve=>{tx.oncomplete=resolve})
+  db.close()
+  const after=await openWorkspace(()=>assert.fail(),()=>assert.fail('eager body access'))
+  assert.equal(after.active,'b')
+  assert.equal(await activeKey(),'b')
+  after.close()
+})
+
 test('autosave preserves both versions, saves unrelated edits and resumes the active copy',async t=>{
   reset(t)
   const open=()=>openWorkspace(()=>({drafts:[{...draft},{...draft,id:'b'}],active:'b'}),clean)
@@ -290,6 +378,33 @@ test('an import in a second tab becomes editable in the first without replacing 
   for(const session of [first,second,after])session.close()
 })
 
+test('version and conflict copies appear in other open libraries once without broadcasting edits or blank editors',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(legacy,clean)
+  const [first,second]=await Promise.all([open(),open()])
+  const observer=new BroadcastChannel('linkgo-imports')
+  const received=[],notices=[]
+  observer.onmessage=event=>notices.push(event.data)
+  const stop=first.watchAdded(rows=>received.push(...rows),()=>assert.fail('watch failed'))
+  t.after(()=>{stop();observer.close();first.close();second.close()})
+  const mine={...first.drafts[0],title:'保留我在本页的当前草稿'}
+  await first.autosave([mine],mine.id)
+  const newDraft={...draft,id:crypto.randomUUID(),title:'从版本历史恢复的稿件',recovered:true}
+  const blank={id:crypto.randomUUID(),title:'',body:'',targets:[]}
+  const [recovery]=await second.autosave([blank,newDraft,{...draft,title:'并行修改'}],newDraft.id)
+  await t.waitFor(()=>assert.equal(received.length,2))
+  assert.deepEqual(received.map(row=>row.id).sort(),[newDraft.id,recovery.copy.id].sort())
+  assert.equal(first.drafts.find(d=>d.id===mine.id),mine)
+  const changed={...newDraft,title:'修改正文后不应覆盖其他窗口本地内容'}
+  await second.autosave([changed,recovery.copy,recovery.original],newDraft.id)
+  const next={...newDraft,id:crypto.randomUUID(),title:'下一篇'}
+  await second.autosave([next,changed,recovery.copy,recovery.original],next.id)
+  await t.waitFor(()=>assert.equal(received.length,3))
+  assert.equal(notices.length,2)
+  assert.deepEqual(notices.flat().sort(),[newDraft.id,recovery.copy.id,next.id].sort())
+  assert.equal(first.drafts.find(d=>d.id===newDraft.id).title,newDraft.title)
+})
+
 test('restored batches reach a second tab once by ID, retaining the active editor and protecting new revisions',async t=>{
   reset(t)
   const first=await openWorkspace(legacy,clean),second=await openWorkspace(legacy,clean)
@@ -383,6 +498,23 @@ test('a disabled broadcast channel never reports a false restore failure',async 
   final.close()
 })
 
+test('matching Obsidian notes in different folders have independent drafts and history',async t=>{
+  reset(t)
+  const tab=await openWorkspace(()=>({drafts:[],active:''}),clean)
+  t.after(()=>tab.close())
+  const signal=new AbortController().signal
+  const load=(id,noteId)=>tab.importDraft({...draft,id,source:{platform:'obsidian',noteId},markdown:'相同正文'},signal)
+  const noteId=crypto.randomUUID(),other=crypto.randomUUID()
+  assert.equal((await load('a',noteId)).id,'a')
+  assert.equal((await load('b',other)).id,'b')
+  assert.equal((await load('c',noteId)).id,'a')
+  const {historyMatcher}=await import('../../studio/src/tasks.ts')
+  const matches=historyMatcher({obsidianNote:noteId})
+  assert.ok(matches({obsidianNote:noteId}))
+  assert.equal(matches({obsidianNote:other}),false)
+  assert.equal(matches({notionPage:noteId}),false)
+})
+
 test('Markdown backups with identical text keep different covers, including a removed cover',async t=>{
   reset(t)
   const open=()=>openWorkspace(()=>({drafts:[],active:''}),clean)
@@ -397,6 +529,36 @@ test('Markdown backups with identical text keep different covers, including a re
   const other=await open()
   t.after(()=>other.close())
   assert.deepEqual(other.drafts.map(d=>d.cover),['cover-a','cover-b',undefined])
+})
+
+test('reimport prefers the original article over an identical version or restored library copy',async t=>{
+  reset(t)
+  const open=()=>openWorkspace(()=>({drafts:[],active:''}),clean)
+  const first=await open()
+  t.after(()=>first.close())
+  const signal=new AbortController().signal
+  const original={...draft,id:'source-1',source:{platform:'obsidian',noteId:crypto.randomUUID()},
+    markdown:'正文',excerpt:'一致',targets:['juejin']}
+  const copy={...original,id:'000-copy',recovered:true,targets:['wechat'],variants:{wechat:{title:'独立编辑'}}}
+  await first.importDraft(original,signal)
+  await first.restoreCopies([copy],copy.id)
+  const second=await open()
+  t.after(()=>second.close())
+  const loaded=await second.importDraft({...original,id:'source-2'},signal)
+  assert.equal(loaded.id,original.id)
+  assert.deepEqual(loaded.targets,['juejin'])
+  assert.equal(loaded.variants,undefined)
+  assert.equal(second.drafts.length,2)
+  // A changed recovery copy should neither poison nor replace a still-current original.
+  await first.commit([{...copy,targets:['csdn']}],copy.id)
+  assert.equal((await second.importDraft({...original,id:'source-3'},signal)).id,original.id)
+  await first.commit([],copy.id,original.id)
+  await assert.rejects(second.importDraft({...original,id:'source-4'},signal),DraftConflict)
+  const current=await open()
+  t.after(()=>current.close())
+  assert.equal((await current.importDraft({...original,id:'source-5'},signal)).id,copy.id)
+  assert.equal(current.drafts.length,1)
+  assert.deepEqual(current.drafts[0].targets,['csdn'])
 })
 
 test('imports from simultaneous tabs share an unchanged draft without overwriting a subsequent edit',async t=>{
@@ -934,6 +1096,30 @@ test('v3 indexed records match legacy Baijiahao articles after a cover change wi
   assert.equal((await readTasks('a'))[0].article.cover,draft.cover)
 })
 
+for(const platform of ['juejin','wechat','yuque'])test(platform+' acknowledgement preserves concurrent editor feedback only on the same draft',async t=>{
+  reset(t)
+  globalThis.window=new EventTarget()
+  t.after(()=>{delete globalThis.window})
+  const editor=platform==='wechat'?{mediaId:'101'}:platform==='yuque'?{url:'https://www.yuque.com/author/book/test'}:
+    {url:'https://juejin.cn/editor/drafts/101'}
+  const original={state:'created',...editor,...(platform==='yuque'?{}:{excerptMismatch:true})}
+  const decision=platform==='yuque'?{cataloged:true}:{excerptMismatch:false}
+  const task={id:'decision',created:100,article:{...draft,targets:[platform]},[platform]:original}
+  await saveTask(task)
+  const latest={...original,editorError:'未收到打开确认'}
+  const write=(next,expected=original)=>saveTaskResult({...task,[platform]:next},platform,expected)
+  assert.equal(await write(latest),true)
+  assert.equal(await write({...original,...decision,coverPlacement:'firstImage'}),false)
+  assert.equal(await write({...original,...decision}),true)
+  const merged={...latest,...decision}
+  assert.deepEqual((await readTasks(task.id))[0][platform],merged)
+  assert.equal(await write({...original,editorError:'晚到的结果'}),false)
+  const changed={...latest,...(editor.mediaId?{mediaId:'202'}:{url:editor.url+'2'})}
+  assert.equal(await write(changed,merged),true)
+  assert.equal(await write({...original,...decision}),false)
+  assert.deepEqual((await readTasks(task.id))[0][platform],changed)
+})
+
 test('cancellation is limited to work that has never left the workbench',async t=>{
   reset(t)
   globalThis.window=new EventTarget()
@@ -1125,19 +1311,57 @@ test('task observers reread local state on restore and detach all fallback liste
   assert.deepEqual(calls,Array(3).fill({ids:[],receiptOnly:false}))
 })
 
+test('pinning requires the exact editor draft after queued saves, including after a failed write',async t=>{
+  reset(t)
+  const ws=await openWorkspace(legacy,clean)
+  t.after(()=>ws.close())
+  const changed={...ws.drafts[0],title:'刚修改的标题',markdown:'新正文',excerpt:'新简介',modified:123}
+  const put=IDBObjectStore.prototype.put
+  const fail=t.mock.method(IDBObjectStore.prototype,'put',function(row,...args){
+    const request=put.call(this,row,...args)
+    if(this.name==='drafts')this.transaction.abort()
+    return request
+  })
+  await assert.rejects(ws.autosave([changed],changed.id))
+  fail.mock.restore()
+  await assert.rejects(ws.versions(changed.id,changed),/尚未保存/)
+  assert.deepEqual(await ws.versions(changed.id),[])
+  const save=ws.autosave([changed],changed.id)
+  const [pinned]=await ws.versions(changed.id,changed)
+  await save
+  assert.equal(pinned.title,changed.title)
+  assert.equal((await ws.readVersion(changed.id,pinned.revision)).excerpt,changed.excerpt)
+  const later={...changed,title:'接着修改',modified:124}
+  await ws.autosave([later],later.id)
+  await assert.rejects(ws.versions(changed.id,changed),/尚未保存/)
+  assert.equal((await ws.versions(later.id))[0].title,changed.title)
+})
+
+test('an empty current article cannot claim that an old version was just saved',async t=>{
+  reset(t)
+  const ws=await openWorkspace(legacy,clean)
+  t.after(()=>ws.close())
+  const [original]=await ws.versions('a',ws.drafts[0])
+  const empty={id:'a',title:'',body:'',markdown:'',modified:42,targets:[]}
+  await ws.autosave([empty],'a')
+  await assert.rejects(ws.versions('a',empty),/先填写文章内容/)
+  assert.deepEqual(await ws.versions('a'),[original])
+  assert.equal((await ws.readVersion('a',original.revision)).title,draft.title)
+})
+
 test('local versions cap history, preserve the live draft and reject stale windows',async t=>{
   reset(t)
   const ws=await openWorkspace(legacy,clean),other=await openWorkspace(legacy,clean)
   t.after(()=>{ws.close();other.close()})
-  const [first]=await ws.versions('a',true)
-  assert.equal((await ws.versions('a',true)).length,1)
+  const [first]=await ws.versions('a',ws.drafts[0])
+  assert.equal((await ws.versions('a',ws.drafts[0])).length,1)
   for(let i=1;i<=14;i++){
     await ws.commit([{...draft,title:'标题'+i,modified:i,destinations:{yuque:{id:'private'}}}],'a')
-    await ws.versions('a',true)
+    await ws.versions('a',ws.drafts[0])
   }
   const history=await ws.versions('a')
   assert.equal(history.length,12)
-  await assert.rejects(other.versions('a',true),DraftConflict)
+  await assert.rejects(other.versions('a',other.drafts[0]),DraftConflict)
   await assert.rejects(ws.readVersion('a',first.revision),DraftConflict)
   const old=await ws.readVersion('a',history[1].revision)
   assert.equal(old.title,'标题13')

@@ -31,6 +31,9 @@
 .versions .text-action { margin:12px 0 }
 .version-row { width:100%; text-align:left; padding:12px 0; border-top:1px solid #e4eef6 }
 .version-row span { overflow:hidden; text-overflow:ellipsis }
+.version-summary { display:flex; align-items:flex-start; gap:12px; margin-top:12px; flex-wrap:wrap }
+.version-summary img { max-width:min(160px,100%); max-height:90px; border-radius:7px; object-fit:contain }
+.version-summary p { margin:0; flex:1 1 210px; min-width:0; overflow-wrap:anywhere; white-space:pre-wrap }
 .version-preview { margin-top:16px; max-height:48dvh; overflow:auto }
 
 .studio-options details { margin-top:8px; font-size:13px; overflow-wrap:anywhere }
