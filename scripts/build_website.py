@@ -40,8 +40,11 @@ def check(files):
             if url.scheme or url.netloc:
                 continue
             name = unquote(url.path)
-            base = SITE if name.startswith("/") else source.parent
-            target = (base / name.lstrip("/")).resolve() if name else source
+            # Project Pages lives under /Linkgo/. Root URLs bypass that prefix.
+            if name.startswith("/"):
+                errors.append(f"{source.relative_to(SITE)} -> {ref} (use a relative URL)")
+                continue
+            target = (source.parent / name).resolve() if name else source
             if target.is_dir():
                 target /= "index.html"
             if target not in files or (target in pages and url.fragment and

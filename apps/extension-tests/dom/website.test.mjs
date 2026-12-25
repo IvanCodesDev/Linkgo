@@ -21,8 +21,8 @@ test('quick start covers preparing and distributing a personal article and both 
 function catalog(t,hash=''){
   return guidePage(t,'platforms/',hash)
 }
-function guidePage(t,path,hash='',compact){
-  const dom=new JSDOM(site(path+'index.html'),{url:'https://example.org/'+path+hash,runScripts:'outside-only'})
+function guidePage(t,path,hash='',compact,base='https://example.org/'){
+  const dom=new JSDOM(site(path+'index.html'),{url:base+path+hash,runScripts:'outside-only'})
   t.after(()=>dom.window.close())
   const {window}=dom
   if(compact) window.matchMedia=()=>compact
@@ -35,6 +35,33 @@ function guidePage(t,path,hash='',compact){
   return window.document
 }
 const visible=doc=>[...doc.querySelectorAll('.catalog li:not([hidden])')].map(el=>el.id)
+
+test('GitHub Pages keeps search, chapter navigation, screenshots and downloads under the project path',async t=>{
+  const base='https://ivancodesdev.github.io/Linkgo/'
+  const doc=guidePage(t,'docs/','',undefined,base)
+  const win=doc.defaultView
+  const requests=[]
+  win.scrollTo=()=>{}
+  win.fetch=async url=>{
+    requests.push(url.href)
+    return new Response(site(url.href.slice(base.length)+'index.html'))
+  }
+  assert.equal(doc.querySelector('.guide-brand').href,base)
+  assert.equal(doc.querySelector('.guide-brand img').src,base+'assets/linkgo-mark.svg')
+  const input=doc.querySelector('.docs-search input')
+  input.focus()
+  input.value='Typora'
+  input.dispatchEvent(new win.Event('input'))
+  const result=()=>doc.querySelector('#guide-results a[href$="/docs/editor/#export"]')
+  await t.waitFor(()=>assert.equal(result()?.href,base+'docs/editor/#export'))
+  result().click()
+  await t.waitFor(()=>assert.equal(win.location.href,base+'docs/editor/#export'))
+  assert.equal(doc.querySelector('img[src$="math-editor.png"]').src,base+'assets/guide/math-editor.png')
+  doc.querySelector('#guide-nav a[href$="/install/"]').click()
+  await t.waitFor(()=>assert.equal(win.location.href,base+'install/'))
+  assert.equal(doc.querySelector('a[download]').href,base+'downloads/linkgo-extension.zip')
+  assert.ok(requests.length && requests.every(url=>url.startsWith(base)))
+})
 
 test('guide switches keep the shell and restore article controls without duplicates',async t=>{
   const doc=guidePage(t,'docs/')

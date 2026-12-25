@@ -40,6 +40,15 @@ npm start
 
 扩展仍从 `apps/extension` 加载。在另一个终端运行 `npm run verify` 进行本地测试和构建，或运行 `npm run pack:beta` 完成完整检查并在 `dist/` 生成内测包和 SHA-256 校验文件。这些命令不会向真实账号分发。
 
+## 官网静态托管
+
+[官网发布工作流](.github/workflows/pages.yml)只发布 `apps/website/dist`，包括使用文档、插图、视频和浏览器扩展下载包。文章编辑器仍通过 `npm start` 在本机运行。
+
+1. 发布前检查 `git status --short -- apps/website`，确保新增页面、截图和删除的旧文件都随代码提交。构建只收录 Git 跟踪的文件。站内链接使用相对路径，确保在 `/Linkgo/` 下也能打开。
+2. 安装上面的依赖后，运行 `node --test apps/extension-tests/dom/website.test.mjs` 和 `npm run build:website`。扩展源码有变动时，先运行 `npm run pack:extension`，核对并提交两份下载包。
+3. 首次上线时，将审核过的改动推送到 `main`，在 [Settings → Pages](https://github.com/IvanCodesDev/Linkgo/settings/pages) 的 **Source** 中选择 **GitHub Actions**。
+4. 每次发布都需在 [Actions](https://github.com/IvanCodesDev/Linkgo/actions) 选择 **Publish LinkGo website → Run workflow**，选择 `main`。普通推送不会触发发布。成功后从部署记录打开官网，检查首页、文档搜索和扩展下载。
+
 ## 反馈内测问题
 
 请使用[问题模板](https://github.com/IvanCodesDev/Linkgo/issues/new/choose)，提供复现步骤、浏览器和扩展版本、目标平台及实际结果。请用不含敏感信息的短文复现，不要提交私密原稿、账号、令牌、Cookie 或带有私密链接的截图。
