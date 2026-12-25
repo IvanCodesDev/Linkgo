@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请优先用示例稿复现。若平台可能已经保存，请先核对草稿箱，勿反复重发。
+        请用不含敏感信息的短文复现。若平台可能已经保存，请先核对草稿箱，勿反复重发。
         这里的内容可能公开，请勿上传原稿、整库备份、账号、令牌、Cookie 或私密链接。
   - type: input
     id: environment

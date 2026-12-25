@@ -9,7 +9,7 @@ LinkGo 是在本机运行的 Markdown 文章编辑器。写好一篇文章，按
 1. 准备桌面版 Chrome 或 Edge，以及 [Node.js](https://nodejs.org/) 24.13 或更高版本。
 2. 从 Releases 下载 `LinkGo-1.0-beta.zip`，完整解压到固定目录。Windows 双击 `start.cmd`，其他系统可在解压目录运行 `npm start`。保持终端开启。
 3. 在 Chrome 地址栏输入 `chrome://extensions/`，Edge 使用 `edge://extensions/`。打开开发者模式，选择「加载已解压的扩展程序」，选中包里的 `apps/extension`。
-4. 用同一浏览器打开[本地文章编辑器](http://127.0.0.1:5176/)，在「目标平台」旁点「设置」检查扩展连接。先用[示例稿教程](http://127.0.0.1:5173/docs/quick-start/#example)检查图文，再选一个已登录的平台试存草稿。
+4. 用同一浏览器打开[本地文章编辑器](http://127.0.0.1:5176/)，在「目标平台」旁点「设置」检查扩展连接。按[首次使用教程](http://127.0.0.1:5173/docs/quick-start/)新建或导入自己的文章，选一个已登录的平台保存草稿。
 
 本地链接在服务启动后可用。下载页若还没有内测包，可以按下方步骤从源码运行。
 
@@ -42,4 +42,4 @@ npm start
 
 ## 反馈内测问题
 
-请使用[问题模板](https://github.com/IvanCodesDev/Linkgo/issues/new/choose)，提供复现步骤、浏览器和扩展版本、目标平台及实际结果。优先使用示例稿，不要提交私密原稿、账号、令牌、Cookie 或带有私密链接的截图。
+请使用[问题模板](https://github.com/IvanCodesDev/Linkgo/issues/new/choose)，提供复现步骤、浏览器和扩展版本、目标平台及实际结果。请用不含敏感信息的短文复现，不要提交私密原稿、账号、令牌、Cookie 或带有私密链接的截图。
