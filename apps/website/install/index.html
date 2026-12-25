@@ -12,21 +12,11 @@
   <main>
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>安装与更新</h1>
-    <p>LinkGo <span data-extension-version>1.0 Beta</span> 内测包已包含文章编辑器和浏览器扩展。首次使用请准备桌面版 Chrome 或 Edge，以及 Node.js 24.13 或更高版本。已经安装过的用户可以直接看<a href="#update">如何更新</a>。</p>
-    <h2 id="studio">启动文章编辑器</h2>
-    <ol>
-      <li>将收到的内测包完整解压到固定文件夹。通过 GitHub Releases 下载时，在「Assets」中选择文件名以 <code>-beta.zip</code> 结尾的内测包。「Source code」是项目源码。解压内测包后应能看到 <code>start.cmd</code> 和 <code>apps</code> 文件夹。</li>
-      <li>在 Windows 上双击 <code>start.cmd</code>。也可以在解压目录打开终端，运行 <code>npm start</code>。内测包无需另装项目依赖。</li>
-      <li>保持终端运行，在浏览器中<a href="http://127.0.0.1:5176/">打开文章编辑器</a>。使用结束后，在终端按 <code>Ctrl+C</code> 停止服务。</li>
-    </ol>
-    <details open>
-      <summary>从项目源码启动</summary>
-      <p>下载并解压 <a href="https://github.com/IvanCodesDev/Linkgo">LinkGo 源码</a>，在项目根目录运行 <code>npm start</code>。首次启动会联网安装缺少的依赖。需要手动安装时，依次运行以下命令。</p>
-      <pre><code>npm run setup
-npm run dev</code></pre>
-    </details>
+    <p>LinkGo <span data-extension-version>1.0 Beta</span> 浏览器扩展已内置文章编辑器。使用桌面版 Chrome 或 Edge，下载并解压一次即可，不需要安装 Node.js 或启动本地服务。</p>
+    <a class="guide-action" href="../downloads/linkgo-extension.zip" download>下载扩展（含文章编辑器）</a>
+    <p>也可以从 <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.0-beta">GitHub Releases</a> 的「Assets」下载 <code>linkgo-extension.zip</code>。<code>linkgo-extension.sha256</code> 用于校验安装包。</p>
     <h2 id="extension">加载浏览器扩展</h2>
-    <p>在打开文章编辑器的浏览器中，按下面的步骤选择解压目录里的 <code>apps/extension</code> 文件夹。选到能看到 <code>manifest.json</code> 的这一层即可。</p>
+    <p>将 <code>linkgo-extension.zip</code> 完整解压到固定文件夹。按下面的步骤加载能看到 <code>manifest.json</code> 和 <code>index.html</code> 的这一层。加载后请保留该文件夹。</p>
     <details open><summary>Chrome</summary>
       <p>在地址栏打开 <code>chrome://extensions/</code>，打开「开发者模式」，点「加载未打包的扩展程序」。部分版本显示为「加载已解压的扩展程序」。选中包含 <code>manifest.json</code> 的文件夹。</p>
       <figure class="guide-shot">
@@ -43,14 +33,27 @@ npm run dev</code></pre>
         </a>
       </figure>
     </details>
-    <p>如果只缺扩展，可单独下载并解压，按上面的步骤加载。这个 ZIP 只包含扩展。</p>
-    <a class="guide-action" href="../downloads/linkgo-extension.zip" download>单独下载浏览器扩展</a>
-    <h2 id="check">检查连接</h2>
-    <p>在工具栏固定 LinkGo。刷新文章编辑器，点「目标平台」旁的「设置」，再点「重新检测」。看到「扩展已连接」后，就可以<a href="../docs/quick-start/">新建或导入自己的文章</a>。</p>
-    <p>如果仍提示未连接，先检查扩展是否已启用，再确认文章编辑器和扩展使用的是同一个浏览器用户配置。请在独立标签页中打开编辑器。</p>
-    <h2 id="update">更新与排查</h2>
-    <p>等当前分发结束，先<a href="../docs/editor/#backup">备份文章库</a>。停止旧服务，将新版内测包完整解压到原目录，再启动编辑器。若只更新扩展，将扩展 ZIP 解压到原扩展目录。</p>
-    <p>在扩展管理页重新加载 LinkGo，刷新文章编辑器并<a href="#check">检查连接</a>。如果仍显示旧版，请核对浏览器加载的文件夹和<a href="../changelog/">当前版本</a>。保留原有浏览器配置和站点数据，以便继续查看原稿和分发记录。</p>
+    <h2 id="check">打开文章编辑器</h2>
+    <p>在浏览器工具栏固定 LinkGo。点击图标，选择「打开文章编辑器」。在 CSDN 和微信公众号文章页，可以选择导入当前文章，也可点底部的「文章编辑器」直接进入。</p>
+    <p>断网时可写作、预览和查看已保存在本机的图片。打开官网和使用文档、读取网络图片、检测平台账号或分发稿件时需要联网。</p>
+    <p>在「目标平台」旁点「设置」，再点「重新检测」。确认显示「扩展已连接」后，就可以<a href="../docs/quick-start/">新建或导入自己的文章</a>。</p>
+    <h2 id="update">更新与迁移</h2>
+    <p>请先等分发结束，在「我的文章 → 备份与恢复」选择「备份全部」。把新版扩展解压到原扩展目录，在扩展管理页点「重新加载」并刷新编辑器。请勿先卸载，卸载可能清除本机稿件。</p>
+    <p>原本机版和扩展版的文章库彼此独立。换用扩展版时，先在原编辑器<a href="../docs/editor/#backup">备份文章库</a>，再到扩展版选择「从备份恢复」，核对数量后点「恢复为副本」。分发历史不会随文章库迁移。</p>
+    <h2 id="studio">可选的本机服务版</h2>
+    <p>从 Obsidian 桌面插件直接发送笔记，或使用自行配置的飞书开放平台授权时，请使用本机服务版，需 Node.js 24.13 或更高版本。扩展版可以直接保存到已授权的 Obsidian 仓库和飞书个人云盘。</p>
+    <ol>
+      <li>如果已有本机服务版内测包，请将它完整解压到固定文件夹。没有本机包时，可按下方「从项目源码启动」操作。解压服务版内测包后应能看到 <code>start.cmd</code> 和 <code>apps</code> 文件夹。</li>
+      <li>在 Windows 上双击 <code>start.cmd</code>。也可以在解压目录打开终端，运行 <code>npm start</code>。内测包无需另装项目依赖。</li>
+      <li>保持终端运行，在浏览器中<a href="http://127.0.0.1:5176/">打开文章编辑器</a>。使用结束后，在终端按 <code>Ctrl+C</code> 停止服务。</li>
+    </ol>
+    <details open>
+      <summary>从项目源码启动</summary>
+      <p>下载并解压 <a href="https://github.com/IvanCodesDev/Linkgo">LinkGo 源码</a>，在项目根目录运行 <code>npm start</code>。首次启动会联网安装缺少的依赖。需要手动安装时，依次运行以下命令。</p>
+      <pre><code>npm run setup
+npm run dev</code></pre>
+    </details>
+    <p>本机服务版配套的扩展位于 <code>apps/extension</code>，请按上面的浏览器步骤加载。它与独立扩展共用扩展标识，请选择一种安装方式。</p>
   </main>
 </body>
 </html>
