@@ -1,13 +1,13 @@
 import {draftDocumentReady,editTab,withDraftTab} from './draftTabs.js'
-import {draftLink,mediaEditor,sohuWriter,neteaseWriter} from './draftLinks.mjs'
+import {draftLink,mediaEditor,mediaManagement,sohuWriter,neteaseWriter} from './draftLinks.mjs'
 import {mediaPage} from './mediaPage.js'
 import {imageData} from './imageData.js'
 import {imageDigest,uploadCache} from './uploadCache.js'
 import {checkExcerpt,onEditorOpen} from './draftExcerpt.js'
 
 const channels={
-  sohu:{name:'搜狐号',writer:sohuWriter,list:'https://mp.sohu.com/mpfe/v4/contentManagement/news'},
-  netease:{name:'网易号',writer:neteaseWriter,list:'https://mp.163.com/subscribe_v4/index.html#/content-manage'}
+  sohu:{name:'搜狐号',writer:sohuWriter},
+  netease:{name:'网易号',writer:neteaseWriter}
 }
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const proof=(title,body)=>imageDigest(JSON.stringify([title.trim(),body]))
@@ -32,10 +32,14 @@ function visit(message,url,read,work){
       const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:mediaPage,
         args:[redirected?'guest':action,{platform,writer,title,read,href:current.url,...fields}]}).catch(error=>{
           if(action==='import')throw Error('网易号图文导入回执中断，请核对草稿箱')
+          if(action==='store'&&/frame.*removed|document.*unloaded/i.test(error.message))return []
           throw error
         })
       const value=frame?.result
       if(!value&&action==='import')throw Error('网易号图文导入回执中断，请核对草稿箱')
+      // A successful Save can navigate away before the script returns.
+      // Never dispatch another click. Only the URL or list can recover it.
+      if(!value&&action==='store')return {lost:true}
       if(!value||value.error)throw Error(value?.error||name+'编辑器没有响应')
       return value
     }
@@ -45,6 +49,13 @@ function visit(message,url,read,work){
         let result
         try{result=await call(action,fields)}
         catch(error){
+          if(action==='ready'&&platform==='netease'&&!read&&!redirected&&
+            /frame .*showing error page/i.test(error.message)){
+            redirected=true
+            await pause(750)
+            await editTab(()=>chrome.tabs.update(tab.id,{url:writer}))
+            continue
+          }
           // The account request can be cancelled by the writer's delayed
           // redirect to the public feed. Observe that page without writing.
           if(action==='account'&&platform==='sohu'&&
@@ -77,13 +88,24 @@ function visit(message,url,read,work){
 
 // A timed-out save can have succeeded. Only a unique draft link followed by
 // complete editor readback can recover that result. Never click a list row.
-async function locate(message,prepare=false){
+async function locate(message,{prepare=false,beforeRetry=false}={}){
   const {platform}=message
-  const {list,name}=channels[platform]
-  return visit(message,list,true,async({call})=>{
+  const {name}=channels[platform]
+  const list=mediaManagement(platform)
+  return visit(message,list,true,async({call,tab})=>{
+    let clearReads=0,seen=false
     for(let i=0;i<32;i++){
       await pause(500)
       const result=await call('find')
+      if(result.url||result.unresolved)seen=true
+      // Only an explicit retry can proceed past a loaded, stable list.
+      // A malformed, hidden or briefly visible match is not a negative result.
+      clearReads=result.listed&&!seen?clearReads+1:0
+      if(beforeRetry&&clearReads>=6){
+        const current=await chrome.tabs.get(tab.id)
+        if(!current.pendingUrl&&current.url===list)return null
+      }
+      if(result.unresolved)continue
       const match=parseLink(platform,result.url)
       if(match){
         if(!prepare)return {id:match.id}
@@ -91,6 +113,7 @@ async function locate(message,prepare=false){
         if(prepared?.body)return {id:match.id,digest:await proof(message.title,prepared.body)}
       }
     }
+    if(beforeRetry&&!seen)throw Error(name+'未能读取内容管理列表，请核对草稿箱')
     throw Error(name+'未找到唯一的草稿编辑地址，请核对草稿箱')
   })
 }
@@ -99,13 +122,20 @@ async function verify(message,id,digest){
   const {platform,title,excerpt}=message
   const url=mediaEditor(platform,id)
   if(!url||!digest)throw Error('缺少草稿编号或原文校验记录，请核对草稿箱')
-  return visit(message,url,true,async({tab,until,call})=>{
-    const draft=await until('inspect')
-    if(await proof(title,draft.body)!==digest)throw Error('重开后的正文或图片位置不符')
-    await pause(600)
-    const settled=await call('inspect')
-    if(settled.body!==draft.body)throw Error('草稿内容仍在变化')
-    return {url,...await checkExcerpt(tab,url,title,excerpt)}
+  return visit(message,url,true,async({tab,call})=>{
+    // Editors can hydrate text before inserting the pictures. Require two
+    // consecutive complete snapshots of this exact draft in one bounded wait.
+    let matched=false,detail='编辑器未就绪'
+    for(let i=0;i<60;i++){
+      const draft=await call('inspect')
+      const complete=!draft.waiting&&!!draft.body&&await proof(title,draft.body)===digest
+      if(complete&&matched)return {url,...await checkExcerpt(tab,url,title,excerpt)}
+      detail=draft.waiting?draft.detail||'编辑器未就绪':
+        complete||matched?'草稿内容仍在变化':'重开后的正文或图片位置不符'
+      matched=complete
+      await pause(complete?600:500)
+    }
+    throw Error(channels[platform].name+detail)
   })
 }
 
@@ -123,15 +153,20 @@ export async function mediaDraft(message,report,checkpoint){
   const sohu=platform==='sohu'
   let {receiptId:id,bodyDigest:digest}=message
   if(!title?.trim()||!id&&!html?.trim())throw Error('请填写标题和正文')
-  let attempted=false,cache
+  let attempted=false,fromList=false,cache
   try{
     if(!id){
-      report(32,verifyOnly?'查找已保存的草稿':'连接'+name)
-      if(verifyOnly){
-        const found=await locate(message,true)
-        id=found.id
-        digest=found.digest
-      }else await visit(message,writer,false,async({tab,until})=>{
+      const beforeRetry=message.checkBeforeRetry===true&&message.confirmedNoDraft===true&&!verifyOnly
+      report(32,verifyOnly||beforeRetry?'查找已保存的草稿':'连接'+name)
+      if(verifyOnly||beforeRetry){
+        fromList=true
+        const found=await locate(message,{prepare:true,beforeRetry})
+        if(found){
+          id=found.id
+          digest=found.digest
+        }else fromList=false
+      }
+      if(!id&&!verifyOnly)await visit(message,writer,false,async({tab,until})=>{
         const pictures=[]
         let account
         if(sohu){
@@ -164,25 +199,35 @@ export async function mediaDraft(message,report,checkpoint){
           await until('finish',{body:prepared.body,excerpt},120)
           await pause(750)
           report(82,'保存网易号草稿')
-          await until('store',{body:prepared.body},18)
+          const stored=await until('store',{body:prepared.body},18)
+          if(stored.lost)report(88,'保存回执中断，正在只读查找网易号草稿')
           // Some versions stay on the blank route after Save.
           for(let i=0;i<16&&!id;i++){
             await pause(500)
             id=parseLink(platform,(await chrome.tabs.get(tab.id)).url)?.id
           }
-          if(!id)id=(await locate(message)).id
+          if(!id){
+            fromList=true
+            id=(await locate(message)).id
+          }
         }
-        if(id)await checkpoint(id,undefined,digest)
+        // An ID returned by the writer belongs to this save. A list match
+        // could still be an older draft while the new one is being indexed.
+        if(id&&!fromList)await checkpoint(id,undefined,digest)
       })
     }
     report(93,'重开并核对'+name+'草稿')
     const result=await verify(message,id,digest)
-    if(verifyOnly&&!message.receiptId)await checkpoint(id,undefined,digest)
+    if(fromList)await checkpoint(id,undefined,digest)
     await cache?.clear()
     return result
   }catch(error){
+    // A login redirect during lookup must not turn an unconfirmed write
+    // into a new delivery after login. With an ID the worker pins the retry.
+    if(/^请登录/.test(error.message)&&(!id||fromList)&&(attempted||verifyOnly||fromList))
+      throw Error(name+'未确认保存，请登录后核对草稿箱')
     if(/^请登录/.test(error.message))throw error
-    if((attempted||id||verifyOnly)&&!/核对.*草稿箱/.test(error.message)&&!/^搜狐号未接受草稿|^搜狐号账号已变化/.test(error.message)){
+    if((attempted||id||verifyOnly||fromList)&&!/核对.*草稿箱/.test(error.message)&&!/^搜狐号未接受草稿|^搜狐号账号已变化/.test(error.message)){
       const detail=/^(搜狐号|网易号|重开后|草稿内容)/.test(error.message)?'。'+error.message:''
       throw Error(name+'未确认保存，请核对草稿箱'+detail)
     }

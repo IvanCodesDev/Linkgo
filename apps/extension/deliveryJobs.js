@@ -3,7 +3,7 @@ import {queueCto,isCtoQueued,dequeueCto} from './ctoWait.js'
 import {attemptOf,readJobRecord,saveCheckpoint,saveConfirmed} from './deliveryQueue.js'
 import {columnLink} from './columnLinks.mjs'
 import {documentLink,checkedDocumentLink} from './documentLinks.mjs'
-import {validDigestId,baijiahaoEditor,draftLink,numberedReceipt,tracksDraftId,usesBodyDigest} from './draftLinks.mjs'
+import {validDigestId,baijiahaoEditor,browserErrorPage,draftLink,mediaManagement,numberedReceipt,tracksDraftId,usesBodyDigest} from './draftLinks.mjs'
 
 const active = new Map()
 const interrupted = '分发已中断，尚未确认保存结果，请先核对平台草稿箱'
@@ -30,8 +30,12 @@ function jobKey(origin, platform, taskId) {
   return ['delivery', origin, platform, taskId].join(':')
 }
 
-// Older Baijiahao receipts may include a pending cover. The editor owns it now.
 function readStored(platform,saved){
+  // Only migrate an actual failed job from this origin. Caller-supplied
+  // errors and draft IDs must never authorize a list lookup.
+  if(mediaManagement(platform)&&browserErrorPage(saved?.result?.error))
+    return {...saved,needsCheck:true}
+  // Older Baijiahao receipts may include a pending cover. The editor owns it now.
   if(platform!=='baijiahao'||!saved?.result?.url)return saved
   const {coverWarning,coverPlacement,...result}=saved.result
   return {...saved,result}
@@ -157,6 +161,10 @@ export async function startDelivery(message, origin, deliver, context={}) {
     // use a caller-provided ID as evidence that a draft was written.
     const interruptedLookup=['microsoft','netease','sohu'].includes(message.platform)&&
       !!(saved?.needsCheck||saved?.pending)&&!message.requireDraftId
+    if(mediaManagement(message.platform)){
+      const retry=interruptedLookup&&!storedReceiptId&&message.confirmedNoDraft===true&&!message.verifyOnly
+      message={...message,checkBeforeRetry:retry}
+    }
     const searchable=interruptedLookup||message.platform==='tencent'||message.platform==='juejin'||searchBjh
     if(searchable&&!storedReceiptId&&message.receiptId)message={...message,receiptId:undefined}
     const verifyReceipt=message.verifyOnly&&tracksDraftId(message.platform)&&(!searchable||!!storedReceiptId)

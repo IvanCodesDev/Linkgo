@@ -8,6 +8,15 @@ const tracked=new Set(['yuque','feishu','notion','weibo','bilibili','primebot','
 export function usesBodyDigest(platform){return platform==='csdn'||platform==='huawei'||platform==='huaweidev'||platform==='googledev'||platform==='microsoft'||platform==='sohu'||platform==='netease'}
 export const sohuWriter='https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle'
 export const neteaseWriter='https://mp.163.com/subscribe_v4/index.html#/article-publish'
+export function mediaManagement(platform){
+  if(platform==='sohu')return 'https://mp.sohu.com/mpfe/v4/contentManagement/news'
+  if(platform==='netease')return 'https://mp.163.com/subscribe_v4/index.html#/content-manage'
+}
+// Old workers relayed this Chromium error without recording whether it
+// happened on the blank page or while reopening a newly saved draft.
+export function browserErrorPage(message){
+  return typeof message==='string'&&/^Frame with ID \d+ is showing error page\.?$/i.test(message.trim())
+}
 const neteaseId=/^(?:id|docId|docid|articleId|articleid|draftId|draftid|postId)=(?!0+$)[A-Za-z0-9_-]{1,64}$/
 export function mediaEditor(platform,id){
   if(typeof id!=='string')return

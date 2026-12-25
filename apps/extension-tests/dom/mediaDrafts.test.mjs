@@ -67,7 +67,7 @@ function fixture(t,platform){
       document.body.innerHTML='<ul></ul>'
       for(const state of ['草稿','已发布',...(ctx.ambiguous?['草稿']:[])]){
         const other=document.querySelectorAll('li').length?'9':''
-        document.querySelector('ul').insertAdjacentHTML('beforeend','<li><span>'+title+'</span>'+state+'<a href="'+mediaEditor(platform,idFor(platform)+other)+'">修改</a></li>')
+        document.querySelector('ul').insertAdjacentHTML('beforeend','<li><span>'+title+'</span>'+state+'<a href="'+mediaEditor(platform,(ctx.listId||idFor(platform))+other)+'">修改</a></li>')
       }
       return
     }
@@ -84,6 +84,7 @@ function fixture(t,platform){
     input.onchange=()=>{
       ctx.uploads++
       ctx.filename=input.files[0].name
+      if(ctx.useFilename)subject.value=ctx.filename
       body.innerHTML=html.replaceAll(/src="(cover|body)"/g,'src="https://img.126.net/$1.jpg"')
     }
     document.querySelector('#publish').onclick=()=>ctx.posts++
@@ -102,7 +103,7 @@ function fixture(t,platform){
       ctx.tabs.push(tab);page(url,tab)
       if(tab.url!==url)window.history.replaceState(null,'',tab.url)
       if(ctx.management&&url===writer){
-        tab.url=sohu?writer.replace('/addarticle',''):writer.replace('article-publish','content-manage')
+        tab.url=ctx.landing||(sohu?writer.replace('/addarticle',''):writer.replace('article-publish','content-manage'))
         window.history.replaceState(null,'',tab.url)
         document.body.innerHTML='<input placeholder="搜索标题关键字"><a href="'+ctx.management+'">图文</a>'
       }
@@ -118,8 +119,12 @@ function fixture(t,platform){
       }else ctx.revealed.push(id)
     },async remove(){}
   },scripting:{async executeScript({func,args}){
-    if(ctx.errorPage)throw Error('Frame with ID 0 is showing error page')
+    if(ctx.errorPage||ctx.firstPageError&&!ctx.routed)throw Error('Frame with ID 0 is showing error page')
     if(func===mediaPage&&args[0]==='import'&&ctx.lost){await func(...args);throw Error('frame removed')}
+    if(func===mediaPage&&args[0]==='store'&&ctx.lostSave){await func(...args);throw Error('frame removed')}
+    if(func===mediaPage&&args[0]==='find'&&ctx.listSnapshot)document.querySelector('ul').innerHTML=ctx.listSnapshot()
+    if(func===mediaPage&&args[0]==='inspect'&&ctx.snapshots?.length)
+      document.querySelector('div').innerHTML=ctx.snapshots.shift()?ctx.article.content:'<p>首段</p>'
     return [{result:func===mediaPage||args?.length===1?await func(...args):undefined}]
   }},storage:{local:{
     async get(k){return {[k]:ctx.storage[k]}},async set(record){Object.assign(ctx.storage,structuredClone(record))},
@@ -154,6 +159,61 @@ test('NetEase leaves two competing summary controls untouched',async t=>{
 })
 
 for(const platform of ['sohu','netease']){
+  test(platform+' locates a delayed draft before accepting a confirmed retry',async t=>{
+    const ctx=fixture(t,platform)
+    const key=['delivery',origin,platform,'media-test'].join(':')
+    ctx.storage[key]={needsCheck:true,result:{error:'未确认保存，请核对草稿箱'}}
+    ctx.article={title,content:html.replaceAll(/src="(cover|body)"/g,'src="https://img.example.com/$1.png"'),brief:'摘要样本'}
+    let checks=0
+    ctx.listSnapshot=()=>++checks<4?'<li class="empty">暂无草稿</li>':
+      '<li><span>'+title+'</span>草稿<a href="'+mediaEditor(platform,idFor(platform))+'">修改</a></li>'
+    const result=await ctx.send({confirmedNoDraft:true,checkBeforeRetry:false})
+    assert.equal(result.url,mediaEditor(platform,idFor(platform)),result.error)
+    assert.equal(checks,4)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[0,0,0])
+  })
+  test(platform+' never treats an unreadable list or an unresolved same-title draft as empty',async t=>{
+    const ctx=fixture(t,platform)
+    const key=['delivery',origin,platform,'media-test'].join(':')
+    ctx.storage[key]={needsCheck:false,result:{error:'Frame with ID 0 is showing error page'}}
+    ctx.listSnapshot=()=>''
+    const retry=()=>ctx.send({confirmedNoDraft:true})
+    assert.match((await retry()).error,/未能读取内容管理列表/)
+    ctx.listSnapshot=()=>'<li><span>'+title+'</span>草稿<button>编辑</button></li><li class="empty">暂无文章</li>'
+    assert.match((await retry()).error,/核对草稿箱/)
+    ctx.listSnapshot=()=>'<li class="empty" aria-busy="true">暂无作品</li>'
+    assert.match((await retry()).error,/未能读取内容管理列表/)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[0,0,0])
+    ctx.listSnapshot=()=>'<li class="empty">暂无作品</li>'
+    const result=await retry()
+    assert.equal(result.url,mediaEditor(platform,idFor(platform)),result.error)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+  })
+  test(platform+' reads a legacy Chrome error only from local evidence and blocks a stale send',async t=>{
+    const ctx=fixture(t,platform)
+    const error='Frame with ID 0 is showing error page.'
+    const key=['delivery',origin,platform,'media-test'].join(':')
+    const check={verifyOnly:true,receiptId:idFor(platform)+'9',images:[],word:undefined}
+    await assert.rejects(ctx.send({...check,error}),/没有可核对的草稿编号/)
+    ctx.storage[key]={needsCheck:false,result:{error}}
+    assert.equal((await ctx.send()).error,error)
+    assert.equal(ctx.tabs.length,0)
+    ctx.article={title,content:html.replaceAll(/src="(cover|body)"/g,'src="https://img.example.com/$1.png"'),brief:'摘要样本'}
+    const result=await ctx.send(check)
+    assert.equal(result.url,mediaEditor(platform,idFor(platform)),result.error)
+    assert.equal(ctx.tabs.length,2)
+    assert.equal(ctx.tabs[1].url,result.url)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[0,0,0])
+  })
+  test(platform+' waits for two complete snapshots when text appears before pictures',async t=>{
+    const ctx=fixture(t,platform)
+    ctx.snapshots=[false,true,false,true,true]
+    const result=await ctx.send()
+    assert.equal(result.url,mediaEditor(platform,idFor(platform)),result.error)
+    assert.equal(ctx.snapshots.length,0)
+    assert.equal(ctx.writes,1)
+    assert.equal(ctx.posts,0)
+  })
   test(platform+' returns to a known blank writer once after a management redirect, without focus',async t=>{
     const ctx=fixture(t,platform)
     ctx.management=platform==='netease'?neteaseWriter:sohuWriter
@@ -232,7 +292,53 @@ test('NetEase reports a browser error page before attempting import',async t=>{
   const ctx=fixture(t,'netease')
   ctx.errorPage=true
   assert.match((await ctx.send()).error,/网易号网页加载失败/)
+  assert.equal(ctx.routed,1)
   assert.equal(ctx.uploads+ctx.writes+ctx.posts,0)
+})
+test('NetEase only retries the blank route before the first Word import',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.firstPageError=true
+  ctx.useFilename=true
+  const title='采样: A/B 对照'
+  const result=await ctx.send({title})
+  assert.equal(result.url,mediaEditor('netease',idFor('netease')),result.error)
+  assert.equal(ctx.routed,1)
+  assert.equal(ctx.filename,'采样_ A_B 对照.docx')
+  assert.equal(ctx.article.title,title)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+test('NetEase accepts a blank writer link from the dashboard, never from a document route',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.management=neteaseWriter
+  ctx.landing=neteaseWriter.replace('article-publish','home?draftId=33')
+  assert.match((await ctx.send()).error,/未进入新建图文页/)
+  assert.equal(ctx.routed,undefined)
+  ctx.landing=neteaseWriter.split('#')[0]
+  assert.ok((await ctx.send({taskId:'home'})).url)
+  assert.equal(ctx.routed,1)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+for(const stays of [true,false]){
+  test('NetEase recovers a lost save response by '+(stays?'draft list':'editor URL')+' without a second click',async t=>{
+    const ctx=fixture(t,'netease')
+    ctx.lostSave=true
+    ctx.stays=stays
+    const result=await ctx.send()
+    assert.equal(result.url,mediaEditor('netease',idFor('netease')),result.error)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+  })
+}
+test('a login redirect while locating an unnumbered draft keeps the job read-only',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.interrupt=true
+  assert.match((await ctx.send()).error,/核对草稿箱/)
+  ctx.login=true
+  assert.match((await ctx.send({verifyOnly:true})).error,/未确认保存.*登录.*核对草稿箱/)
+  ctx.login=false
+  ctx.interrupt=false
+  assert.match((await ctx.send()).error,/核对草稿箱/)
+  assert.ok((await ctx.send({verifyOnly:true})).url)
+  assert.equal(ctx.writes,1)
 })
 test('Sohu flags flattened code and never promotes a broken picture to a saved draft',async t=>{
   const ctx=fixture(t,'sohu')
@@ -297,4 +403,19 @@ test('NetEase can recover a saved article when the writer stays on the create ro
   assert.ok(result.url,result.error)
   assert.equal(ctx.writes,1)
   assert.equal(ctx.posts,0)
+})
+
+test('NetEase never pins an older same-title list match while waiting for a new draft to appear',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.stays=ctx.lostSave=ctx.partial=true
+  ctx.listId='docId=OLD123'
+  const pending=await ctx.send()
+  assert.match(pending.error,/核对草稿箱.*正文或图片位置不符/)
+  assert.equal(pending.hasDraftId,undefined)
+  assert.doesNotMatch(JSON.stringify(ctx.storage),/OLD123/)
+  ctx.listId=undefined
+  ctx.partial=false
+  const checked=await ctx.send({verifyOnly:true})
+  assert.equal(checked.url,mediaEditor('netease',idFor('netease')),checked.error)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
 })

@@ -35,36 +35,50 @@ export async function mediaPage(action,input){
     return !rest.length&&route.replace(/\/$/,'')==='#/article-publish'&&
       [...new URLSearchParams(a.search).keys(),...new URLSearchParams(query).keys()].every(key=>/^(?:source|from|utm_source)$/.test(key))
   }
+  // Both the shell and the hash router can select a document. Recheck this
+  // on the landing page and again immediately before handing over the file.
+  function documentSelected(){
+    const [,...query]=location.hash.split('?')
+    return [location.search,query.join('?')].some(part=>[...new URLSearchParams(part).keys()]
+      .some(key=>/^(?:id|(?:doc|article|draft|post|content|news)_?id)$/i.test(key)))
+  }
   if(!input.read&&!title&&!root&&action===(sohu?'account':'ready')&&
      (sohu?location.pathname.replace(/\/$/,'')==='/mpfe/v4/contentManagement/news':
-       location.pathname==='/subscribe_v4/index.html'&&/^#\/content-manage\/?(?:\?|$)/.test(location.hash))&&
+       location.pathname==='/subscribe_v4/index.html'&&
+       /^(?:#\/(?:(?:content-manage|home|index)\/?)?(?:\?.*)?)?$/.test(location.hash)&&
+       !documentSelected())&&
      all('a[href]').some(blankLink))
     return {waiting:true,writerLink:true,detail:'停留在内容管理页'}
   if(!sohu&&!input.read){
-    // The shell and hash router have separate query strings. Neither may
-    // select an existing document when starting a Word import.
-    const url=new URL(location.href)
-    const [route,...query]=url.hash.split('?')
-    if(url.pathname!=='/subscribe_v4/index.html'||route.replace(/\/$/,'')!=='#/article-publish')
+    const route=location.hash.split('?')[0]
+    if(location.pathname!=='/subscribe_v4/index.html'||route.replace(/\/$/,'')!=='#/article-publish')
       return {waiting:true,detail:'未进入新建图文页'}
-    if(['ready','prepare','import'].includes(action)&&
-       [...url.searchParams.keys(),...new URLSearchParams(query.join('?')).keys()].some(key=>/^(?:id|(?:doc|article|draft|post|content|news)_?id)$/i.test(key)))
+    if(['ready','prepare','import'].includes(action)&&documentSelected())
       return {error:'网易号已打开其他稿件，已停止导入'}
   }
   if(action==='find'){
     // The management page also lists published work. Never infer that a
     // same-title publication or an unrelated edit link is the draft.
     const matches=new Set()
-    for(const a of all('a[href]').filter(visible)){
-      const route=a.origin+a.pathname+(sohu?'':a.hash.split('?')[0])
-      if(route.replace(/\/$/,'')!==input.writer)continue
-      const row=a.closest('tr,li,article,[class*="article-item"],[class*="content-item"],[class*="news-item"],[class*="list-item"]')
-      if(!row||!/(?:草稿|未发布)/.test(row.innerText)||/已发布|审核中|待发布/.test(row.innerText))continue
-      if([...row.querySelectorAll('a,h2,h3,h4,span,[title],[class*="title"]')].some(el=>[el.title,el.textContent].some(v=>v?.trim()===input.title)))
-        matches.add(a.href)
+    const rows='tr,li,article,[class*="article-item"],[class*="content-item"],[class*="news-item"],[class*="list-item"]'
+    let listed=false,unresolved=false
+    for(const row of all(rows).filter(visible)){
+      const fields=[...row.querySelectorAll('a,h2,h3,h4,span,[title],[class*="title"]')].filter(visible)
+      const same=fields.some(el=>[el.title,el.textContent].some(v=>v?.trim()===input.title))
+      // A title may itself contain 草稿 or 已发布. Look for status outside it.
+      const status=same?row.innerText.replaceAll(input.title,''):row.innerText
+      if(!/草稿|未发布|已发布|审核中|待发布/.test(status))continue
+      const links=fields.filter(a=>a.tagName==='A'&&a.href&&
+        (a.origin+a.pathname+(sohu?'':a.hash.split('?')[0])).replace(/\/$/,'')===input.writer)
+      if(links.length)listed=true
+      if(!same||!/草稿|未发布/.test(status)||/已发布|审核中|待发布/.test(status))continue
+      if(!links.length)unresolved=true
+      for(const a of links)matches.add(a.href)
     }
+    if(!listed)listed=all('[class*="empty"],[role=status]').some(el=>visible(el)&&/^暂无(?:相关)?(?:内容|文章|作品|草稿)$/.test(label(el)))
+    if(all('[aria-busy=true],[role=progressbar]').some(visible))listed=false
     if(matches.size>1)return {error:name+'存在多篇同名草稿，请核对草稿箱'}
-    return {url:[...matches][0]}
+    return {url:[...matches][0],listed,unresolved}
   }
   function signature(node){
     const tokens=[]
@@ -179,6 +193,7 @@ export async function mediaPage(action,input){
     return {body:signature(root)}
   }
   if(sohu||input.read)return {error:'只读核对不能写入'}
+  const fileTitle=input.title.replace(/[\\/:*?"<>|]/g,'_')
   if(action==='import'){
     if(nonempty())return {error:occupied}
     if(title.maxLength>0&&input.title.length>title.maxLength)return {error:'网易号标题超过 '+title.maxLength+' 字符'}
@@ -186,7 +201,7 @@ export async function mediaPage(action,input){
     if(fields.length!==1)return {error:'网易号未找到唯一的 Word 导入入口，请确认账号具有图文导入权限'}
     const bytes=Uint8Array.from(atob(input.word),ch=>ch.charCodeAt(0))
     const transfer=new DataTransfer()
-    transfer.items.add(new File([bytes],input.title.replace(/[\\/:*?"<>|]/g,'_')+'.docx',
+    transfer.items.add(new File([bytes],fileTitle+'.docx',
       {type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}))
     fields[0].files=transfer.files
     fields[0].dispatchEvent(new Event('change',{bubbles:true}))
@@ -204,7 +219,8 @@ export async function mediaPage(action,input){
       el.dispatchEvent(new Event('change',{bubbles:true}))
       el.blur()
     }
-    if(actualTitle()&&actualTitle()!==input.title&&actualTitle()!==input.title+'.docx')return {error:occupied}
+    // The Word importer may use the sanitized filename as its temporary title.
+    if(actualTitle()&&![input.title,input.title+'.docx',fileTitle,fileTitle+'.docx'].includes(actualTitle()))return {error:occupied}
     set(title,input.title)
     const fields=all('textarea,input[type=text],input:not([type])').filter(el=>{
       const hint=[el.placeholder,el.getAttribute('aria-label')].join(' ')
