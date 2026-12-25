@@ -12,10 +12,17 @@
   <main>
     <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
     <h1>从一篇文章到多个草稿</h1>
-    <p>首次使用 LinkGo <span data-extension-version>1.0 Beta</span>，请先<a href="../../install/#studio">启动文章编辑器</a>。只想预览排版，可以直接<a href="#example">试用示例稿</a>。从网页提取原文或分发到在线平台时，请在同一浏览器中<a href="../../install/#extension">加载扩展</a>。</p>
-    <h2 id="import">导入文章</h2>
-    <p>可以选择<a href="#local">本地文件</a>、<a href="#web">已发表的文章</a>或 <a href="#notion">Notion 笔记</a>，也可以直接<a href="#paste">粘贴图文</a>。</p>
+    <p>首次使用 LinkGo <span data-extension-version>1.0 Beta</span>，请先<a href="../../install/#studio">启动文章编辑器</a>。从网页提取原文或分发到在线平台时，请在同一浏览器中<a href="../../install/#extension">加载扩展</a>。</p>
+    <h2 id="import">准备文章</h2>
+    <p>可以直接写新稿，也可以<a href="#local">导入本地文件</a>、<a href="#web">从网页导入</a>或<a href="#paste">粘贴图文</a>。选择一种方式即可。</p>
     <ol>
+      <li id="write"><strong>直接创作</strong><span>在文章编辑器点「新建文章」，填写标题和正文。点「分栏」可以边写边看排版，点「预览」查看完整效果。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/new-article.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/new-article.png" width="2561" height="1340" alt="文章编辑器中「新建文章」按钮、标题输入框、正文区和文章简介的位置" loading="lazy">
+          </a>
+        </figure>
+      </li>
       <li id="local"><strong>导入本地文件</strong><span>点击「新建文章」旁的「导入」，选择 Word（.docx）、Markdown、HTML 文件或含 Markdown 和配图的 ZIP。已经保存在编辑器里的稿件，可以从「我的文章」直接打开。</span>
         <figure class="guide-shot">
           <video controls playsinline preload="none" width="1920" height="912"
@@ -25,9 +32,16 @@
           </video>
         </figure>
         <p class="guide-tip">点「选择文件」直接打开 ZIP，无需解压。若包内有多篇 Markdown，按路径选一篇。核对配图数量后点「导入并查看」。也可以点「选择文件夹」选中原目录或 Obsidian 笔记库。</p>
-        <details><summary>文件格式与配图要求</summary>
-          <p>ZIP 内保留文章和图片的相对位置。例如 <code>正文.md</code> 和 <code>图片</code> 文件夹在同一层，正文中的图片路径可以写成 <code>图片/示意图.png</code>。支持未加密的 ZIP，压缩方式为存储或 Deflate。解压后总计最多 256 MB，单篇 Markdown 最多 5 MB，单张图片最多 24 MB。</p>
-          <p>Markdown 和 HTML 文件需使用 UTF-8 编码。Word 原生公式和嵌入对象需先转为图片或 LaTeX 文本。缺图可逐张补选，网络图片保留原链接。</p>
+        <details open><summary>文件格式与配图要求</summary>
+          <p>ZIP 内保留文章和图片的相对位置。如下图，Markdown 文件和 <code>assets</code> 文件夹在同一层，正文中的图片路径可以写成 <code>assets/示意图.png</code>。</p>
+          <figure class="guide-shot">
+            <a href="../../assets/guide/zip-structure.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+              <img src="../../assets/guide/zip-structure.png" width="1241" height="830" alt="ZIP 文件结构示例，assets 配图文件夹、封面 cover.png 和 Markdown 文章位于同一层" loading="lazy">
+            </a>
+          </figure>
+          <p>支持未加密的 ZIP，压缩方式为存储或 Deflate。解压后总计最多 256 MB，单篇 Markdown 最多 5 MB，单张图片最多 24 MB。</p>
+          <p>Markdown 和 HTML 文件需使用 UTF-8 编码。Word 原生公式和嵌入对象需先转为图片或 LaTeX 文本。网络图片保留原链接。</p>
+          <p>预览提示缺图时，点「按目录补选」选中原图片目录。编辑器只填补路径匹配的缺图，保留已有配图和当前文章。遇到同名图片、路径变化或图片损坏，可点对应文件旁的「补选」逐张替换。</p>
         </details>
       </li>
       <li id="web"><strong>从 CSDN 或微信公众号导入</strong><span>打开已发表的文章，等正文加载后，点浏览器工具栏的 LinkGo 图标。核对标题和图片数，再点「导入到文章编辑器」。从 CSDN 作者主页进入时，先点开具体文章。</span>
@@ -37,15 +51,6 @@
             aria-label="将 CSDN 文章导入 LinkGo 文章编辑器的操作演示"
             poster="../../assets/guide/web-import.webp" src="../../assets/guide/web-import.mp4">
             <a href="../../assets/guide/web-import.mp4">查看从网页导入的操作演示</a>
-          </video>
-        </figure>
-      </li>
-      <li id="notion"><strong>从 Notion 网页导入</strong><span>打开笔记，点页面右上角的 LinkGo，选择「发送到文章编辑器」。在「内容确认」页通过大纲跳到末节，核对正文和配图。需要封面时可自行上传。</span>
-        <figure class="guide-shot">
-          <video controls playsinline preload="none" width="2562" height="1348"
-            aria-label="将 Notion 网页笔记导入 LinkGo 文章编辑器并核对图文"
-            poster="../../assets/guide/notion-import.webp" src="../../assets/guide/notion-import.mp4">
-            <a href="../../assets/guide/notion-import.mp4">查看从 Notion 网页导入的操作演示</a>
           </video>
         </figure>
       </li>
@@ -60,134 +65,31 @@
         <p class="guide-tip">如果只复制到了临时地址，正文会标出「〔图片未导入〕」。选中这段文字，粘贴原图或用工具栏上传，再检查图片顺序。</p>
       </li>
     </ol>
-    <h2 id="edit-blocks">编辑公式、表格和代码</h2>
-    <p>在「编辑」或「分栏」模式中，把光标放在要插入的位置。要改已有内容，把光标放进对应的 Markdown 源码，再点同一个工具。</p>
-    <ul>
-      <li><strong>数学公式</strong>　点工具栏的 ∑ 或按 <code>Ctrl+M</code>。句子中的符号选「行内公式」，单独成段的推导选「独立公式」。输入 LaTeX 时无需加美元符号。选中一段表达式再点「分数」或「根号」，可将选中内容放进模板。检查下方预览再插入。</li>
-      <li><strong>从 Notion 导入公式</strong>　多行公式中的等号和加号可以单独占一行。LinkGo 在本地保留 LaTeX 源码。向容易把这些符号识别成标题或列表的 Markdown 编辑器分发时，会把受影响的独立公式转为图片，行内公式仍留在原句中。保存到 Notion 时使用原生公式。</li>
-      <li><strong>表格</strong>　点表格图标，在左上角粘贴从电子表格复制的单元格。首行作为表头。选中单元格后可在下方加行、右侧加列或调整整列对齐。按 Enter 向下移动，在末行按 Enter 会新增一行。可切换到「预览」检查排版。</li>
-      <li><strong>代码块</strong>　选中代码，在「结构与代码」中点「代码块」，选择语言检查高亮。在弹窗里按 Tab 插入四个空格。</li>
-    </ul>
-    <p>按 <code>Ctrl+Enter</code> 或 <code>⌘+Enter</code> 确认，按 Esc 放弃本次更改。应用后可以在编辑器中一次撤销。含合并单元格的 HTML 表格请直接修改源码。</p>
-    <h2 id="editing-tools">查找替换与文章大纲</h2>
-    <p>在正文里选中文字，点编辑器底部的放大镜，或按 Ctrl + F（Mac 用 ⌘ + F）。按 Enter 跳到下一处，Shift + Enter 返回上一处，Esc 关闭查找。</p>
-    <p>点查找框左侧的箭头展开替换，也可以按 Ctrl + H（Mac 用 ⌥ + ⌘ + F）。查找会跳过 Markdown 链接地址和图片路径。代码块中的文字也会匹配，替换变量名时可开启「区分大小写」。点「全部替换」后，撤销一次即可恢复。</p>
-    <p>点底部的「文章大纲」，再点标题跳至对应小节。标题多于六个时，还可以输入关键词筛选。</p>
-    <h2 id="check-images">定位和修复图片</h2>
-    <p>打开「媒体与附件」里的「管理文件」，点「检查正文图片」。检查会访问外链图片。点「只看需处理」，按行号定位，选择「替换」或「补选原图」。换图后可重新检查。</p>
-    <p>在「内容确认」「目标设置」或「分发前检查」中发现缺图时，点「处理正文图片」直接查看异常项。同一张失效图片出现多次，可以只替换当前一处，也可以点「替换同图」一次换完，保留各处的图片说明和外层链接。</p>
-    <p>补图不会自动发送文章。从分发流程进入时，修好后可点「重新检查并分发」，系统会用最新正文和已选平台再检查一次。若只想核对排版，关闭窗口即可。</p>
+    <p>如果原稿在笔记里，可以<a href="../notion/#notion">从 Notion 网页导入</a>，也可以<a href="../obsidian/#obsidian-import">从 Obsidian 仓库导入</a>或<a href="../obsidian/#obsidian-plugin">发送当前笔记</a>。</p>
     <h2 id="distribute">确认图文并分发</h2>
     <ol>
-      <li><strong>确认图文</strong><span>文章编辑器会把导入的图文保存在本机。检查排版，按需修改简介或封面。遇到图片读取失败时，检查原文和网络，再点「重新读取」。</span></li>
-      <li><strong>选择目标</strong><span>选择平台后创建分发任务。文章编辑器会提示标题超限、表格转换和已知的图片压缩或补白。可以返回编辑，也可以只分发到符合要求的平台。</span></li>
-      <li><strong>核对草稿</strong><span>在任务详情打开对应平台的草稿编辑页，检查后自行发布。在「历史记录」可按平台筛选「需登录」「待核对」或「待继续」。保存结果不明确时，先核对再决定是否重试。</span></li>
-    </ol>
-    <h2 id="options">设置简介和封面</h2>
-    <p>在正文下方填写「文章简介」，在标题下方上传封面。也可以在「内容确认」页的「简介与封面」里调整。留空时沿用各平台的默认设置。</p>
-    <p>勾选目标平台后，点平台列表旁的「设置」。为当前选项命名并保存组合，下次点组合名称，再点「应用设置」。导出的组合文件仅含名称和平台列表，导入时保留本机同名组合。</p>
-    <p>在「单独设置」中选一个平台，可单独改标题、简介或封面。没有独立简介的平台不显示该字段。点「恢复通用设置」可清除该平台的改动。</p>
-    <p>有些平台会把封面作为正文首图，具体见<a href="../../platforms/">平台与分发方式</a>。百家号只接收标题和图文正文，封面请在百家号编辑页自行选择。</p>
-    <p>部分平台只在发布设置里显示简介。从任务详情打开草稿后，展开设置，扩展会尝试填入识别到的空白简介栏。已有文字会保留。微信公众号使用填写的简介作为摘要，留空时由微信自动生成。</p>
-    <figure class="guide-shot">
-      <a href="../../assets/guide/settings.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
-        <img src="../../assets/guide/settings.png" width="1440" height="810" alt="平台设置中展开常用组合，为公众号与 CSDN 命名，下方可单独调整微信公众号稿件" loading="lazy">
-      </a>
-    </figure>
-    <h3>只调整这一次分发</h3>
-    <ol>
-      <li>在文章编辑器勾选平台，点「分发前检查」。长文检查图片时可查看进度或取消，取消后不会创建任务。</li>
-      <li>展开平台，查看标题、简介和封面设置。简介超长时可预览将保留的文字。要改回原来的设置，点「恢复原设置」。</li>
-      <li>点「重新检查」查看修改结果。只想确认登录状态时，点「检查已选账号」。格式通过后仍需确认分发，这里的改动只用于本次任务。</li>
-    </ol>
-    <p class="guide-tip">只有封面无法读取时，可取消对应平台的「本次带上封面」。如果正文也用了这张图，需要先补回原图。</p>
-    <p>分发后，在任务详情展开「查看本次稿件」和「查看各平台简介」，可以复制各平台对应的文字。这里展示的是本次计划发送的内容。若提示「简介待核对」，打开平台草稿核实。确认内容或决定保留平台上的修改后，点「已核对简介」。</p>
-    <h2 id="versions">预览和恢复旧稿</h2>
-    <p>文章会自动保存在当前浏览器。短暂写入失败时，编辑器会自动重试，最多三次。若仍提示保存失败，请先在编辑器底部点「导出当前稿件」，保留包含简介的副本。等空间或权限恢复后点「重新保存」，确认提示消失再关闭页面。</p>
-    <p>分栏模式下可以切换同步滚动。点「版本」可保留当前稿或将旧稿恢复成副本。本机自动保留修改前的稿件，每篇最多 12 版、约 24 MB。删除文章会一并清除版本，文章库备份只含当前稿和平台单独设置。</p>
-    <h2 id="example">用示例稿试一次分发</h2>
-    <p>《雨后骑行流量复盘》使用模拟数据，配图都在压缩包里。只想查看效果时，完成第一步即可。</p>
-    <a class="guide-action" href="../../downloads/linkgo-example.zip" download>下载示例稿 ZIP</a>
-    <ol>
-      <li><strong>在本机预览</strong><span>点文章编辑器的「导入」，直接选择示例 ZIP。文章有一张独立封面，正文依次显示北桥、南桥、北桥三处图表。第一张图在结尾再次引用。</span>
+      <li><strong>确认图文并选择平台</strong><span>在文章编辑器中预览正文，核对标题、排版和<a href="../editor/#check-images">配图</a>。确认无误后，在右侧勾选已登录的目标平台，点「一键分发」。</span>
         <figure class="guide-shot">
-          <a href="../../assets/guide/sample.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
-            <img src="../../assets/guide/sample.png" width="768" height="432" alt="雨后骑行流量复盘导入预览，显示 3 处配图、2 张本地图片和独立封面" loading="lazy">
+          <a href="../../assets/guide/select-platforms.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/select-platforms.png" width="2538" height="1343" alt="文章编辑器右侧勾选目标平台，底部红框标出「一键分发」按钮" loading="lazy">
           </a>
-          <figcaption>北桥图表用了两次，所以 3 处配图只对应 2 张本地图片。</figcaption>
         </figure>
       </li>
-      <li><strong>保存一份草稿</strong><span>先登录一个目标平台，只勾选这个平台，点「一键分发」。确认转换提示后，图文会传到该平台。可以在任务详情查看进度。</span></li>
-      <li><strong>打开草稿编辑页</strong><span>核对表格末行的 72 和 56、增长率公式、Python 循环的缩进，以及末句「本次记录止于 18:00。」。封面位置以任务详情为准，百家号需自行选封面。</span></li>
-    </ol>
-    <h2 id="documents">保存到云文档和本地笔记</h2>
-    <p>可以同时勾选多个目标。点「一键分发」后，在「保存位置」核对各自的目录，再点「确认并继续」。部分目标未就绪时，可以先分发到已就绪的平台。</p>
-    <p>第一次使用时，建议先用<a href="#example">示例稿</a>试一次。查看<a href="#notion-delivery"> Notion 分发教程</a>或<a href="#obsidian-delivery"> Obsidian 分发教程</a>。文档的可见范围取决于保存位置的权限。</p>
-    <p>飞书个人版请选择「我的文件夹」。个人版通过 Word 导入，含代码或公式时请在「打开文档」后核对显示效果。同名记录可能影响核对，建议使用容易区分的标题。</p>
-    <p>语雀请选择个人私密知识库。点知识库旁的箭头可选择分组。文档已保存但没有出现在目录时，在任务详情点「加入目录」，无需重新分发。</p>
-    <h2 id="notion-delivery">分发到 Notion</h2>
-    <p>每次分发都会在 Notion 新建一个可编辑页面，已有页面保持不变。即使原稿是<a href="#notion">从 Notion 导入</a>的，首次写入也需要单独连接。</p>
-    <ol>
-      <li><strong>打开连接页</strong><span>在已<a href="../../install/#extension">加载 LinkGo 扩展</a>的浏览器中打开文章，勾选「Notion」，点「一键分发」。在「保存位置」的 Notion 一栏点「连接 Notion」。</span></li>
-      <li><strong>创建个人访问令牌</strong><span>点「在 Notion 创建令牌」，在开发者门户选择「New token」。如需选择工作区，请选要保存文章的工作区。名称可填 LinkGo，勾选「Notion API」，点「Create token」。复制令牌，粘贴到 LinkGo 扩展连接页的「个人访问令牌」栏。</span></li>
-      <li><strong>决定谁能看到文章</strong><span>只想自己查看时，将「父页面链接」留空，文章会保存为私人页面。要放进已有页面，请打开有编辑权限的父页面，复制页面链接并粘贴到此栏。新页面会沿用父页面的共享权限。核对后点「确认连接」。</span></li>
-      <li><strong>确认位置并保存</strong><span>返回 LinkGo，检查显示的工作区和保存位置。若仍显示未连接，点「刷新」。要更换父页面，可点「管理连接」修改链接。位置正确后点「确认并继续」。</span></li>
-      <li><strong>打开新页面</strong><span>保存完成后，在任务详情的 Notion 一行点「打开文档」。核对标题、封面、正文配图和末段。之后在 LinkGo 修改原稿不会自动同步到这个页面。</span></li>
-    </ol>
-    <p><strong>排版和图片</strong>　公式、代码和表格会转换成 Notion 原生内容。四至六级标题会变成加粗段落，表格里的图片会移到表格下方。封面单独上传，文章简介不写入正文。单张图片和封面各自不能超过 5 MB。</p>
-    <p><strong>连接失效时</strong>　令牌仅保存在本次浏览器会话中。重启浏览器或重新加载扩展后，请重新连接。令牌创建后只能查看一次，请妥善保管，不要粘贴到文章正文里。若没有创建入口，请联系工作区所有者检查连接设置，详见 <a href="https://developers.notion.com/guides/notion-api/quick-start" target="_blank" rel="noopener noreferrer">Notion 官方令牌指南</a>。</p>
-    <h2 id="obsidian-delivery">分发到 Obsidian</h2>
-    <p>使用桌面版 Chrome 或 Edge 打开<a href="../../install/#studio">本机文章编辑器</a>。仅保存到 Obsidian 时，无需登录或创建令牌，也不用安装 LinkGo 浏览器扩展或 Obsidian 插件。</p>
-    <ol>
-      <li><strong>准备本地仓库</strong><span>在 Obsidian 中打开已有仓库，或先创建一个仓库。记住它在电脑上的文件夹位置。例如仓库位于 <code>D:\笔记\读书</code>，接下来就选择「读书」这个文件夹。</span></li>
-      <li><strong>选择仓库并授权</strong><span>在 LinkGo 勾选「Obsidian」，点「一键分发」。在「保存位置」点「选择仓库」，选中包含 <code>.obsidian</code> 的仓库根目录，允许浏览器读写。<code>.obsidian</code> 是配置目录，选择它的上一级即可。</span></li>
-      <li><strong>核对保存位置</strong><span>看到「读书 / LinkGo」后，点「确认并继续」。LinkGo 会先保存配图和附件，再写入并核对 Markdown 笔记。遇到同名笔记，会在文件名后加上 (2)、(3) 等编号，保留原文件。</span></li>
-      <li><strong>打开笔记</strong><span>在任务详情点「打开笔记」，按浏览器提示打开 Obsidian。若应用没有启动，可在对应仓库的 <code>LinkGo</code> 文件夹里按标题查找，无需再次分发。</span></li>
-    </ol>
-    <p><strong>以示例稿为例</strong>　笔记保存在 <code>LinkGo/雨后骑行流量复盘.md</code>，配图和附件在 <code>LinkGo/assets/</code> 下按任务分开存放。标题、简介和封面路径保存在笔记属性中，封面不会自动显示为正文首图。迁移时请保留笔记与附件的相对位置。</p>
-    <p><strong>下次保存时</strong>　浏览器会记住上次选择的仓库。权限失效时，点「允许写入」重新授权。要换位置，点「更换仓库」。点「忘记仓库」只清除 LinkGo 记住的保存位置，已写入的文件会保留。</p>
-    <h2 id="export">导出和恢复单篇文章</h2>
-    <ol>
-      <li><strong>导出单篇</strong><span>在「媒体与附件」菜单中选择「导出 Markdown」可导出不含简介的稿件。填过简介时，也可选择「连同简介导出」，简介会以明文保存在 Markdown 文件开头的 description 字段中，重新导入时自动还原。含本地图片、封面或附件时会下载 ZIP，网络图片保留原链接。单篇导出不含分发记录。</span>
+      <li><strong>查看分发进度</strong><span>打开「任务详情」，逐个平台查看建稿状态。若结果不明确，先<a href="../distribution/#recovery">核对分发结果</a>，避免重复建稿。</span>
         <figure class="guide-shot">
-          <video controls playsinline preload="none" width="1920" height="912"
-            aria-label="从媒体与附件菜单导出单篇 Markdown 文章并查看文件"
-            poster="../../assets/guide/export-article.webp" src="../../assets/guide/export-article.mp4">
-            <a href="../../assets/guide/export-article.mp4">查看导出单篇文章的操作演示</a>
-          </video>
+          <a href="../../assets/guide/delivery-progress.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/delivery-progress.png" width="2538" height="1348" alt="任务详情显示分发进度、各平台的建稿状态和「打开草稿编辑页」按钮" loading="lazy">
+          </a>
         </figure>
       </li>
-      <li><strong>在 Typora 中查看公式</strong><span>如果导出的是 ZIP，先完整解压，再打开其中的 Markdown 文件。独立公式前后的 <code>$$</code> 各占一行。如果 <code>$v=d/t$</code> 仍显示为源码，请在 Typora 的 Markdown 偏好设置中开启行内公式。</span></li>
-      <li><strong>恢复单篇</strong><span>在文章编辑器点「导入」，直接选择 LinkGo 导出的单篇 ZIP，支持总内容不超过 256 MB 的备份。也可以解压后保留原文件名和目录结构，再点「选择文件夹」选中包含文章的目录。导入前核对预览中的配图、独立封面和附件数量。</span></li>
+      <li><strong>核对平台草稿</strong><span>在「任务详情」下方展开「查看本次稿件」，用右侧大纲定位章节。回到上方平台列表，点「打开草稿编辑页」，对照原稿检查内容、图片和排版，确认无误后再发布。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/delivery-manuscript.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/delivery-manuscript.png" width="2538" height="1337" alt="展开「查看本次稿件」后，左侧显示分发时的正文，右侧显示稿件大纲" loading="lazy">
+          </a>
+        </figure>
+      </li>
     </ol>
-    <h2 id="backup">备份和恢复文章库</h2>
-    <p>在「我的文章」打开「备份与恢复」，可以备份全库或当前页。按标题、简介或目标平台筛选后，选择「备份筛选结果」可一次导出跨页匹配的文章。全库备份读取本地最新保存的版本。文章库 ZIP 包含正文、摘要、封面、所选平台和引用的本地文件。外部图片保留链接，分发记录和登录状态不会写入备份。单份备份上限为 256 MB，超过时可缩小范围分批备份。</p>
-    <figure class="guide-shot">
-      <a href="../../assets/guide/backup.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
-        <img src="../../assets/guide/backup.png" width="640" height="360" alt="备份与恢复窗口，上方可备份全部文章，左下角可从备份恢复" loading="lazy">
-      </a>
-    </figure>
-    <p>换电脑或浏览器时，在同一入口点「从备份恢复」，选择原始 ZIP。校验通过后核对数量，点「恢复为副本」。同名文章会分别保留，请妥善保管含有未发布稿件的备份文件。</p>
-    <p>在「历史记录」的「清理记录」中展开「本地图片与附件」，可查看受影响的文章和任务。点「校验文件内容」检查图片、音视频和附件是否损坏。只有图片时，按钮显示「校验图片内容」。旧版文件缺少校验信息时，只检查是否存在。</p>
-    <p>选择原文件或文章库 ZIP 可补回匹配的文件。普通附件需要保留原文件名。如果附件本身就是 ZIP，请点「补回原文件」。修复不会导入其他文章，也不会再次分发。</p>
-    <h2 id="duplicates">再次分发同一篇文章</h2>
-    <p>有多个待核对任务时，「历史记录」可批量核对本页筛选结果。任务详情的批量重试只处理能确定未提交的失败项。保存结果不明时，请先检查平台草稿箱，避免重复建稿。</p>
-    <p>文章编辑器会列出已有任务和各平台的保存状态。点「查看任务」可以打开原草稿。想补发到新平台时，选择仅分发到新增平台。</p>
-    <p>分发到 CSDN、华为云时，如果扩展已记下草稿编号和正文校验值，回到原浏览器的任务详情，点「核对分发结果」即可核对同一篇草稿。此操作不会重新上传图片或改写正文。旧任务缺少记录时，请先查看平台草稿箱，避免重复建稿。</p>
-    <p>分发前会按平台实际接收的文字查重。只修改超出平台字数限制的部分，或只修改 X、飞书、语雀、Notion 不接收的简介时，文章编辑器会提示查看已有任务。Obsidian 会保留简介中的换行，分发前也会对比换行。更换文档账号、文件夹或父级文档后可单独分发。</p>
-    <p>例如，百家号只接收标题和图文正文。只修改封面或简介时，文章编辑器仍会找到原来的百家号任务。</p>
-    <h2 id="recovery">保存结果不确定时</h2>
-    <p>网络中断时，先看任务详情里的平台状态。尚未提交的目标可继续分发，需要登录、绑定手机或确认权限的平台请逐个处理。分发准备期间读取配图遇到临时网络故障，LinkGo 会自动重读一次。</p>
-    <p>如果平台保存请求已发出但响应超时，请先点「核对分发结果」。核对时遇到登录过期，登录后继续核对。如果已在平台看到草稿，请勿点击「已确认无草稿，再试一次」。</p>
-    <p>当任务有待处理的平台时，可以展开「分发诊断」查看问题类型。需要<a href="../../privacy/#feedback">反馈问题</a>时，点「复制诊断信息」即可复制预览中的摘要。</p>
-    <p>刷新或断网后，回到任务详情，文章编辑器会自动查询已提交平台的保存结果。收到草稿链接后，可以直接打开编辑页。</p>
-    <p>如果仍显示「保存待确认」，点「核对分发结果」。多个平台待确认时，可在任务底部一起核对。核对只检查已有结果，不会重新发送文章。确认平台草稿箱里没有这篇文章后，再单独重试。</p>
-    <p>阿里云或火山引擎提示「需登录」时，用该平台旁的按钮登录，返回任务点「登录后继续」。如果 51CTO 提示访问受限，先确认能在当前浏览器正常进入写作页。</p>
-    <p>如果 X 未能打开长文编辑器，且任务提供「指定空白稿」，可在 X 的 Articles 点 Write 新建一篇空白长文，保持编辑页打开。复制这篇空白稿的编辑链接，回到任务点「指定空白稿」，粘贴链接后点「填入此稿」。已有内容的稿件会保留。</p>
-    <p>语雀上传配图或转换正文中断时，先点「核对原稿」。如果仍有「续传到原文档」按钮，确认文档为空后再点击。扩展会检查账号、知识库、稿件和文档状态，30 分钟内可复用已确认且可缓存的图片。旧任务缺少续传记录，或正文可能已提交时，只能核对原稿。</p>
-    <p>若提示账号已切换，请先切回原来创建草稿的账号，再回到任务详情核对。需要换账号发送时，请另建任务。</p>
-    <p>多平台分发时，尚未发送的平台旁会显示「取消」。单独取消一个平台后，其他平台会继续处理，已建稿的链接仍可打开。所有平台都还没开始处理时，也可以点「取消待发送任务」。</p>
-    <p>在「历史记录」里按平台筛选「已取消」，可以找回部分取消的任务。只有整条任务都已取消时，才可以清理本地记录，文章库中的原稿会保留。</p>
   </main>
 </body>
 </html>

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="../../assets/linkgo-mark.svg">
+  <title>分发与任务管理 · LinkGo</title>
+  <link rel="stylesheet" href="../../guide.css">
+  <script defer src="../../platforms/catalog.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
+    <h1>分发与任务管理</h1>
+    <p>LinkGo <span data-extension-version>1.0 Beta</span> · 分发前请查看<a href="../../platforms/">平台与分发方式</a>，确认目标平台支持的内容和保存方式。</p>
+    <h2 id="accounts">检查账号和保存平台组合</h2>
+    <p>目标平台右侧的「未登录」表示尚未登录或登录已过期。点「账号」可按「已登录」「需登录」「无法确认」筛选。检测未完成或无法确认时，平台右侧不显示登录提示。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-accounts.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-accounts.png" width="2560" height="1600" alt="在目标平台上方打开「账号」，切换到「需登录」筛选未登录的平台" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="676" y="71" width="28" height="17" rx="2"/>
+          <path d="M632 47 L678 68 M670 68 L678 68 673 62"/>
+          <text x="545" y="43">打开账号列表</text>
+          <rect x="349" y="189" width="31" height="19" rx="2"/>
+          <path d="M386 122 L366 186 M365 178 L366 186 371 180"/>
+          <text x="352" y="115">筛选未登录的平台</text>
+        </svg>
+      </a>
+    </figure>
+    <p>勾选目标平台后，点平台列表旁的「设置」。为当前选项命名并保存组合，下次点组合名称，再点「应用设置」。导出的组合文件仅含名称和平台列表，导入时保留本机同名组合。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/settings.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/settings.png" width="1440" height="810" alt="平台设置中展开常用组合，为公众号与 CSDN 命名，下方可单独调整微信公众号稿件" loading="lazy">
+      </a>
+    </figure>
+    <h2 id="options">设置简介和封面</h2>
+    <p>在正文下方填写「文章简介」，在标题下方上传封面。也可以在「内容确认」页的「简介与封面」里调整。留空时沿用各平台的默认设置。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-fields.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-fields.png" width="2560" height="1600" alt="文章编辑器中，上传封面位于标题下方，文章简介位于正文下方" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="109" y="98" width="33" height="16" rx="2"/>
+          <path d="M213 92 L146 105 M152 101 L146 105 153 107"/>
+          <text x="220" y="95">上传封面</text>
+          <rect x="109" y="420" width="333" height="20" rx="2"/>
+          <path d="M217 375 L161 417 M165 410 L161 417 168 415"/>
+          <text x="225" y="371">填写文章简介</text>
+        </svg>
+      </a>
+    </figure>
+    <p>在「单独设置」中选一个平台，可单独改标题、简介或封面。没有独立简介的平台不显示该字段。点「恢复通用设置」可清除该平台的改动。</p>
+    <p>有些平台会把封面作为正文首图，具体见<a href="../../platforms/">平台与分发方式</a>。百家号只接收标题和图文正文，封面请在百家号编辑页自行选择。</p>
+    <p>部分平台只在发布设置里显示简介。从任务详情打开草稿后，展开设置，扩展会尝试填入识别到的空白简介栏。已有文字会保留。微信公众号使用填写的简介作为摘要，留空时由微信自动生成。</p>
+    <h2 id="preflight">只调整这一次分发</h2>
+    <ol>
+      <li>在文章编辑器勾选平台，点「分发前检查」。长文检查图片时可查看进度或取消，取消后不会创建任务。</li>
+      <li>展开平台，查看标题、简介和封面设置。简介超长时可预览将保留的文字。要改回原来的设置，点「恢复原设置」。</li>
+      <li>点「重新检查」查看修改结果。只想确认登录状态时，点「检查已选账号」。格式通过后仍需确认分发，这里的改动只用于本次任务。</li>
+    </ol>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-review.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-review.png" width="2560" height="1600" alt="分发前检查中展开微信公众号，单独调整本次标题和简介，原稿保持不变" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="303" y="173" width="202" height="96" rx="2"/>
+          <path d="M237 279 L299 243 M294 249 L299 243 291 244"/>
+          <text x="133" y="286">仅修改本次分发</text>
+        </svg>
+      </a>
+    </figure>
+    <p class="guide-tip">只有封面无法读取时，可取消对应平台的「本次带上封面」。如果正文也用了这张图，需要先补回原图。</p>
+    <h2 id="documents">保存到飞书或语雀</h2>
+    <p>可以同时勾选多个目标。点「一键分发」后，在「保存位置」核对各自的目录，再点「确认并继续」。部分目标未就绪时，可以先分发到已就绪的平台。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-folders.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-folders.png" width="2560" height="1600" alt="保存位置中已选飞书的「我的文件夹」和语雀的「个人写作」，右侧箭头可展开语雀分组" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="307" y="229" width="57" height="17" rx="2"/>
+          <path d="M239 252 L303 238 M297 242 L303 238 296 237"/>
+          <text x="136" y="257">选择飞书文件夹</text>
+          <rect x="477" y="274" width="15" height="16" rx="2"/>
+          <path d="M515 307 L494 286 M501 289 L494 286 497 293"/>
+          <text x="519" y="317">展开语雀分组</text>
+        </svg>
+      </a>
+    </figure>
+    <p>飞书个人版请选择「我的文件夹」。个人版通过 Word 导入，含代码或公式时请在「打开文档」后核对显示效果。同名记录可能影响核对，建议使用容易区分的标题。</p>
+    <p>语雀请选择个人私密知识库。点知识库旁的箭头可选择分组。文档已保存但没有出现在目录时，在任务详情点「加入目录」，无需重新分发。</p>
+    <p>文档的可见范围取决于保存位置的权限。其他保存方式见<a href="../notion/#notion-delivery">分发到 Notion</a>和<a href="../obsidian/#obsidian-delivery">分发到 Obsidian</a>。</p>
+    <h2 id="tasks">查看任务与历史记录</h2>
+    <p>在「历史记录」中按平台和状态筛选「需登录」「待核对」或「待继续」。打开任务详情，分别查看每个平台的进度和草稿链接。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-history.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-history.png" width="2560" height="1600" alt="历史记录右上方可按目标平台和分发状态筛选，点击待核对的记录打开任务详情" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="466" y="84" width="96" height="19" rx="2"/>
+          <path d="M486 56 L504 81 M497 77 L504 81 502 74"/>
+          <text x="391" y="50">按平台和状态筛选</text>
+          <rect x="621" y="176" width="65" height="20" rx="2"/>
+          <path d="M710 217 L685 199 M692 201 L685 199 689 206"/>
+          <text x="697" y="233">打开任务详情</text>
+        </svg>
+      </a>
+    </figure>
+    <p>分发后，在任务详情展开「查看本次稿件」和「查看各平台简介」，可以复制各平台对应的文字。这里展示的是本次计划发送的内容。若提示「简介待核对」，打开平台草稿核实。确认内容或决定保留平台上的修改后，点「已核对简介」。</p>
+    <p>有多个待核对任务时，「历史记录」可批量核对本页筛选结果。任务详情的批量重试只处理能确定未提交的失败项。保存结果不明时，请先检查平台草稿箱，避免重复建稿。</p>
+    <h2 id="duplicates">再次分发同一篇文章</h2>
+    <p>文章编辑器会列出已有任务和各平台的保存状态。点「查看任务」可以打开原草稿。想补发到新平台时，选择仅分发到新增平台。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-duplicate.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-duplicate.png" width="2560" height="1600" alt="检测到 CSDN 和掘金已有分发记录，可查看原任务或只分发到新增的知乎" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="457" y="241" width="34" height="17" rx="2"/>
+          <path d="M515 228 L494 245 M498 238 L494 245 501 243"/>
+          <text x="520" y="224">查看原任务</text>
+          <rect x="310" y="268" width="180" height="23" rx="2"/>
+          <path d="M299 328 L344 294 M340 301 L344 294 337 296"/>
+          <text x="198" y="337">只发到新增平台</text>
+        </svg>
+      </a>
+    </figure>
+    <p>分发到 CSDN、华为云时，如果扩展已记下草稿编号和正文校验值，回到原浏览器的任务详情，点「核对分发结果」即可核对同一篇草稿。此操作不会重新上传图片或改写正文。旧任务缺少记录时，请先查看平台草稿箱，避免重复建稿。</p>
+    <p>分发前会按平台实际接收的文字查重。只修改超出平台字数限制的部分，或只修改 X、飞书、语雀、Notion 不接收的简介时，文章编辑器会提示查看已有任务。Obsidian 会保留简介中的换行，分发前也会对比换行。更换文档账号、文件夹或父级文档后可单独分发。</p>
+    <p>例如，百家号只接收标题和图文正文。只修改封面或简介时，文章编辑器仍会找到原来的百家号任务。</p>
+    <h2 id="recovery">保存结果不确定时</h2>
+    <p>网络中断时，先看任务详情里的平台状态。尚未提交的目标可继续分发，需要登录、绑定手机或确认权限的平台请逐个处理。分发准备期间读取配图遇到临时网络故障，LinkGo 会自动重读一次。</p>
+    <p>刷新或断网后，回到任务详情，文章编辑器会自动查询已提交平台的保存结果。收到草稿链接后，可以直接打开编辑页。</p>
+    <p>如果平台保存请求已发出但响应超时，请先点「核对分发结果」。核对时遇到登录过期，登录后继续核对。如果已在平台看到草稿，请勿点击「已确认无草稿，再试一次」。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-verify.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-verify.png" width="2560" height="1600" alt="稀土掘金的草稿保存超时，先点「核对分发结果」，避免重复建稿" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="493" y="167" width="47" height="18" rx="2"/>
+          <path d="M450 138 L490 168 M483 166 L490 168 486 161"/>
+          <text x="347" y="135">先核对保存结果</text>
+        </svg>
+      </a>
+    </figure>
+    <p>多个平台显示「保存待确认」时，可以在任务底部一起核对。核对只检查现有结果，不会重新发送文章。确认草稿箱里没有这篇文章后，再单独重试。</p>
+    <p>当任务有待处理的平台时，可以展开「分发诊断」查看问题类型。需要<a href="../../privacy/#feedback">反馈问题</a>时，点「复制诊断信息」即可复制预览中的摘要。</p>
+    <p>阿里云或火山引擎提示「需登录」时，用该平台旁的按钮登录，返回任务点「登录后继续」。如果 51CTO 提示访问受限，先确认能在当前浏览器正常进入写作页。</p>
+    <p>如果 X 未能打开长文编辑器，且任务提供「指定空白稿」，可在 X 的 Articles 点 Write 新建一篇空白长文，保持编辑页打开。复制这篇空白稿的编辑链接，回到任务点「指定空白稿」，粘贴链接后点「填入此稿」。已有内容的稿件会保留。</p>
+    <p>语雀上传配图或转换正文中断时，先点「核对原稿」。如果仍有「续传到原文档」按钮，确认文档为空后再点击。扩展会检查账号、知识库、稿件和文档状态，30 分钟内可复用已确认且可缓存的图片。旧任务缺少续传记录，或正文可能已提交时，只能核对原稿。</p>
+    <p>若提示账号已切换，请先切回原来创建草稿的账号，再回到任务详情核对。需要换账号发送时，请另建任务。</p>
+    <h2 id="cancel">取消待发送任务</h2>
+    <p>多平台分发时，尚未发送的平台旁会显示「取消」。单独取消一个平台后，其他平台会继续处理，已建稿的链接仍可打开。所有平台都还没开始处理时，也可以点「取消待发送任务」。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-queue.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-queue.png" width="2560" height="1600" alt="任务详情中，平台行末的「取消」只影响该平台，底部的「取消待发送任务」取消整条任务" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="597" y="132" width="21" height="18" rx="2"/>
+          <path d="M649 110 L621 133 M625 126 L621 133 628 131"/>
+          <text x="653" y="106">只取消这个平台</text>
+          <rect x="565" y="308" width="53" height="19" rx="2"/>
+          <path d="M631 358 L604 330 M611 333 L604 330 607 337"/>
+          <text x="628" y="373">取消整条任务</text>
+        </svg>
+      </a>
+    </figure>
+    <p>在「历史记录」里按平台筛选「已取消」，可以找回部分取消的任务。只有整条任务都已取消时，才可以清理本地记录，文章库中的原稿会保留。</p>
+  </main>
+</body>
+</html>

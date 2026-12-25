@@ -13,21 +13,12 @@
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>平台与分发方式</h1>
     <p>LinkGo <span data-extension-version>1.0 Beta</span> 支持将文章保存为草稿或文档。分发前请确认账号有写作权限，保存后请打开稿件检查。公开发布由你在目标平台完成。</p>
-    <p>第一次使用可以先<a href="../docs/quick-start/#example">试用示例稿</a>。Obsidian 可<a href="../docs/quick-start/#import">导入原稿</a>，也可<a href="../docs/quick-start/#obsidian-delivery">保存本地笔记</a>。</p>
-    <details>
-      <summary>从导入的文章选择目标平台</summary>
-      <p>在「内容确认」页点「选择目标平台」，勾选这次要分发的平台。下图以微信公众号和 CSDN 为例。</p>
-      <figure class="guide-shot">
-        <a href="../assets/guide/targets.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
-          <img src="../assets/guide/targets.png" width="1008" height="567" alt="目标设置页已勾选微信公众号和 CSDN，文章图片检查通过" loading="lazy">
-        </a>
-      </figure>
-    </details>
     <section id="filters" hidden aria-label="筛选平台">
       <input type="search" aria-label="搜索平台" placeholder="搜索平台名称" autocomplete="off">
       <div class="choices" role="group" aria-label="平台用途">
         <button type="button" data-filter="all" aria-pressed="true">全部</button>
         <button type="button" data-filter="source" aria-pressed="false">原文提取</button>
+        <button type="button" data-filter="paste" aria-pressed="false">粘贴导入</button>
         <button type="button" data-filter="draft" aria-pressed="false">图文草稿</button>
         <button type="button" data-filter="document" aria-pressed="false">云文档</button>
         <button type="button" data-filter="local" aria-pressed="false">本地笔记</button>
@@ -157,12 +148,22 @@
       </li>
       <li id="notion" data-kind="document" data-keywords="原文提取 导入" data-source="true">
         <img src="../assets/platforms/notion.svg" width="32" height="32" alt="">
-        <div><strong>Notion</strong><span>网页端可导入笔记。连接后可新建私人页面，或指定父页面保存图文和封面。<a href="../docs/quick-start/#notion-delivery">Notion 分发教程</a></span></div>
+        <div><strong>Notion</strong><span>网页端可导入笔记。连接后可新建私人页面，或指定父页面保存图文和封面。<a href="../docs/notion/#notion-delivery">Notion 分发教程</a></span></div>
         <small>云文档</small>
+      </li>
+      <li id="dingtalk-docs" data-kind="paste" data-keywords="钉钉 DingTalk AliDocs 粘贴导入 复制粘贴">
+        <img src="../assets/platforms/dingtalk-docs.png" width="32" height="32" alt="">
+        <div><strong>钉钉文档</strong><span>在钉钉文档中选中并复制图文，直接粘贴到 LinkGo 文章编辑器的正文区。分发功能敬请期待。</span></div>
+        <small>仅支持粘贴导入</small>
+      </li>
+      <li id="tencent-docs" data-kind="paste" data-keywords="腾讯文档 Tencent Docs QQ Docs 粘贴导入 复制粘贴">
+        <img src="../assets/platforms/tencent-docs.ico" width="32" height="32" alt="">
+        <div><strong>腾讯文档</strong><span>在腾讯文档中选中并复制图文，等复制完成后再粘贴到 LinkGo 文章编辑器的正文区。分发功能敬请期待。</span></div>
+        <small>仅支持粘贴导入</small>
       </li>
       <li id="obsidian" data-kind="local" data-keywords="本地笔记 导入">
         <img src="../assets/platforms/obsidian.svg" width="32" height="32" alt="">
-        <div><strong>Obsidian</strong><span>可导入笔记库中的图文，也可将文章保存为仓库中的 Markdown 笔记。同名文件自动编号。<a href="../docs/quick-start/#obsidian-delivery">Obsidian 分发教程</a></span></div>
+        <div><strong>Obsidian</strong><span>可导入笔记库中的图文，也可将文章保存为仓库中的 Markdown 笔记。同名文件自动编号。<a href="../docs/obsidian/#obsidian-delivery">Obsidian 分发教程</a></span></div>
         <small>本地笔记</small>
       </li>
       <li id="sohu" data-kind="draft" data-keywords="Sohu">

@@ -19,7 +19,7 @@
       <li>在 Windows 上双击 <code>start.cmd</code>。也可以在解压目录打开终端，运行 <code>npm start</code>。内测包无需另装项目依赖。</li>
       <li>保持终端运行，在浏览器中<a href="http://127.0.0.1:5176/">打开文章编辑器</a>。使用结束后，在终端按 <code>Ctrl+C</code> 停止服务。</li>
     </ol>
-    <details>
+    <details open>
       <summary>从项目源码启动</summary>
       <p>下载并解压 <a href="https://github.com/IvanCodesDev/Linkgo">LinkGo 源码</a>，在项目根目录运行 <code>npm start</code>。首次启动会联网安装缺少的依赖。需要手动安装时，依次运行以下命令。</p>
       <pre><code>npm run setup
@@ -35,7 +35,7 @@ npm run dev</code></pre>
         </a>
       </figure>
     </details>
-    <details><summary>Edge</summary>
+    <details open><summary>Edge</summary>
       <p>在地址栏打开 <code>edge://extensions/</code>，打开左下角的「开发人员模式」。窗口较窄时先展开左上角的「扩展」菜单，开启后收起菜单。点右上方的「加载解压缩的扩展」，选中包含 <code>manifest.json</code> 的文件夹。</p>
       <figure class="guide-shot">
         <a href="../assets/guide/edge-install.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
@@ -46,10 +46,10 @@ npm run dev</code></pre>
     <p>如果只缺扩展，可单独下载并解压，按上面的步骤加载。这个 ZIP 只包含扩展。</p>
     <a class="guide-action" href="../downloads/linkgo-extension.zip" download>单独下载浏览器扩展</a>
     <h2 id="check">检查连接</h2>
-    <p>在工具栏固定 LinkGo。刷新文章编辑器，点「目标平台」旁的「设置」，再点「重新检测」。看到「扩展已连接」后，就可以<a href="../docs/quick-start/#example">用示例稿试一次分发</a>。</p>
+    <p>在工具栏固定 LinkGo。刷新文章编辑器，点「目标平台」旁的「设置」，再点「重新检测」。看到「扩展已连接」后，就可以<a href="../docs/quick-start/">新建或导入自己的文章</a>。</p>
     <p>如果仍提示未连接，先检查扩展是否已启用，再确认文章编辑器和扩展使用的是同一个浏览器用户配置。请在独立标签页中打开编辑器。</p>
     <h2 id="update">更新与排查</h2>
-    <p>等当前分发结束，先<a href="../docs/quick-start/#backup">备份文章库</a>。停止旧服务，将新版内测包完整解压到原目录，再启动编辑器。若只更新扩展，将扩展 ZIP 解压到原扩展目录。</p>
+    <p>等当前分发结束，先<a href="../docs/editor/#backup">备份文章库</a>。停止旧服务，将新版内测包完整解压到原目录，再启动编辑器。若只更新扩展，将扩展 ZIP 解压到原扩展目录。</p>
     <p>在扩展管理页重新加载 LinkGo，刷新文章编辑器并<a href="#check">检查连接</a>。如果仍显示旧版，请核对浏览器加载的文件夹和<a href="../changelog/">当前版本</a>。保留原有浏览器配置和站点数据，以便继续查看原稿和分发记录。</p>
   </main>
 </body>

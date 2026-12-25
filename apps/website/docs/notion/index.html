@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="../../assets/linkgo-mark.svg">
+  <title>Notion 使用指南 · LinkGo</title>
+  <link rel="stylesheet" href="../../guide.css">
+  <script defer src="../../platforms/catalog.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
+    <h1>Notion 使用指南</h1>
+    <p>LinkGo <span data-extension-version>1.0 Beta</span> · 先<a href="../../install/#studio">启动文章编辑器</a>，在同一浏览器中<a href="../../install/#extension">加载扩展</a>。从笔记开始写作或分发时，在 Notion 网页操作。要把文章存回 Notion，请看<a href="#notion-delivery">分发到 Notion</a>。</p>
+    <h2 id="notion">从 Notion 网页导入</h2>
+    <p>打开笔记，点页面右上角的 LinkGo，选择「发送到文章编辑器」。在「内容确认」页通过大纲跳到末节，核对正文和配图，再点「继续编辑」。</p>
+    <figure class="guide-shot">
+      <video controls playsinline preload="none" width="2562" height="1348"
+        aria-label="将 Notion 网页笔记导入 LinkGo 文章编辑器并核对图文"
+        poster="../../assets/guide/notion-import.webp" src="../../assets/guide/notion-import.mp4">
+        <a href="../../assets/guide/notion-import.mp4">查看从 Notion 网页导入的操作演示</a>
+      </video>
+    </figure>
+    <p><strong>从 Notion 导入公式</strong>　多行公式中的等号和加号可以单独占一行。LinkGo 在本地保留 LaTeX 源码。向容易把这些符号识别成标题或列表的 Markdown 编辑器分发时，会把受影响的独立公式转为图片，行内公式仍留在原句中。保存到 Notion 时使用原生公式。</p>
+    <h2 id="notion-send">在 Notion 中一键分发</h2>
+    <ol>
+      <li><strong>选择目标</strong><span>在笔记右上角点 LinkGo，选择「一键分发」。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-menu.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-menu.png" width="2560" height="1600" alt="笔记右上角的 LinkGo 菜单，第二项为一键分发，下方可打开分发记录" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="645" y="43" width="86" height="18" rx="2"/>
+              <path d="M577 52 L641 52 M634 55 L641 52 634 49"/>
+              <text x="502" y="57">点这里分发</text>
+            </svg>
+          </a>
+        </figure>
+        <span>拖动面板顶部可调整位置。勾选目标平台后，点「只看已选」核对列表。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-targets.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-targets.png" width="2560" height="1600" alt="目标平台面板勾选了微信公众号、CSDN 和稀土掘金，右上角可只看已选平台" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="697" y="117" width="45" height="18" rx="2"/>
+              <path d="M684 61 L714 113 M708 108 L714 113 713 105"/>
+              <text x="596" y="57">核对已选平台</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>设置简介和封面</strong><span>可上传、拖入或粘贴封面图片，也可以点「从正文选」选择已加载的配图。扩展会在本机记住面板位置、平台选择和每一页的简介。清空简介可移除已记住的内容。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-cover.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-cover.png" width="2560" height="1600" alt="点「从正文选」后，选择正文图片作为封面，并在下方填写文章简介" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="742" y="197" width="33" height="17" rx="2"/>
+              <rect x="582" y="214" width="40" height="31" rx="2"/>
+              <path d="M653 231 L625 231 M632 228 L625 231 632 234"/>
+              <text x="661" y="236">选这张作封面</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>查看结果</strong><span>点面板中的「一键分发」，按提示完成检查。再次打开 LinkGo 菜单，可查看分发进度或上次分发结果。点「分发记录」查看历史任务。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-results.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-results.png" width="2560" height="1600" alt="分发结果面板中可分别打开草稿，也可查看整条任务的详情" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="678" y="161" width="41" height="62" rx="2"/>
+              <path d="M724 61 L750 86 V191 H723 M730 188 L723 191 730 194"/>
+              <text x="628" y="54">逐个平台检查草稿</text>
+              <rect x="622" y="236" width="56" height="18" rx="2"/>
+              <path d="M651 308 L651 258 M654 265 L651 258 648 265"/>
+              <text x="640" y="322">查看任务详情</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+    </ol>
+    <h2 id="notion-delivery">分发到 Notion</h2>
+    <p>每次分发都会在 Notion 新建一个可编辑页面，已有页面保持不变。即使原稿是<a href="#notion">从 Notion 导入</a>的，首次写入也需要单独连接。</p>
+    <ol>
+      <li><strong>打开连接页</strong><span>在已<a href="../../install/#extension">加载 LinkGo 扩展</a>的浏览器中打开文章，勾选「Notion」，点「一键分发」。在「保存位置」的 Notion 一栏点「连接 Notion」。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-start.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-start.png" width="2560" height="1600" alt="保存位置窗口中，Notion 行右侧有连接 Notion 按钮" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="429" y="238" width="42" height="17" rx="2"/>
+              <path d="M509 292 L475 255 M482 258 L475 255 478 262"/>
+              <text x="513" y="304">首次使用先连接</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>创建个人访问令牌</strong><span>点「在 Notion 创建令牌」，在开发者门户选择「New token」。如需选择工作区，请选要保存文章的工作区。名称可填 LinkGo，勾选「Notion API」，点「Create token」。复制令牌，粘贴到 LinkGo 扩展连接页的「个人访问令牌」栏。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-connect.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-connect.png" width="2560" height="1600" alt="扩展连接页右上方可前往 Notion 创建令牌，令牌粘贴到第一栏，父页面链接为选填项" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="447" y="154" width="100" height="23" rx="2"/>
+              <path d="M585 111 L550 151 M552 144 L550 151 557 148"/>
+              <text x="589" y="106">前往 Notion 创建令牌</text>
+              <rect x="253" y="179" width="294" height="36" rx="2"/>
+              <path d="M183 162 L249 194 M241 194 L249 194 244 188"/>
+              <text x="76" y="161">在这里粘贴令牌</text>
+              <rect x="253" y="283" width="294" height="37" rx="2"/>
+              <path d="M585 351 L551 315 M558 318 L551 315 554 322"/>
+              <text x="591" y="362">留空则保存为私人页面</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>决定谁能看到文章</strong><span>只想自己查看时，将「父页面链接」留空，文章会保存为私人页面。要放进已有页面，请打开有编辑权限的父页面，复制页面链接并粘贴到此栏。新页面会沿用父页面的共享权限。核对后点「确认连接」。</span></li>
+      <li><strong>确认位置并保存</strong><span>返回 LinkGo，检查显示的工作区和保存位置。若仍显示未连接，点「刷新」。要更换父页面，可点「管理连接」修改链接。位置正确后点「确认并继续」。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-location.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-location.png" width="2560" height="1600" alt="保存位置显示「城市笔记 / 私人页面」，可通过管理连接更改位置，核对后点确认并继续" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="305" y="253" width="63" height="16" rx="2"/>
+              <path d="M252 301 L301 265 M297 272 L301 265 294 267"/>
+              <text x="104" y="307">核对工作区和保存位置</text>
+              <rect x="439" y="238" width="32" height="17" rx="2"/>
+              <path d="M516 277 L475 251 M483 252 L475 251 479 257"/>
+              <text x="519" y="288">更换父页面</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>打开新页面</strong><span>保存完成后，在任务详情的 Notion 一行点「打开文档」。核对标题、封面、正文配图和末段。之后在 LinkGo 修改原稿不会自动同步到这个页面。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/notion-saved.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/notion-saved.png" width="2560" height="1600" alt="任务详情中的 Notion 显示已保存，右侧的打开文档按钮可查看新页面" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="569" y="159" width="48" height="23" rx="2"/>
+              <path d="M618 233 L594 186 M600 191 L594 186 595 194"/>
+              <text x="613" y="246">打开新页面核对图文</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+    </ol>
+    <h2 id="limits">格式限制与连接失效</h2>
+    <p><strong>排版和图片</strong>　公式、代码和表格会转换成 Notion 原生内容。四至六级标题会变成加粗段落，表格里的图片会移到表格下方。封面单独上传，文章简介不写入正文。单张图片和封面各自不能超过 5 MB。</p>
+    <p><strong>连接失效时</strong>　令牌仅保存在本次浏览器会话中。重启浏览器或重新加载扩展后，请重新连接。令牌创建后只能查看一次，请妥善保管，不要粘贴到文章正文里。若没有创建入口，请联系工作区所有者检查连接设置，详见 <a href="https://developers.notion.com/guides/notion-api/quick-start" target="_blank" rel="noopener noreferrer">Notion 官方令牌指南</a>。</p>
+  </main>
+</body>
+</html>

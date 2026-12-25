@@ -128,7 +128,8 @@ def main():
     notion_catalog(args.check)
     _, display, entries = sources()
     label = r"<span data-extension-version>[^<]+</span>"
-    for section in (".", "docs", "docs/quick-start", "install", "platforms", "changelog", "privacy"):
+    for section in (".", "docs", "docs/quick-start", "docs/editor", "docs/distribution",
+                    "docs/notion", "docs/obsidian", "install", "platforms", "changelog", "privacy"):
         guide = ROOT / "apps/website" / section / "index.html"
         html = guide.read_text(encoding="utf-8")
         updated, count = re.subn(label, f"<span data-extension-version>{display}</span>", html)

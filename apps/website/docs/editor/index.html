@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="../../assets/linkgo-mark.svg">
+  <title>文章编辑与管理 · LinkGo</title>
+  <link rel="stylesheet" href="../../guide.css">
+  <script defer src="../../platforms/catalog.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
+    <h1>文章编辑与管理</h1>
+    <p>LinkGo <span data-extension-version>1.0 Beta</span> · 在「我的文章」里打开已有稿件，或在文章编辑器中<a href="../quick-start/#import">新建或导入文章</a>。</p>
+    <h2 id="preview">编辑与预览</h2>
+    <p>「编辑」模式用于修改 Markdown 正文。「分栏」同时显示原文和排版效果，可以打开同步滚动来对照长文。「预览」只显示排版后的文章。</p>
+    <h2 id="edit-blocks">编辑公式、表格和代码</h2>
+    <p>在「编辑」或「分栏」模式中，把光标放在要插入的位置。要改已有内容，把光标放进对应的 Markdown 源码，再点同一个工具。</p>
+    <ul>
+      <li><strong>数学公式</strong>　点工具栏的 ∑ 或按 <code>Ctrl+M</code>。句子中的符号选「行内公式」，单独成段的推导选「独立公式」。输入 LaTeX 时无需加美元符号。选中一段表达式再点「分数」或「根号」，可将选中内容放进模板。检查下方预览再插入。
+        <figure class="guide-shot">
+          <a href="../../assets/guide/math-editor.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/math-editor.png" width="1920" height="911" alt="在「编辑数学公式」窗口选择行内公式，输入 LaTeX 并在下方预览定积分" loading="lazy">
+          </a>
+        </figure>
+      </li>
+      <li><strong>表格</strong>　点表格图标，在左上角粘贴从电子表格复制的单元格。首行作为表头。选中单元格后可在下方加行、右侧加列或调整整列对齐。按 Enter 向下移动，在末行按 Enter 会新增一行。可切换到「预览」检查排版。
+        <figure class="guide-shot">
+          <a href="../../assets/guide/table-editor.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/table-editor.png" width="2561" height="1347" alt="「插入表格」窗口显示三行三列的表格和增减行列、调整对齐方式的工具" loading="lazy">
+          </a>
+        </figure>
+      </li>
+      <li><strong>代码块</strong>　选中代码，在「结构与代码」中点「代码块」，选择语言检查高亮。在弹窗里按 Tab 插入四个空格。
+        <figure class="guide-shot">
+          <a href="../../assets/guide/code-editor.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/code-editor.png" width="2561" height="1347" alt="「插入代码块」窗口中选择 Python，在输入框下方预览代码高亮效果" loading="lazy">
+          </a>
+        </figure>
+      </li>
+    </ul>
+    <p>按 <code>Ctrl+Enter</code> 或 <code>⌘+Enter</code> 确认，按 Esc 放弃本次更改。应用后可以在编辑器中一次撤销。含合并单元格的 HTML 表格请直接修改源码。</p>
+    <h2 id="editing-tools">查找替换与文章大纲</h2>
+    <p>在正文里选中文字，点编辑器底部的放大镜，或按 Ctrl + F（Mac 用 ⌘ + F）。按 Enter 跳到下一处，Shift + Enter 返回上一处，Esc 关闭查找。</p>
+    <p>点查找框左侧的箭头展开替换，也可以按 Ctrl + H（Mac 用 ⌥ + ⌘ + F）。查找会跳过 Markdown 链接地址和图片路径。代码块中的文字也会匹配，替换变量名时可开启「区分大小写」。点「全部替换」后，撤销一次即可恢复。</p>
+    <p>点底部的「文章大纲」，再点标题跳至对应小节。标题多于六个时，还可以输入关键词筛选。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/find-outline.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/find-outline.png" width="2538" height="1345" alt="正文上方的查找栏和右侧的文章大纲，当前定位到「2.1 缺失值先查原因」" loading="lazy">
+      </a>
+    </figure>
+    <h2 id="check-images">管理图片与附件</h2>
+    <p>在正文中放好光标，使用工具栏的图片或视频按钮插入素材。点回形针图标展开「媒体与附件」，可以上传音频、添加附件或插入网络图片。</p>
+    <p>打开「媒体与附件」里的「管理文件」，点「检查正文图片」。检查会访问外链图片。点「只看需处理」，按行号定位，选择「替换」或「补选原图」。换图后可重新检查。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/article-files.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/article-files.png" width="2560" height="1600" alt="「文章文件」窗口显示图片均可读取，列出正文行号和定位、替换等操作" loading="lazy">
+      </a>
+    </figure>
+    <p>在「内容确认」「目标设置」或「分发前检查」中发现缺图时，点「处理正文图片」直接查看异常项。同一张失效图片出现多次，可以只替换当前一处，也可以点「替换同图」一次换完，保留各处的图片说明和外层链接。</p>
+    <p>补图不会自动发送文章。从分发流程进入时，修好后可点「重新检查并分发」，系统会用最新正文和已选平台再检查一次。若只想核对排版，关闭窗口即可。</p>
+    <h2 id="versions">预览和恢复旧稿</h2>
+    <p>文章会自动保存在当前浏览器。短暂写入失败时，编辑器会自动重试，最多三次。若仍提示保存失败，请先在编辑器底部点「导出当前稿件」，保留包含简介的副本。等空间或权限恢复后点「重新保存」，确认提示消失再关闭页面。</p>
+    <p>点「版本」打开版本历史。点「保存当前版本」可保留当前稿。选择一个历史版本预览内容，确认后点「恢复为副本」，当前稿不会被覆盖。本机自动保留修改前的稿件，每篇最多 12 版、约 24 MB。删除文章会一并清除版本，文章库备份只含当前稿和平台单独设置。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/version-preview.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/version-preview.png" width="2560" height="1600" alt="版本历史中的旧稿预览，底部可返回列表或恢复为副本" loading="lazy">
+      </a>
+    </figure>
+    <h2 id="export">导出和恢复单篇文章</h2>
+    <ol>
+      <li><strong>导出单篇</strong><span>在「媒体与附件」菜单中选择「导出 Markdown」可导出不含简介的稿件。填过简介时，也可选择「连同简介导出」，简介会以明文保存在 Markdown 文件开头的 description 字段中，重新导入时自动还原。含本地图片、封面或附件时会下载 ZIP，网络图片保留原链接。单篇导出不含分发记录。</span>
+        <figure class="guide-shot">
+          <video controls playsinline preload="none" width="1920" height="912"
+            aria-label="从媒体与附件菜单导出单篇 Markdown 文章并查看文件"
+            poster="../../assets/guide/export-article.webp" src="../../assets/guide/export-article.mp4">
+            <a href="../../assets/guide/export-article.mp4">查看导出单篇文章的操作演示</a>
+          </video>
+        </figure>
+      </li>
+      <li><strong>在 Typora 中查看公式</strong><span>如果导出的是 ZIP，先完整解压，再打开其中的 Markdown 文件。独立公式前后的 <code>$$</code> 各占一行。如果 <code>$v=d/t$</code> 仍显示为源码，请在 Typora 的 Markdown 偏好设置中开启行内公式。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/typora-formula.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/typora-formula.png" width="2560" height="1600" alt="Typora 中的骑行笔记，正文显示行内公式 v=d/t，下方独立公式展示分数和计算结果" loading="lazy">
+          </a>
+        </figure>
+      </li>
+      <li><strong>恢复单篇</strong><span>在文章编辑器点「导入」，直接选择 LinkGo 导出的单篇 ZIP，支持总内容不超过 256 MB 的备份。也可以解压后保留原文件名和目录结构，再点「选择文件夹」选中包含文章的目录。核对预览中的配图、封面和附件信息，确认后点「导入并查看」。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/restore-article.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/restore-article.png" width="2560" height="1600" alt="导入单篇 ZIP 后，预览显示文章标题、3 处配图、2 张本地图片和独立封面" loading="lazy">
+          </a>
+        </figure>
+      </li>
+    </ol>
+    <p class="guide-tip">单篇 ZIP 里的附件按编号命名。导入时，如果同一附件的链接文字中只有一个符合格式的文件名，例如「实验记录.pdf」，LinkGo 会用它恢复附件名。若只写了「下载」或出现多个不同文件名，附件会保留编号。需要保留原始附件名时，请使用下方的文章库备份。</p>
+    <h2 id="backup">备份和恢复文章库</h2>
+    <p>在「我的文章」打开「备份与恢复」，可以备份全库或当前页。按标题、简介或目标平台筛选后，选择「备份筛选结果」可一次导出跨页匹配的文章。全库备份读取本地最新保存的版本。文章库 ZIP 包含正文、摘要、封面、所选平台和引用的本地文件。外部图片保留链接，分发记录和登录状态不会写入备份。单份备份上限为 256 MB，超过时可缩小范围分批备份。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/backup.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/backup.png" width="2560" height="1600" alt="「我的文章」中的「备份与恢复」窗口，可备份全部文章或从备份恢复" loading="lazy">
+      </a>
+    </figure>
+    <p>换电脑或浏览器时，在同一入口点「从备份恢复」，选择原始 ZIP。校验通过后核对数量，点「恢复为副本」。同名文章会分别保留，请妥善保管含有未发布稿件的备份文件。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/library-restore.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/library-restore.png" width="2560" height="1600" alt="「确认恢复」窗口显示备份中的文章数量、文件数量和文章标题，右下角可选「恢复为副本」" loading="lazy">
+      </a>
+    </figure>
+    <p>通过 <a href="../obsidian/#obsidian-plugin">Obsidian 插件</a>发送的笔记，文章库备份会保留插件生成的随机笔记编号，不保存仓库授权。插件仍使用同一编号时，再次发送标题、正文、简介和封面均未变化的笔记，文章编辑器可复用已恢复的稿件。旧备份缺少编号时，再次发送可能会新增一篇。</p>
+    <h2 id="repair">校验和补回本地文件</h2>
+    <p>在「历史记录」的「清理记录」中展开「本地图片与附件」，可查看受影响的文章和任务。点「校验文件内容」检查图片、音视频和附件是否损坏。只有图片时，按钮显示「校验图片内容」。旧版文件缺少校验信息时，文章编辑器可以发现文件缺失或部分异常，无法与原件逐字节比对。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/local-repair.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/local-repair.png" width="2560" height="1600" alt="「本地图片与附件」列出缺少配图的文章及待修复数量，下方有「补回原图」按钮" loading="lazy">
+      </a>
+    </figure>
+    <p>只缺图片时，点「补回原图」，选择原图或文章库 ZIP。还缺其他文件时，点「从文章库备份补回」选择备份 ZIP，或点「补回原文件」选择原件。普通附件需保留原文件名，即使附件本身是 ZIP，也要选「补回原文件」。修复只补回匹配的文件，不会导入其他文章或再次分发。</p>
+    <p>补回后，确认待修复列表中不再出现这篇文章，再核对校验结果。下图中，补回 1 张图片后，4 张图片均与原图一致。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/local-verified.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/local-verified.png" width="2560" height="1600" alt="补回后，文件检查结果显示已校验 4 张图片，均与原图一致" loading="lazy">
+      </a>
+    </figure>
+  </main>
+</body>
+</html>

@@ -65,11 +65,33 @@ const guides = [
   ['docs/', '使用文档'],
   ['install/', '安装与更新'],
   ['docs/quick-start/', '首次使用教程'],
+  ['docs/editor/', '文章编辑与管理'],
   ['platforms/', '平台与分发方式'],
+  ['docs/distribution/', '分发与任务管理'],
+  ['docs/notion/', 'Notion 使用指南'],
+  ['docs/obsidian/', 'Obsidian 使用指南'],
   ['changelog/', '更新记录'],
   ['privacy/', '隐私与本地数据']
 ].map(([path, title]) => ({url: new URL(path, site), title}))
 const guideIndex = url => guides.findIndex(guide => guide.url.pathname === url.pathname.replace(/index\.html$/, ''))
+// Old bookmarks pointed at sections of the original quick start.
+function redirectOldSection() {
+  if (location.pathname.replace(/index\.html$/, '') !== new URL('docs/quick-start/', site).pathname) return
+  const sections = {
+    editor: ['edit-blocks', 'editing-tools', 'check-images', 'versions', 'export', 'backup'],
+    distribution: ['options', 'documents', 'duplicates', 'recovery'],
+    notion: ['notion', 'notion-delivery'],
+    obsidian: ['obsidian-delivery', 'obsidian-plugin']
+  }
+  for (const [page, ids] of Object.entries(sections)) {
+    if (ids.includes(location.hash.slice(1))) {
+      location.replace(new URL('docs/' + page + '/' + location.search + location.hash, site))
+      return
+    }
+  }
+}
+redirectOldSection()
+window.addEventListener('hashchange', redirectOldSection)
 let current = guideIndex(location)
 let main = document.querySelector('main')
 const compact = window.matchMedia?.('(max-width: 1024px)')
@@ -239,7 +261,7 @@ function setupPreview() {
   const viewer = document.createElement('dialog')
   viewer.className = 'guide-viewer'
   viewer.setAttribute('aria-label', '查看大图')
-  viewer.innerHTML = '<button aria-label="关闭大图" autofocus>×</button><div><img alt=""></div>'
+  viewer.innerHTML = '<button aria-label="关闭大图" autofocus>×</button><div><span class="shot-frame"><img alt=""></span></div>'
   document.body.append(viewer)
   const image = viewer.querySelector('img')
   main.addEventListener('click', event => {
@@ -248,6 +270,9 @@ function setupPreview() {
     event.preventDefault()
     image.src = link.href
     image.alt = link.querySelector('img')?.alt || ''
+    const notes = link.querySelector('.shot-notes')
+    image.parentElement.querySelector('.shot-notes')?.remove()
+    if (notes) image.after(notes.cloneNode(true))
     image.classList.remove('zoomed')
     viewer.showModal()
   })
@@ -445,7 +470,7 @@ function setupCopy(pre) {
   }
 }
 
-// Search and navigation share the six pristine articles, never live form state.
+// Search and navigation share the pristine articles, never live form state.
 const articles = new Map([[current, {article:main.cloneNode(true), title:document.title}]])
 // The icon otherwise resolves against the new URL when changing directory depth.
 const favicon = document.querySelector('link[rel=icon]')

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="../../assets/linkgo-mark.svg">
+  <title>Obsidian 使用指南 · LinkGo</title>
+  <link rel="stylesheet" href="../../guide.css">
+  <script defer src="../../platforms/catalog.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
+    <h1>Obsidian 使用指南</h1>
+    <p>LinkGo <span data-extension-version>1.0 Beta</span> · 要在 Obsidian 桌面版里直接发送当前笔记，请先为使用的仓库安装插件。只想<a href="#obsidian-import">导入本地笔记</a>或<a href="#obsidian-delivery">把文章保存到仓库</a>，可以跳过安装。</p>
+    <h2 id="obsidian-plugin">安装 Obsidian 桌面插件</h2>
+    <ol>
+      <li><strong>找到插件文件夹</strong><span>按<a href="../../install/#studio">安装说明</a>解压 LinkGo 内测包，打开 <code>apps/obsidian/</code>，复制整个 <code>linkgo</code> 文件夹。单独下载的浏览器扩展包不含这个插件。</span></li>
+      <li><strong>打开目标仓库的插件目录</strong><span>在 Obsidian 打开准备使用的仓库，点左下角的齿轮，进入「设置 → 第三方插件」。如果第三方插件已停用，请先确认插件来源可信，再按提示启用。点「已安装插件」右侧的文件夹图标，打开当前仓库的 <code>.obsidian/plugins/</code> 目录。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-plugins.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-plugins.png" width="2560" height="1600" alt="Obsidian 设置中的第三方插件页，右侧有打开插件文件夹和重新加载插件按钮，下方的 LinkGo 开关已打开" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="196" y="238" width="88" height="17" rx="2"/>
+              <path d="M164 217 L193 242 M186 240 L193 242 190 235"/>
+              <text x="57" y="214">选择第三方插件</text>
+              <rect x="577" y="276" width="14" height="15" rx="2"/>
+              <path d="M628 247 L594 278 M597 271 L594 278 601 276"/>
+              <text x="632" y="243">打开插件文件夹</text>
+              <rect x="562" y="276" width="14" height="15" rx="2"/>
+              <path d="M515 249 L560 277 M552 276 L560 277 556 271"/>
+              <text x="408" y="246">复制后重新加载</text>
+              <rect x="571" y="325" width="23" height="17" rx="2"/>
+              <path d="M636 365 L597 339 M604 340 L597 339 601 345"/>
+              <text x="641" y="376">启用 LinkGo</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>粘贴整个 linkgo 文件夹</strong><span>把刚才复制的文件夹粘贴到打开的 <code>plugins</code> 目录。也可以在仓库的 <code>.obsidian</code> 下手动创建 <code>plugins</code>。以「读书」仓库为例，打开 <code>linkgo</code> 后应直接看到这三个文件。</span>
+        <pre aria-label="读书仓库中的插件目录结构"><code>读书/
+└─.obsidian/
+  └─plugins/
+    └─linkgo/
+      ├─main.js
+      ├─manifest.json
+      └─styles.css</code></pre>
+      </li>
+      <li><strong>重新加载并启用 LinkGo</strong><span>回到「第三方插件」，点文件夹图标旁的「重新加载插件」，再打开 LinkGo 右侧的开关。列表里没有 LinkGo 时，检查是否多套了一层 <code>linkgo</code> 文件夹，然后重新打开仓库。</span></li>
+      <li><strong>验证安装</strong><span>关闭设置，打开一篇 Markdown 笔记。按 <kbd>Ctrl</kbd> + <kbd>P</kbd>（Mac 用 <kbd>⌘</kbd> + <kbd>P</kbd>），输入 <code>LinkGo</code>。看到「LinkGo: 发送当前笔记」就说明插件已启用。换仓库后，需要在新仓库里单独安装和启用。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-command.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-command.png" width="2560" height="1600" alt="命令面板搜索 LinkGo，列表中有「查看分发记录」和「发送当前笔记」两条命令" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="242" y="79" width="47" height="16" rx="2"/>
+              <path d="M205 65 L239 85 M231 84 L239 85 234 79"/>
+              <text x="116" y="64">搜索 LinkGo</text>
+              <rect x="242" y="119" width="83" height="16" rx="2"/>
+              <path d="M210 163 L239 131 M237 138 L239 131 232 134"/>
+              <text x="118" y="171">找到这条命令</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+    </ol>
+    <h2 id="obsidian-send">从 Obsidian 发送当前笔记</h2>
+    <ol>
+      <li><strong>打开面板</strong><span>先<a href="../../install/#studio">启动本机文章编辑器</a>。在 Obsidian 打开笔记，点右上角的「LinkGo」。分屏时，点要发送的那篇笔记右上角的按钮。若隐藏了标题栏，可点左侧纸飞机，或在命令面板中选择「LinkGo: 发送当前笔记」。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-entry.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-entry.png" width="2560" height="1600" alt="笔记右上角的 LinkGo 和左侧的纸飞机都能打开面板，左下角的齿轮用于进入设置" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="726" y="20" width="41" height="16" rx="2"/>
+              <path d="M661 76 L723 34 M719 40 L723 34 716 35"/>
+              <text x="526" y="80">打开当前笔记的面板</text>
+              <rect x="3" y="119" width="15" height="16" rx="2"/>
+              <path d="M54 170 L19 137 M26 140 L19 137 22 144"/>
+              <text x="57" y="183">也可以点纸飞机</text>
+              <rect x="144" y="483" width="14" height="14" rx="2"/>
+              <path d="M194 459 L159 483 M163 477 L159 483 166 482"/>
+              <text x="197" y="457">仓库设置</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>核对笔记</strong><span>按住面板顶部的 LinkGo 标题栏，可将面板拖到窗口内任意位置。面板会读取标题 <code>title</code>、简介 <code>description</code> 或 <code>summary</code>，以及本地封面路径 <code>cover</code>。插件在本机按仓库记住面板位置和平台选择，按笔记记住修改过的简介。更新笔记中的简介属性后，以新属性为准。原笔记保持不变。在 Obsidian 中给笔记改名后，请重新打开面板核对最新内容。删除笔记后，同名新笔记不会沿用这份简介。</span></li>
+      <li><strong>选择封面</strong><span>可上传、拖入或粘贴一张图片，也可以点「从正文选」选择笔记中的本地配图。同一张图只传一次。临时封面只用于本次发送。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-cover.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-cover.png" width="2560" height="1600" alt="点击面板内的「从正文选」，在封面下方选择笔记中已经加载的图片" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="476" y="132" width="33" height="17" rx="2"/>
+              <path d="M554 112 L512 137 M516 131 L512 137 520 136"/>
+              <text x="558" y="109">从正文选图</text>
+              <rect x="334" y="151" width="41" height="32" rx="2"/>
+              <path d="M276 201 L331 171 M326 177 L331 171 323 172"/>
+              <text x="153" y="209">点缩略图设为封面</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>选择下一步</strong><span>「发送到编辑器」只在本机导入副本。需要分发时，搜索并勾选平台，点「只看已选」核对所有选择，再点「检查并分发」。等你在浏览器确认后才开始分发。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-panel.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-panel.png" width="2560" height="1600" alt="面板中的「只看已选」可核对平台，底部可选择发送到编辑器或检查并分发" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="449" y="160" width="44" height="17" rx="2"/>
+              <path d="M567 191 L496 170 M504 169 L496 170 502 175"/>
+              <text x="572" y="196">核对已选平台</text>
+              <rect x="337" y="364" width="92" height="22" rx="2"/>
+              <path d="M275 409 L334 381 M329 387 L334 381 326 381"/>
+              <text x="190" y="416">仅导入副本</text>
+              <rect x="430" y="364" width="94" height="22" rx="2"/>
+              <path d="M563 404 L527 378 M534 380 L527 378 531 385"/>
+              <text x="566" y="413">去浏览器确认分发</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>返回编辑</strong><span>再次发送同一篇笔记时，标题、正文、简介和封面都相同会复用本地稿件。在分发前检查中点「返回编辑」，编辑器会保留当前勾选的平台。检查时为单个平台临时改写的标题、简介和封面不会写回原稿。</span></li>
+      <li><strong>查看分发记录</strong><span>点击笔记标题旁的「分发记录」，可查看本机服务本次运行期间收到的最近一条状态。点「查看任务详情」核对结果或打开草稿。服务重启后可点「此笔记的全部记录」。旧版未关联的任务请到文章编辑器的历史记录中查看。</span></li>
+    </ol>
+    <p class="guide-tip">本机待接收的副本保留两分钟。链接过期时先查看文章库，确认尚未导入后再从 Obsidian 发送。若已接收但保存失败，请留在当前页点「重试保存」。</p>
+    <h2 id="attachments">处理笔记链接和附件</h2>
+    <p><strong>核对配图</strong>　插件按 Obsidian 中的实际引用区分不同文件夹下的同名图片。刚粘贴图片时，若提示索引正在更新，请等图片显示后重试。准备期间若移动或替换了图片，请重新核对后再发送。普通双向链接保留显示文字，嵌入其他笔记时请先展开为正文。</p>
+    <p>插件只带入当前笔记、配图、封面和简介。收到本地附件提示时，稿件不会分发。若提示缺少 LinkGo 写入笔记的 PDF、音频等附件，点击「导入文件夹或 ZIP」，选择完整的 <code>LinkGo</code> 文件夹或保留该文件夹的 ZIP。导入时会使用文件里的内容，请重新核对简介、封面和目标平台。自己添加的本地文档或音视频可改用公开链接，或移除链接后在编辑器中重新添加附件。</p>
+    <h2 id="obsidian-import">从本地仓库导入笔记</h2>
+    <p>打开<a href="../../install/#studio">文章编辑器</a>，点「导入」里的「选择文件夹」，选中包含笔记和配图的仓库文件夹。选一篇 Markdown 笔记，核对标题、简介、封面及配图后，点「导入并查看」。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/obsidian-import.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/obsidian-import.png" width="2560" height="1600" alt="文章编辑器的导入窗口，点「选择文件夹」以同时读取笔记和本地配图" loading="lazy">
+        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+          <rect x="403" y="262" width="85" height="23" rx="2"/>
+          <path d="M459 328 L448 289 M453 295 L448 289 447 297"/>
+          <text x="428" y="346">选择包含配图的仓库</text>
+        </svg>
+      </a>
+    </figure>
+    <p>遇到同名图片时，请按原笔记中的路径核对。缺图时可点「按目录补选」，或在编辑器中<a href="../editor/#check-images">检查正文图片</a>。</p>
+    <h2 id="obsidian-delivery">分发到 Obsidian</h2>
+    <p>使用桌面版 Chrome 或 Edge 打开<a href="../../install/#studio">本机文章编辑器</a>。仅保存到 Obsidian 时，无需登录或创建令牌，也不用安装 LinkGo 浏览器扩展或 Obsidian 插件。</p>
+    <ol>
+      <li><strong>准备本地仓库</strong><span>在 Obsidian 中打开已有仓库，或先创建一个仓库。记住它在电脑上的文件夹位置。例如仓库位于 <code>D:\笔记\读书</code>，接下来就选择「读书」这个文件夹。</span></li>
+      <li><strong>选择仓库并授权</strong><span>在 LinkGo 勾选「Obsidian」，点「一键分发」。在「保存位置」点「选择仓库」，选中包含 <code>.obsidian</code> 的仓库根目录，允许浏览器读写。<code>.obsidian</code> 是配置目录，选择它的上一级即可。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-choose.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-choose.png" width="2560" height="1600" alt="编辑器勾选 Obsidian 后，在保存位置窗口点击选择仓库，选择包含 .obsidian 的目录" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="619" y="114" width="67" height="18" rx="2"/>
+              <path d="M608 91 L625 111 M618 108 L625 111 623 104"/>
+              <text x="506" y="88">勾选 Obsidian</text>
+              <rect x="461" y="226" width="33" height="16" rx="2"/>
+              <path d="M514 285 L492 245 M498 250 L492 245 493 253"/>
+              <text x="516" y="298">选择仓库根目录</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>核对保存位置</strong><span>看到「读书 / LinkGo」后，点「确认并继续」。LinkGo 会先保存配图和附件，再写入并核对 Markdown 笔记。遇到同名笔记，会在文件名后加上 (2)、(3) 等编号，保留原文件。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-location.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-location.png" width="2560" height="1600" alt="保存位置显示读书仓库下的 LinkGo 文件夹，确认后点「确认并继续」" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="304" y="245" width="48" height="17" rx="2"/>
+              <path d="M265 284 L301 258 M297 265 L301 258 294 260"/>
+              <text x="167" y="292">核对保存目录</text>
+              <rect x="305" y="272" width="190" height="23" rx="2"/>
+              <path d="M505 324 L479 298 M486 301 L479 298 482 305"/>
+              <text x="507" y="336">确认后继续</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+      <li><strong>打开笔记</strong><span>在任务详情点「打开笔记」，按浏览器提示打开 Obsidian。若应用没有启动，可在对应仓库的 <code>LinkGo</code> 文件夹里按标题查找，无需再次分发。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/obsidian-saved.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/obsidian-saved.png" width="2560" height="1600" alt="任务详情中 Obsidian 已保存，点击该行的「打开笔记」回到仓库查看" loading="lazy">
+            <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
+              <rect x="569" y="159" width="49" height="22" rx="2"/>
+              <path d="M609 227 L594 184 M599 190 L594 184 593 192"/>
+              <text x="593" y="241">打开保存的笔记</text>
+            </svg>
+          </a>
+        </figure>
+      </li>
+    </ol>
+    <p>笔记保存在 <code>LinkGo/</code> 目录中，配图和附件在 <code>LinkGo/assets/</code> 下按任务分开存放。标题、简介和封面路径保存在笔记属性中，封面不会自动显示为正文首图。迁移时请保留笔记与附件的相对位置。</p>
+    <p><strong>导回编辑器</strong>　点「导入」里的「选择文件夹」，选中整个 <code>LinkGo</code> 目录，也可以直接导入保留这个目录的 ZIP。有多篇笔记时选择其中一篇。保留原有笔记属性和素材路径，编辑器会还原标题、简介、封面、正文图片和文中引用的附件。导入前可在预览里核对图片和附件数量。</p>
+    <p><strong>下次保存时</strong>　浏览器会记住上次选择的仓库。权限失效时，点「允许写入」重新授权。要换位置，点「更换仓库」。点「忘记仓库」只清除 LinkGo 记住的保存位置，已写入的文件会保留。</p>
+  </main>
+</body>
+</html>

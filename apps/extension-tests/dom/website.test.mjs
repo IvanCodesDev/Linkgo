@@ -8,12 +8,13 @@ import {mockReceipts} from './mockReceipts.mjs'
 
 const file=path=>readFileSync(new URL('../../'+path,import.meta.url),'utf8')
 const site=path=>file('website/'+path)
-test('quick start links to the tested archive and both browser install paths',t=>{
+test('quick start covers preparing and distributing a personal article and both browser install paths',t=>{
   const guide=new JSDOM(site('docs/quick-start/index.html'))
   t.after(()=>guide.window.close())
-  assert.ok(guide.window.document.querySelector('#example ~ a[download][href="../../downloads/linkgo-example.zip"]'))
-  assert.match(site('index.html'),/docs\/quick-start\/#example/)
-  assert.match(site('docs/index.html'),/quick-start\/#example/)
+  assert.deepEqual([...guide.window.document.querySelectorAll('main h2')].map(h=>h.id),['import','distribute'])
+  for(const path of ['index.html','docs/index.html','docs/quick-start/index.html']){
+    assert.doesNotMatch(site(path),/#example|linkgo-example\.zip/)
+  }
   assert.match(site('install/index.html'),/加载未打包的扩展程序/)
   assert.match(site('install/index.html'),/加载解压缩的扩展/)
 })
@@ -126,7 +127,7 @@ test('public platform list, home links and studio match actual extension capabil
   assert.deepEqual(active.filter(id=>id!=='obsidian'),[...capabilities.platforms].sort())
   assert.deepEqual(active.filter(id=>id!=='obsidian'),Object.keys(mockReceipts('coverage')).sort())
   const listed=platforms.map(([id])=>id).sort()
-  assert.deepEqual([...doc.querySelectorAll('.catalog li')].map(el=>el.id).sort(),listed)
+  assert.deepEqual([...doc.querySelectorAll('.catalog li')].map(el=>el.id).sort(),[...listed,'dingtalk-docs','tencent-docs'].sort())
   assert.deepEqual([...home.window.document.querySelectorAll('.platform-group a')].map(a=>a.hash.slice(1)).sort(),listed)
   assert.deepEqual(listed.filter(id=>!active.includes(id)),[])
   assert.equal(capabilities.version,manifest.version)
@@ -139,7 +140,7 @@ test('release pages share one display name and group earlier releases without pa
   const history=guidePage(t,'changelog/')
   const home=new JSDOM(site('index.html'))
   t.after(()=>home.window.close())
-  const guides=['docs/','install/','docs/quick-start/','platforms/','privacy/']
+  const guides=['docs/','install/','docs/quick-start/','docs/editor/','docs/distribution/','docs/notion/','docs/obsidian/','platforms/','privacy/']
   for(const doc of [history,home.window.document,...guides.map(path=>guidePage(t,path))]){
     assert.deepEqual([...doc.querySelectorAll('[data-extension-version]')].map(el=>el.textContent),[manifest.version_name??manifest.version])
     assert.doesNotMatch(doc.body.textContent,/\b0\.\d+\.\d+\b/)
@@ -167,15 +168,15 @@ test('beta feature navigation covers the six topics and separates import sources
 test('Notion and Obsidian delivery guides are separate from import and reachable from the index, directory and chapters',t=>{
   const index=guidePage(t,'docs/')
   const platforms=guidePage(t,'platforms/')
-  const guide=guidePage(t,'docs/quick-start/')
   for(const id of ['notion','obsidian']){
+    const guide=guidePage(t,'docs/'+id+'/')
     const hash='#'+id+'-delivery'
     const heading=guide.querySelector('main h2'+hash)
     assert.ok(heading)
     assert.ok(heading.nextElementSibling.nextElementSibling.querySelectorAll('li').length>=4)
     assert.equal(guide.querySelector('.guide-toc a[href="'+hash+'"]').textContent,heading.textContent)
-    const url=new URL('/docs/quick-start/'+hash,guide.defaultView.location).href
-    assert.equal(index.querySelector('.guide-links a[href$="'+hash+'"]').href,url)
+    const url=new URL('/docs/'+id+'/'+hash,guide.defaultView.location).href
+    assert.equal(index.querySelector('.guide-links a[href="'+id+'/"]').href,guide.defaultView.location.href)
     assert.equal(platforms.querySelector('#'+id+' a[href$="'+hash+'"]').href,url)
   }
 })
@@ -188,9 +189,9 @@ test('beta guide search links to startup, export and release notes by section',a
   input.focus()
   for(const [query,path,hash] of [
     ['start.cmd','install/','studio'],
-    ['Typora','docs/quick-start/','export'],
-    ['父页面链接','docs/quick-start/','notion-delivery'],
-    ['仓库根目录','docs/quick-start/','obsidian-delivery'],
+    ['Typora','docs/editor/','export'],
+    ['父页面链接','docs/notion/','notion-delivery'],
+    ['仓库根目录','docs/obsidian/','obsidian-delivery'],
     ['分发、核对与重试','changelog/','delivery'],
     ['稿件管理','changelog/','早期版本回顾']
   ]){
@@ -223,6 +224,22 @@ test('platform directory filters, searches aliases, handles empty results and re
   assert.match(doc.querySelector('[role=status]').textContent,/没有匹配/)
   doc.querySelector('[data-filter=all]').click()
   assert.deepEqual(visible(doc),['bilibili'])
+})
+test('paste-only documents are searchable separately from extraction and distribution',t=>{
+  const doc=catalog(t,'#tencent-docs')
+  assert.ok(visible(doc).includes('tencent-docs'))
+  doc.querySelector('[data-filter=paste]').click()
+  assert.deepEqual(visible(doc),['dingtalk-docs','tencent-docs'])
+  const search=doc.querySelector('#filters input')
+  for(const [id,name] of [['dingtalk-docs','钉钉文档'],['tencent-docs','腾讯文档']]){
+    search.value=name
+    search.dispatchEvent(new doc.defaultView.Event('input'))
+    assert.deepEqual(visible(doc),[id])
+    const item=doc.getElementById(id)
+    assert.equal(item.querySelector('small').textContent,'仅支持粘贴导入')
+    assert.match(item.querySelector('span').textContent,/文章编辑器.*分发功能敬请期待/)
+    assert.ok(!platforms.some(([key])=>key===id))
+  }
 })
 test('direct platform links reveal targets beyond the first page',t=>{
   const doc=catalog(t,'#yuque')
