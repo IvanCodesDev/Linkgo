@@ -689,7 +689,8 @@ export function pastedMarkdown(html:string|HTMLTemplateElement,sourceUrl?:string
   for(const formula of fragment.content.querySelectorAll('.katex,mjx-container,.MathJax,math,[data-formula],[data-latex],[data-tex]')){
     if(!fragment.content.contains(formula)||formula.closest('pre,code'))continue
     const annotation=formula.querySelector('annotation[encoding="application/x-tex"]')
-    const tex=(annotation?.textContent||formula.getAttribute('data-formula')||formula.getAttribute('data-latex')||formula.getAttribute('data-tex'))?.trim()
+    const tex=annotation?.textContent.trim()||formula.getAttribute('data-formula')?.trim()||
+      formula.getAttribute('data-latex')?.trim()||formula.getAttribute('data-tex')?.trim()
     if(!tex)continue
     const block='.katex-display,.MathJax_Display,[display="true"],[display="block"]'
     formula.replaceWith(protectExpression(tex,!!(formula.closest(block)||annotation?.closest(block)),formula))
@@ -952,15 +953,10 @@ export function* markdownFormulaRanges(source:string,tree=markdownParser.parse(s
       begin=to
     }
   }
-  // Keep offsets while masking escaped dollars. Splitting a range at a
-  // currency sign inside \text{...} would split the formula itself.
-  const searchable=source.includes('\\$')?source.replace(/\\[\\$]/g,s=>s==='\\$'?'..':s):source
-  for(const {start,length} of expressions(searchable)){
-    let unescaped=start
-    while(unescaped>0&&source[unescaped-1]==='\\')unescaped--
-    if((start-unescaped)%2)continue
-    yield {start,length}
-  }
+  // Mask escaped dollars and literal backslash pairs without shifting
+  // offsets. Rejecting a match afterwards would let a literal \\( consume
+  // the next real expression. An odd final slash still opens a delimiter.
+  yield* expressions(source.replace(/\\[\\$]/g,'..'))
 }
 
 // OSC's Markdown preview leaves TeX delimiters visible. Splice only the math

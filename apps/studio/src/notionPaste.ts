@@ -9,6 +9,8 @@ import {notionClipboardBlocks} from './notionBlocks'
 import {importImages} from './importImages'
 
 const notionSite = /(^|\.)notion\.(so|site|com)$/i
+const formulaAttributes=['data-tex','data-latex','data-formula']
+const formulaSource=formulaAttributes.map(name=>'['+name+']').join(',')
 const marker = /<!--\s*notionvc:|class=["'][^"']*\bnotion-|data-notion-/i
 const mediaMarker = /(?:\b(?:src|data-src|data-original)=["']|!\[[^\]\n]*\]\(<?)(?:attachment:|\/(?:image|signed)\/attachment%3a|(?:https?:\/\/|\/)[^\s"'<>]*(?:notion\.(?:so|site)\/|notion-static\.com|prod-files-secure|\/image\/attachment%3a))/i
 
@@ -32,11 +34,19 @@ export function normalizeHtml(root:DocumentFragment){
     node.replaceWith(result)
     return result
   }
-  for(const node of root.querySelectorAll('[aria-hidden=true],button,.notion-block-handle'))node.remove()
+  for(const node of root.querySelectorAll('[aria-hidden=true],.notion-block-handle'))node.remove()
+  for(const button of root.querySelectorAll('button')){
+    if(!button.matches(formulaSource)&&!button.querySelector(formulaSource+',math')){button.remove();continue}
+    const span=retag(button,'span')
+    for(const name of formulaAttributes)if(button.hasAttribute(name))span.setAttribute(name,button.getAttribute(name)!)
+    if(button.matches('.notion-equation-block,.katex-display'))span.classList.add('katex-display')
+  }
+  for(const block of root.querySelectorAll('.notion-equation-block'))block.classList.add('katex-display')
   // Notion uses inline divs around styled runs. Preserve that distinction
   // before sanitizing CSS, otherwise Turndown inserts two paragraph breaks.
   for(const div of root.querySelectorAll<HTMLElement>('div')){
-    if(div.closest('pre,code,.notion-code-block')||div.hasAttribute('data-block-id'))continue
+    if(div.closest('pre,code,.notion-code-block')||div.hasAttribute('data-block-id')||
+      div.matches(formulaSource+',.katex-display'))continue
     if(!/^inline(?:-block|-flex)?$/.test(div.style.display)&&
       !(div.closest('[contenteditable=true]')&&div.querySelector('code')&&!div.matches('[contenteditable=true]')))continue
     if(div.querySelector('p,table,pre,ul,ol,h1,h2,h3,h4,h5,h6,[data-block-id]'))continue
@@ -149,7 +159,7 @@ export function notionPaste(data:DataTransfer){
   }
   const rich=type && notionClipboardBlocks(data.getData(type),fragment.content,pageSpace)
   if(rich)fragment.content.replaceChildren(rich)
-  if(!fragment.innerHTML.trim() || !fragment.content.textContent?.trim() && !fragment.content.querySelector('img,hr,table')){
+  if(!fragment.innerHTML.trim() || !fragment.content.textContent?.trim() && !fragment.content.querySelector('img,hr,table,math,'+formulaSource)){
     if(!plain)return
     const attachments=new Map<string,string>()
     const markdown=plain.replace(/(!\[[^\]\n]*\]\(<?)(attachment:[^)>\n]+)(>?\))/gi,(_,open,url,close)=>{

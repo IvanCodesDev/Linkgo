@@ -6,6 +6,13 @@ export const formulaPattern=/^(?:\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([^\n
 export const formulas=()=>new RegExp(formulaPattern.source.slice(1),'g')
 export function isDisplay(raw:string){return raw.startsWith('$$')||raw.startsWith('\\[')}
 
+// Nested lists and quotes can alternate. Repeat the quote marks but
+// indent past every list marker so continuation lines stay in one item.
+export function formulaIndent(prefix:string){
+  if(!/^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*$/.test(prefix))return
+  return prefix.replace(/[-+*]|\d+[.)]/g,mark=>' '.repeat(mark.length))
+}
+
 export const mayContainFormula=(html:string)=>/[$\\]|&#|&(?:dollar|bsol);/.test(html)
 // A plain Markdown editor may consume a Setext underline or list marker
 // before its math plugin runs. Only rasterize displays exposed to this risk.

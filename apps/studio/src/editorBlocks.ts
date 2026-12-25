@@ -1,5 +1,5 @@
 import {markdownParser,markdownFormulaRanges} from './markdown'
-import {isDisplay} from './formulaSyntax'
+import {formulaIndent,isDisplay} from './formulaSyntax'
 import {insideCode} from './pasteReferences'
 
 export type Alignment='left'|'center'|'right'|''
@@ -83,11 +83,24 @@ export function openBlock(kind:Block['kind'],source:string,selection:Range):Bloc
       if(start+length<to)continue
       const raw=source.slice(start,start+length)
       const size=raw.startsWith('$')&&!raw.startsWith('$$')?1:2
-      return {from:start,to:start+length,editing:true,kind,value:raw.slice(size,-size).trim(),display:isDisplay(raw),inCell}
+      const display=isDisplay(raw)
+      const indent=display&&formulaIndent(source.slice(source.lastIndexOf('\n',start-1)+1,start))
+      let value=raw.slice(size,-size)
+      if(indent){
+        // Strip only the Markdown container, leaving TeX comparisons intact.
+        const quotes=indent.split('>').length-1
+        value=value.split('\n').map((line,i)=>{
+          if(!i)return line
+          if(line.startsWith(indent))return line.slice(indent.length)
+          for(let n=0;n<quotes;n++)line=line.replace(/^[ \t]*>[ \t]?/,'')
+          return line
+        }).join('\n')
+      }
+      return {from:start,to:start+length,editing:true,kind,value:value.trim(),display,inCell}
     }
     const lineStart=from?source.lastIndexOf('\n',from-1)+1:0
     const lineEnd=source.indexOf('\n',to)
-    const alone=!source.slice(lineStart,from).trim()&&!source.slice(to,lineEnd<0?undefined:lineEnd).trim()
+    const alone=formulaIndent(source.slice(lineStart,from))!==undefined&&!source.slice(to,lineEnd<0?undefined:lineEnd).trim()
     if(inCell&&/[\n|]/.test(selected))throw Error('请在一个单元格内插入公式。')
     return {...range,kind,value:selected.trim(),display:!inCell&&(alone||selected.includes('\n')),inCell}
   }
@@ -113,9 +126,12 @@ export function blockMarkdown(block:Block,after=''){
 export function blockChange(source:string,block:Block){
   const {from,to}=block
   const before=source.slice(0,from),after=source.slice(to)
-  const content=blockMarkdown(block,after)
+  let content=blockMarkdown(block,after)
+  const indent=block.kind==='formula'&&block.display&&/^[ \t]*(?:\r?\n|$)/.test(after)
+    &&formulaIndent(before.slice(before.lastIndexOf('\n')+1))
+  if(indent)content=content.replaceAll('\n','\n'+indent)
   const inline=block.kind==='formula'&&!block.display
-  const pad=!inline&&(!block.editing||block.kind==='formula'&&!isDisplay(source.slice(from,to)))
+  const pad=!indent&&!inline&&(!block.editing||block.kind==='formula'&&!isDisplay(source.slice(from,to)))
   const left=pad&&before&&!before.endsWith('\n\n')?before.endsWith('\n')?'\n':'\n\n':''
   const right=pad&&!after.startsWith('\n\n')?after.startsWith('\n')?'\n':'\n\n':''
   const insert=left+content+right

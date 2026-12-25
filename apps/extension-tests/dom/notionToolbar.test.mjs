@@ -104,6 +104,77 @@ test('Notion capture handlers cannot redirect toolbar edits to the article',asyn
   assert.deepEqual(seen,['paste'])
 })
 
+test('Notion keeps page summaries separate, restores drag position and selects an embedded cover without touching the host',async t=>{
+  const roots=[],stored={notionTargets:['csdn','retired']},sent=[]
+  const win=new JSDOM('<header class="notion-topbar"><button>分享</button></header><main><div class="notion-image-block"><img src="/image/a"><img src="/image/a"></div></main>',
+    {url,runScripts:'outside-only'}).window
+  t.after(()=>win.close())
+  let page=id
+  const main=win.document.querySelector('main'),original=main.innerHTML
+  const attach=win.Element.prototype.attachShadow
+  win.Element.prototype.attachShadow=function(init){
+    const root=attach.call(this,init)
+    roots.push(root)
+    return root
+  }
+  win.CSSStyleSheet.prototype.replaceSync??=()=>{}
+  win.chrome={storage:{local:{get:async()=>stored,set:async obj=>Object.assign(stored,obj)}},
+    runtime:{id:'test',onMessage:{addListener(){}},async sendMessage(message){
+      if(message.action==='catalog')return {selected:stored.notionTargets,rows:[['csdn','CSDN',''],['bilibili','哔哩哔哩','']]}
+      sent.push(message)
+      return {ticket:'one'}
+    }}}
+  win.notionDocument={current:()=>({id:page,root:main}),read:async()=>({html:main.innerHTML,title:'示例'})}
+  win.eval(readFileSync(new URL('../../extension/notionToolbar.js',import.meta.url),'utf8'))
+  await new Promise(resolve=>win.addEventListener('load',resolve,{once:true}))
+  const [bar,root]=roots
+  const press=el=>el.onclick({isTrusted:true})
+  async function open(){
+    await press(bar.querySelector('button'))
+    await press([...root.querySelectorAll('button')].find(el=>el.textContent==='一键分发'))
+    return root.querySelector('textarea')
+  }
+  const intro=await open()
+  const sheet=root.querySelector('.sheet')
+  sheet.setPointerCapture=()=>{}
+  for(const [type,x,y] of [['pointerdown',20,10],['pointermove',174,120],['pointerup',174,120]]){
+    const e=new win.MouseEvent(type,{bubbles:true,clientX:x,clientY:y})
+    Object.defineProperty(e,'pointerId',{value:1})
+    sheet.querySelector('header').dispatchEvent(e)
+  }
+  assert.equal(stored.notionPanelPosition.left,154)
+  intro.value='甲页专属简介'
+  intro.oninput()
+  assert.equal(root.querySelectorAll('input:checked').length,1)
+  const search=root.querySelector('.search input')
+  search.value='B站'
+  search.oninput()
+  assert.equal(root.querySelectorAll('.row').length,1)
+  root.querySelector('.row input').click()
+  await press(root.querySelector('.tools button'))
+  assert.equal(root.querySelectorAll('.row').length,2)
+  assert.deepEqual([...stored.notionTargets],['csdn','bilibili'])
+  page='d'.repeat(32)
+  win.dispatchEvent(new win.Event('popstate'))
+  assert.equal((await open()).value,'')
+  await press(root.querySelector('.tools button:last-child'))
+  assert.equal(root.querySelector('.primary').disabled,true)
+  assert.equal(stored.notionTargets.length,0)
+  page=id
+  win.dispatchEvent(new win.Event('popstate'))
+  assert.equal((await open()).value,'甲页专属简介')
+  assert.equal(root.host.style.left,'154px')
+  await press([...root.querySelectorAll('.cover button')].find(el=>el.textContent==='从正文选'))
+  assert.equal(root.querySelectorAll('.gallery img').length,1)
+  await press(root.querySelector('.gallery button'))
+  root.querySelector('.row input').click()
+  await press(root.querySelector('.primary'))
+  assert.equal(sent.length,1)
+  assert.equal(sent[0].article.cover,origin+'/image/a')
+  assert.equal(sent[0].article.excerpt,'甲页专属简介')
+  assert.equal(original,main.innerHTML)
+})
+
 function capture(body){
   const page=new JSDOM('<aside>不得导入</aside><main><img class="notion-page-cover" src="/image/cover"><div class="notion-page-block" data-block-id="'+id+'"><h1>测试标题</h1></div><div class="notion-page-content">'+body+'</div></main>',{url,runScripts:'outside-only'})
   const win=page.window
@@ -204,6 +275,38 @@ test('Notion import keeps literal HTML and repeated labels with separate link de
   assert.equal(doc.content.querySelector('table'),null)
 })
 
+test('Notion attribute-only equations survive capture and paste with no plain text fallback',async()=>{
+  const {notionPaste}=await import('../../studio/src/notionPaste.ts')
+  for(const field of ['data-formula','data-tex','data-latex']){
+    const html='<div class="notion-equation-block" '+field+'="x_i^2"></div>'
+    const paste=notionPaste({types:['text/html'],getData:type=>type==='text/html'?html:'',files:[]})
+    assert.equal(typeof paste,'function')
+    assert.equal((await paste(new AbortController().signal,()=>{})).source.trim(),'$$x_i^2$$')
+    const draft=await prepareNotion(capture(html),'formula-only',new Map(),()=>{},new AbortController().signal)
+    assert.equal(draft.markdown.trim(),'$$x_i^2$$')
+  }
+})
+
+test('inline Notion equation controls retain their TeX exactly once alongside independent display blocks',async()=>{
+  const html='<div class="notion-text-block">前文<div role="button" style="display:inline-block" data-tex="a_i">占位</div>后文</div>'+
+    '<div class="notion-equation-block"><span data-formula="z=1"></span></div>'
+  const draft=await prepareNotion(capture(html),'formula-controls',new Map(),()=>{},new AbortController().signal)
+  assert.equal(draft.markdown.trim(),'前文$a_i$后文\n\n$$z=1$$')
+  assert.throws(()=>capture('<p>前文</p><div class="notion-equation-block"><span data-tex="  "></span></div>'),/公式尚未加载/)
+})
+
+test('Notion retains presentation MathML, alternate nonempty TeX fields and formula buttons',async()=>{
+  const html='<div class="notion-equation-block"><span class="katex"><math><mfrac><mi>a</mi><mi>b</mi></mfrac></math></span></div>'+
+    '<p>前<button data-formula="  " data-tex="a_i">显示值</button>后<button>编辑</button></p>'+
+    '<div class="notion-equation-block"><math alttext="x_2"></math></div>'
+  const expected='$$\\frac{a}{b}$$\n\n前$a_i$后\n\n$$x_2$$'
+  const draft=await prepareNotion(capture(html),'formula-primary',new Map(),()=>{},new AbortController().signal)
+  assert.equal(draft.markdown.trim(),expected)
+  const {notionPaste}=await import('../../studio/src/notionPaste.ts')
+  const work=notionPaste({types:['text/html'],getData:key=>key==='text/html'?html:'',files:[]})
+  assert.equal((await work(new AbortController().signal,()=>{})).source.trim(),expected)
+})
+
 test('Notion keeps a multiline bias variance equation as one display expression through distribution',async()=>{
   const tex=String.raw`\mathbb{E}_{D,\epsilon}\!\left[(y-\hat f_D(x))^2\mid x\right]
 =
@@ -296,7 +399,7 @@ test('missing image, unresolved content, bad target and page mismatch stop Notio
   assert.equal(historyMatcher({notionPage:id})({notionPage:'b'.repeat(32)}),false)
 })
 
-function virtualPage(t){
+function virtualPage(t,render=(line)=>line){
   const {window:win}=new JSDOM('<main style="overflow-y:auto"><h1>长文</h1><div class="notion-page-content"></div></main>',{url,runScripts:'outside-only'})
   t.after(()=>win.close())
   const root=win.document.querySelector('.notion-page-content'),scroll=root.parentElement
@@ -314,7 +417,7 @@ function virtualPage(t){
     scrollTop:{get:()=>top,set:value=>{
       top=Math.min(800,value)
       const start=Math.floor(top/125)
-      root.innerHTML=lines.slice(start,start+3).map((line,i)=>'<div data-block-id="'+(start+i)+'">'+line+'</div>').join('')
+      root.innerHTML=lines.slice(start,start+3).map((line,i)=>'<div data-block-id="'+(start+i)+'">'+render(line,start+i,top)+'</div>').join('')
     }}
   })
   scroll.scrollTop=425
@@ -333,6 +436,13 @@ test('Notion joins recycled blocks once, preserves repeated text, nested content
   assert.equal(html.match(/表格/g).length,1)
   assert.equal(scroll.scrollTop,425)
   assert.equal(progress.at(-1),99)
+})
+
+test('a recycled paragraph keeps inline equations that finish loading after its first appearance',async t=>{
+  const {read}=virtualPage(t,(line,index,top)=>index===1?
+    '<p>从<span data-tex="a"></span>到'+(top?'<span data-tex="b_i"></span>':'')+'结束</p>':line)
+  const {html}=await read(()=>{})
+  assert.match(html,/从<span data-tex="a"><\/span>到<span data-tex="b_i"><\/span>结束/)
 })
 
 test('Notion stops on cancellation, page switches, and skipped sections',async t=>{

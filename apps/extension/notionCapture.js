@@ -21,6 +21,16 @@ const notionDocument=(()=>{
     return {id,root,frame,heading}
   }
   const placeholder='.notion-selectable-placeholder,.notion-virtualized-placeholder,[data-block-id][aria-busy="true"]'
+  const formulaSource='[data-tex],[data-latex],[data-formula],math,annotation[encoding="application/x-tex" i],annotation[encoding="application/x-latex" i]'
+  function populated(node){
+    if(node.localName==='annotation'||node.localName==='math'){
+      if(node.textContent.trim()||node.getAttribute('alttext')?.trim())return true
+    }
+    return ['data-tex','data-latex','data-formula'].some(name=>node.getAttribute(name)?.trim())
+  }
+  function formulaSources(el){
+    return Number(el.matches(formulaSource)&&populated(el))+[...el.querySelectorAll(formulaSource)].filter(populated).length
+  }
   function check(doc){
     const live=current()
     if(!doc||doc.root!==live?.root||doc.id!==live.id||doc.heading!==live.heading)throw Error('页面已切换，请重新打开 LinkGo')
@@ -36,10 +46,11 @@ const notionDocument=(()=>{
     if(copy.querySelector('.notion-collection_view-block,.notion-video-block,.notion-audio-block,.notion-file-block,.notion-pdf-block,video,audio,iframe'))
       throw Error('页面含数据库、媒体或附件，请先在文章编辑器处理这些内容')
     for(const item of copy.querySelectorAll('button,[role=button]:not([contenteditable]),.notion-block-handle,.notion-presence-container,.notion-selectable-halo,.notion-page-icon,script,style,svg:not(.katex *)')){
+      if(item.matches('button,[role=button]')&&formulaSources(item))continue
       if(!item.querySelector('[contenteditable=true],[data-block-id],.katex,img,a[href]')&&!item.matches('a[href],img'))item.remove()
     }
     for(const block of copy.querySelectorAll('.notion-equation-block')){
-      if(!block.querySelector('.katex,annotation,[data-tex],[data-latex]'))throw Error('公式尚未加载，请稍后重试')
+      if(!formulaSources(block))throw Error('公式尚未加载，请稍后重试')
       block.classList.add('katex-display')
     }
     for(const block of copy.querySelectorAll('.notion-image-block')){
@@ -70,10 +81,11 @@ const notionDocument=(()=>{
     }
     for(const a of copy.querySelectorAll('a[href]'))a.setAttribute('href',new URL(a.getAttribute('href'),location.href).href)
     const count=copy.querySelectorAll('img').length
-    if(!count&&!copy.textContent.trim())throw Error('还没有读到正文')
+    if(!count&&!copy.textContent.trim()&&!formulaSources(copy))throw Error('还没有读到正文')
     // Remove unrelated attributes, especially IDs and editor metadata.
     for(const el of copy.querySelectorAll('*')){
       for(const {name} of [...el.attributes]){
+        if(el.localName==='math'&&(name==='alttext'||name==='display'))continue
         if(!/^(class|href|src|alt|style|data-block-id|data-tex|data-latex|data-formula|data-language|encoding|contenteditable|role|aria-level|aria-checked|aria-hidden|checked|type|start|colspan|rowspan)$/.test(name))el.removeAttribute(name)
       }
     }
@@ -95,7 +107,7 @@ const notionDocument=(()=>{
     return el.matches(placeholder)||el.querySelector(placeholder)||
       (el.matches('.notion-image-block')&&!el.querySelector('img[src],img[data-src],img[srcset]'))||
       (el.matches('.notion-code-block')&&!el.querySelector('pre,code,[contenteditable=true]'))||
-      (el.matches('.notion-equation-block')&&!el.querySelector('annotation,[data-tex],[data-latex]'))
+      (el.matches('.notion-equation-block')&&!formulaSources(el))
   }
   function scrollParent(root){
     for(let el=root;el;el=el.parentElement){
@@ -147,8 +159,11 @@ const notionDocument=(()=>{
         }
         if(incomplete(el))continue
         const previous=seen.get(key)
+        // Inline TeX can arrive without changing textContent. Keep the
+        // more complete copy when overlapping viewports recycle a block.
         if(!previous||previous.textContent.trim().length<el.textContent.trim().length||
-            previous.querySelectorAll('img').length<el.querySelectorAll('img').length)seen.set(key,el.cloneNode(true))
+            previous.querySelectorAll('img').length<el.querySelectorAll('img').length||
+            formulaSources(previous)<formulaSources(el))seen.set(key,el.cloneNode(true))
       }
     }
     let last=-1,stableBottom=false
@@ -189,7 +204,8 @@ const notionDocument=(()=>{
       guard()
       const final=blocks(root)
       if(final.length===order.length&&final.every((el,i)=>el.dataset.blockId===order[i]&&!incomplete(el)&&
-          (el.textContent.trim()||!seen.get(order[i])?.textContent.trim()))&&!root.querySelector(placeholder))
+          (el.textContent.trim()||!seen.get(order[i])?.textContent.trim())&&
+          (!seen.get(order[i])||formulaSources(el)>=formulaSources(seen.get(order[i]))))&&!root.querySelector(placeholder))
         return capture(doc)
       if(!order.length||order.some(key=>!seen.get(key)))throw Error(gap)
       const assembled=document.createElement('div')
