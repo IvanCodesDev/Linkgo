@@ -33,8 +33,11 @@ def unpack(bundle, root):
     return manifest
 
 
-def check(folder):
-    subprocess.run(["node", str(CHECK), str(folder)], check=True, cwd=folder)
+def check(folder, legacy=False):
+    args = ["node", str(CHECK), str(folder)]
+    if legacy:
+        args.append("--legacy")
+    subprocess.run(args, check=True, cwd=folder)
 
 
 def main():
@@ -51,13 +54,13 @@ def main():
             raise ValueError("Extension identity changed")
         if tuple(map(int, after["version"].split("."))) <= tuple(map(int, before["version"].split("."))):
             raise ValueError("Expected an upgrade")
-        check(active)
+        check(active, legacy=True)
         active.rename(old)
         new.rename(active)
         check(active)
         active.rename(new)
         old.rename(active)
-        check(active)
+        check(active, legacy=True)
         print("Bundle upgrade and rollback OK", before["version"], "->", after["version"])
         print("Additional hosts:", sorted(set(after["host_permissions"]) - set(before["host_permissions"])))
     if root.exists():

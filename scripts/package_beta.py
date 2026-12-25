@@ -1,4 +1,5 @@
 """Create an offline local server bundle from the verified production builds."""
+from base64 import b64encode
 from hashlib import sha256
 import json
 from io import BytesIO
@@ -19,6 +20,31 @@ def read(path):
     if path.resolve() != path or ROOT not in path.parents or not path.is_file():
         raise SystemExit(f"Unsafe or missing build input: {path}")
     return release_bytes(path)
+
+
+def desktop_plugin():
+    # Inline local artwork so the three-file plugin works with the studio offline.
+    plugin = {"linkgo/" + name: read(ROOT / "apps/obsidian" / name)
+              for name in ("manifest.json", "main.js", "styles.css")}
+    assets = ROOT / "apps/studio/public/assets"
+
+    def image(path):
+        mime = {".ico": "x-icon", ".svg": "svg+xml", ".png": "png"}[path.suffix]
+        return f"url(data:image/{mime};base64,{b64encode(read(path)).decode()})"
+
+    styles = [
+        ".linkgo-entry > svg { display: none; }",
+        ".linkgo-entry::before, .linkgo-modal .lg-brand::before {"
+        'content:""; width:1.2em; height:1.2em; flex:none; background:center/contain no-repeat '
+        + image(assets / "linkgo-mark.svg") + "; }"
+    ]
+    for icon in sorted((assets / "platforms").iterdir()):
+        platform = icon.stem
+        if platform in ("cnblogs", "obsidian") or not re.fullmatch(r"[a-z0-9]+", platform):
+            continue
+        styles.append(f'.linkgo-modal .lg-icon[data-platform="{platform}"] {{ background-image:{image(icon)}; }}')
+    plugin["linkgo/styles.css"] += ("\n" + "\n".join(styles) + "\n").encode()
+    return plugin
 
 
 def main():
@@ -58,6 +84,9 @@ def main():
         files[name] = read(ROOT / name)
     for name, payload in extension.items():
         files["apps/extension/" + name] = payload
+    # Keep vault installation opt-in and separate from the browser extension.
+    plugin = desktop_plugin()
+    files.update({"apps/obsidian/" + name: data for name, data in plugin.items()})
     files["assets.json"] = json.dumps(manifest, sort_keys=True, indent=2).encode()
     files["package.json"] = b'{"private":true,"scripts":{"start":"node scripts/serve-beta.mjs"}}\n'
     files["start.cmd"] = b'@echo off\r\ncd /d "%~dp0"\r\nnode scripts/serve-beta.mjs\r\nif errorlevel 1 pause\r\n'
@@ -69,12 +98,16 @@ def main():
 4. 首次使用请在浏览器扩展管理页开启开发者模式，加载已解压的扩展，选择 apps/extension。
    从旧内测包更新时，即使版本号相同也请替换原扩展目录、重新加载扩展并刷新编辑器。
    在文章编辑器的「目标平台」旁点「设置」，再点「重新检测」确认连接。
-5. 先用示例稿检查平台登录和保存效果。保存待确认时先核对草稿，避免重复创建。
+5. 新建或导入自己的文章，选择已登录的平台保存草稿。保存待确认时先核对草稿，避免重复创建。
+
+可选的 Obsidian 桌面插件（内测）
+把 apps/obsidian/linkgo 整个文件夹复制到目标仓库的 .obsidian/plugins/ 下。
+在该仓库启用 LinkGo，打开笔记后点右上角「LinkGo」，也可用命令「LinkGo: 发送当前笔记」。
+只从文章编辑器保存到 Obsidian 时无需安装插件。详见 http://127.0.0.1:5173/docs/obsidian/#obsidian-plugin
 
 服务运行时可在本机查看以下文档。
 本版功能      http://127.0.0.1:5173/changelog/
 安装与更新    http://127.0.0.1:5173/install/
-试用示例稿    http://127.0.0.1:5173/docs/quick-start/#example
 内测反馈      http://127.0.0.1:5173/privacy/#feedback
 
 文章编辑器数据保存在当前浏览器和站点下。换浏览器、清除站点数据或换设备前，请先导出备份。
@@ -91,13 +124,15 @@ def main():
     if out.resolve() != out:
         raise SystemExit("Unexpected distribution directory")
     out.mkdir(exist_ok=True)
-    zip_path = out / f"LinkGo-{version}-beta.zip"
-    checksum = zip_path.with_suffix(".sha256")
-    if zip_path.is_symlink() or checksum.is_symlink():
-        raise SystemExit("Unexpected output link")
-    zip_path.write_bytes(payload)
-    checksum.write_text(f"{sha256(payload).hexdigest()}  {zip_path.name}\n", encoding="ascii")
-    print(zip_path, len(files), "files", len(payload), "bytes")
+    for name, data, count in [(f"LinkGo-{version}-beta.zip", payload, len(files)),
+                              (f"LinkGo-Obsidian-{version}-beta.zip", build(plugin), len(plugin))]:
+        zip_path = out / name
+        checksum = zip_path.with_suffix(".sha256")
+        if zip_path.is_symlink() or checksum.is_symlink():
+            raise SystemExit("Unexpected output link")
+        zip_path.write_bytes(data)
+        checksum.write_text(f"{sha256(data).hexdigest()}  {zip_path.name}\n", encoding="ascii")
+        print(zip_path, count, "files", len(data), "bytes")
 
 
 if __name__ == "__main__":

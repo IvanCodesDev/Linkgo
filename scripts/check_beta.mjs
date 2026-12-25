@@ -9,6 +9,16 @@ import {createHash} from 'node:crypto'
 const root=pathToFileURL(resolve(process.argv[2])+sep)
 const {loadAssets,localServer}=await import(new URL('scripts/serve-beta.mjs',root))
 const manifest=JSON.parse(readFileSync(new URL('assets.json',root),'utf8'))
+const plugin=new URL('apps/obsidian/linkgo/',root)
+const legacy=process.argv.includes('--legacy')
+if(!legacy){
+  assert.equal(JSON.parse(readFileSync(new URL('manifest.json',plugin),'utf8')).id,'linkgo')
+  const css=readFileSync(new URL('styles.css',plugin),'utf8')
+  assert.ok(readFileSync(new URL('main.js',plugin),'utf8').includes('linkgo-entry'))
+  assert.match(css,/\.linkgo-entry::before/)
+  const icons=[...css.matchAll(/\.lg-icon\[data-platform="([a-z0-9]+)"\] \{ background-image:url\(data:image\//g)]
+  assert.equal(new Set(icons.map(match=>match[1])).size,27)
+}
 const extension=JSON.parse(readFileSync(new URL('apps/extension/manifest.json',root),'utf8'))
 assert.equal(manifest.version,extension.version)
 const display=manifest.version_name??manifest.version
@@ -40,6 +50,19 @@ for(const app of ['studio','website']){
     for(const name of ['/.env','/scripts/serve-beta.mjs','/assets.json','/complex-check.html','/%2e%2e%2fpackage.json'])
       assert.equal((await get(name)).status,404,name)
     assert.equal((await get('/',{method:'POST'})).status,405)
+    if(app==='studio'&&!legacy){
+      const {request}=await import('node:http')
+      const ping=await new Promise((resolve,reject)=>{
+        const req=request(origin+'/_linkgo/obsidian',{method:'POST',headers:{'X-LinkGo-Obsidian':'ping'}},async res=>{
+          let body=''
+          for await(const chunk of res)body+=chunk
+          resolve([res.statusCode,body])
+        })
+        req.on('error',reject)
+        req.end()
+      })
+      assert.deepEqual(ping,[200,'LinkGo Obsidian 1'])
+    }
     if(app==='studio'){
       for(const route of ['article-image','notion-image']){
         const request={method:'POST',headers:{'content-type':'application/json'},body:'{}'}
