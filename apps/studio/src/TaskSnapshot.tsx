@@ -15,6 +15,7 @@ export function useTaskPictures(article?:Draft){
   const controller=useRef<AbortController|null>(null)
   const [result,setResult]=useState<TaskPictureResult>()
   const [version,setVersion]=useState(0)
+  const [rechecked,setRechecked]=useState(false)
   const [error,setError]=useState('')
   const panel=useRef<HTMLDivElement>(null)
   const reveal=useRef(false)
@@ -28,14 +29,16 @@ export function useTaskPictures(article?:Draft){
       reveal.current=false
     }
   },[result,error])
-  const check=useCallback(async(beforeSend=false,targets=article?.targets)=>{
+  const check=useCallback(async(beforeSend=false,targets=article?.targets,manual=false)=>{
     if(!scan||!article)return false
+    if(beforeSend||manual)setRechecked(false)
     const {signal}=controller.current??=new AbortController()
     try{
       const next=await scan(signal,targets)
       if(signal.aborted)return false
       if(beforeSend&&next.failed.length)reveal.current=true
       setResult(current=>pictureReport(article,targets,next,current))
+      if(manual)setRechecked(!next.failed.length)
       setError('')
       return !next.failed.length
     }catch{
@@ -47,9 +50,9 @@ export function useTaskPictures(article?:Draft){
   const report=(failed.length||error)?<div className="image-report" ref={panel} aria-live="polite">
     {error||<ul>{result?.problems.map(message=><li key={message}>{message}</li>)}</ul>}
     {failed.some(src=>!canRestoreImage(src))&&<p>旧版图片无法自动匹配，请在原稿中更换后重新分发。</p>}
-    <ImageRepair allowBackup failed={failed} retry={()=>{setVersion(n=>n+1);void check()}}/>
+    <ImageRepair allowBackup failed={failed} retry={()=>{setVersion(n=>n+1);void check(false,article?.targets,true)}}/>
   </div>:null
-  return {check,report,version}
+  return {check,report,version,rechecked:rechecked&&!error&&!failed.length}
 }
 
 export function CopyExcerpt({value,visible=false}:{value:string,visible?:boolean}){

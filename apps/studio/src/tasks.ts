@@ -1,11 +1,12 @@
 import type { Draft } from './data'
 import {forTarget} from './variants.ts'
+import {isTarget} from './deliveryTargets.ts'
 import type { DeliveryProgress } from './deliveryProgress'
-import {numberedReceipt} from '../../extension/draftLinks.mjs'
+import {browserErrorPage,numberedReceipt} from '../../extension/draftLinks.mjs'
 
 export type Target='obsidian'|'yuque'|'feishu'|'notion'|'weibo'|'bilibili'|'oschina'|'douyin'|'x'|'juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'|'aliyun'|'huawei'|'huaweidev'|'netease'|'sohu'|'googledev'|'microsoft'|'volcengine'|'primebot'|'toutiao'|'baijiahao'
 export type DeliveryOptions={mode?:'send',confirmedNoDraft?:boolean,xBlankId?:string}|{mode:'verify',openOnly?:boolean,waitForCandidate?:boolean,requireDraftId?:boolean,candidateId?:string}|{mode:'repair',imagesOnly?:true,resumeYuque?:true}
-export type Sending={state:'sending',checkFirst?:true,candidateId?:string,attempt?:string,preparing?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
+export type Sending={state:'sending',checkFirst?:true,candidateId?:string,attempt?:string,receiptAttempt?:string,preparing?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
 type Failure={state:'error',checkFirst?:true,canResumeYuque?:boolean,candidateId?:string,message:string,reason?:'extension'|'receipt'|'draftId',receiptAttempt?:string,stalled?:DeliveryProgress,failureId?:string,resume?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
 type WaitingEditor={state:'waitingEditor',message:string,lookupOnly?:boolean,attempt?:string}
 export type DeliveryResult={state:'cancelled'}|Sending|WaitingEditor|Failure|{state:'created',url?:string,mediaId?:string,cataloged?:boolean,editorError?:string,excerptMismatch?:boolean,verificationWarning?:string,coverPlacement?:'native'|'firstImage'}
@@ -30,11 +31,16 @@ export function preparingDelivery(options:DeliveryOptions={},previous?:DeliveryR
   // already reached the platform. Only a proven first send may be cancelled.
   const first=(!options.mode||options.mode==='send')&&!options.confirmedNoDraft&&
     (!previous||previous.state==='error'&&previous.notSubmitted===true)
-  return {state:'sending',attempt:crypto.randomUUID(),preparing:options,notSubmitted:first}
+  // A retry owns a new attempt, but until handoff only the original one
+  // can have a receipt. Persist its identity through reloads during prep.
+  const receiptAttempt='confirmedNoDraft' in options&&options.confirmedNoDraft&&previous?.state==='error'&&previous.receiptAttempt
+  return {state:'sending',attempt:crypto.randomUUID(),preparing:options,notSubmitted:first,
+    ...(receiptAttempt?{receiptAttempt}:{})}
 }
 export type LocalTask = {
   id: string
   created: number
+  obsidianRevision?:number
   article: Draft
   snapshot?: string
   baijiahaoSnapshot?: string
@@ -48,6 +54,7 @@ export type LocalTask = {
 export type TaskSummary=Omit<LocalTask,'article'> & {
   article:Pick<Draft,'id'|'title'|'targets'|'destinations'>
   hasCover:boolean
+  obsidianNote?:string
   notionPage?:string
   coverTargets?:string[]
   alternateTitles?:string[]
@@ -59,8 +66,9 @@ function summaryOf(task:LocalTask):TaskSummary{
     coverTargets:targets.filter(id=>id!=='baijiahao'&&forTarget(task.article,id).cover),
     alternateTitles:targets.flatMap(id=>task.article.variants?.[id]?.title||[])
   }:{}
+  const note=task.article.source?.platform==='obsidian'?task.article.source.noteId:undefined
   const page=task.article.source?.platform==='notion'?task.article.source.url.split('/').pop():undefined
-  return {...task,article:{id,title,targets,...(destinations?{destinations}:{})},hasCover:!!task.article.cover,...(page?{notionPage:page}:{}),...extra}
+  return {...task,article:{id,title,targets,...(destinations?{destinations}:{})},hasCover:!!task.article.cover,...(note?{obsidianNote:note}:{}),...(page?{notionPage:page}:{}),...extra}
 }
 
 function insertTask(tx:IDBTransaction,task:LocalTask){
@@ -123,10 +131,10 @@ export function canCreateAnother(entry:ExistingTarget){
 // Keep the transaction operations private and share them with the lazy writer.
 const reservationStore={openTasks,insertTask,notifyTasks,restoreReceipt,canCreateAnother,uncertainSave,requiresDraftId,preparingDelivery}
 export type ReservationStore=typeof reservationStore
-export async function reserveDelivery(article:Draft,targets:Target[],another?:ExistingTarget[],signal?:AbortSignal):Promise<Reservation>{
+export async function reserveDelivery(article:Draft,targets:Target[],another?:ExistingTarget[],signal?:AbortSignal,beforeReserve?:()=>Promise<void>):Promise<Reservation>{
   signal?.throwIfAborted()
   const writer=await import('./reserveDelivery.ts')
-  return writer.reserveDelivery(reservationStore,article,targets,another,signal)
+  return writer.reserveDelivery(reservationStore,article,targets,another,signal,beforeReserve)
 }
 
 export async function saveTask(task: LocalTask) {
@@ -153,6 +161,32 @@ function matchesResult(current:DeliveryResult|undefined,expected?:ExpectedResult
     current.coverPlacement===expected.coverPlacement&&current.cataloged===expected.cataloged&&
     current.excerptMismatch===expected.excerptMismatch&&current.verificationWarning===expected.verificationWarning&&current.editorError===expected.editorError
   return current?.state==='sending'&&current.attempt===expected.attempt&&!!current.preparing===!!expected.preparing
+}
+
+// An editor-open callback may have changed the status while the author
+// reviewed an excerpt or Yuque confirmed catalog placement. Apply just that
+// one decision to the same identified draft, preserving all other evidence.
+function concurrentDecision(platform:Target,current:DeliveryResult|undefined,next:DeliveryResult|undefined,expected?:ExpectedResult){
+  if(current?.state!=='created'||next?.state!=='created'||!expected||typeof expected!=='object'||expected.state!=='created'||
+    !(current.url||current.mediaId)||current.url!==expected.url||current.mediaId!==expected.mediaId)return
+  if(expected.excerptMismatch===true&&current.excerptMismatch!==false&&matchesResult(next,{...expected,excerptMismatch:false}))
+    return {...current,excerptMismatch:false}
+  if(platform==='yuque'&&!expected.cataloged&&!current.cataloged&&matchesResult(next,{...expected,cataloged:true}))
+    return {...current,cataloged:true}
+}
+
+// A confirmed retry can spend time rendering and reading attachments after
+// its first status check. Until the new handoff commits, an original sender
+// or its passive observer may still provide proof of the first save.
+function acceptsLateLink(current:DeliveryResult|undefined,expected?:ExpectedResult){
+  if(!expected||typeof expected!=='object')return false
+  if(current?.state!=='sending'&&current?.state!=='error')return false
+  if(!current.receiptAttempt)return false
+  const action=current.state==='sending'?current.preparing:current.resume
+  const retry=!!(action&&'confirmedNoDraft' in action&&action.confirmedNoDraft)
+  if(!retry&&!(current.state==='error'&&current.reason==='receipt'))return false
+  if(expected.state==='sending')return !expected.preparing&&expected.attempt===current.receiptAttempt
+  return retry&&expected.state==='error'&&expected.receiptAttempt===current.receiptAttempt
 }
 
 export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,expected?:ExpectedResult){
@@ -186,14 +220,16 @@ export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,
         // hand this attempt to the extension, even across two open windows.
         // Another window may have reported a lost receipt during this exact
         // handoff. Accept its real editor link, never a different attempt.
-        const lateLink=displayResult?.state==='created'&&current?.state==='error'&&current.reason==='receipt'&&
-          current.receiptAttempt&&typeof expected==='object'&&expected?.state==='sending'&&
-          !expected.preparing&&expected.attempt===current.receiptAttempt
-        if((!lateLink&&!matchesResult(current,expected))||get.result.cancelledAt||current?.state==='cancelled'||
+        const lateLink=displayResult?.state==='created'&&acceptsLateLink(current,expected)
+        const matches=matchesResult(current,expected)
+        const decision=!matches&&get.result.created===task.created&&get.result.snapshot===task.snapshot&&
+          concurrentDecision(platform,current,displayResult,expected)
+        if((!lateLink&&!matches&&!decision)||get.result.cancelledAt||current?.state==='cancelled'||
            (current?.state==='created'&&displayResult?.state!=='created')){
           displayResult=current
           return
         }
+        if(decision)displayResult=decision
         // Preserve only a numeric lookup hint across the handoff and any
         // detached error. Never promote it to a confirmed receipt.
         if(platform==='baijiahao'&&current?.state==='sending'&&
@@ -204,11 +240,14 @@ export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,
         }
         // A failed readback (including a login redirect) says nothing about
         // the original save. Preserve that uncertainty across tabs and reloads.
-        const checkFirst=current?.state==='error'?uncertainSave(platform,current):
-          current?.state==='sending'&&current.checkFirst
+        // A disconnected verification is classified as resumable, not as
+        // an uncertain write. Earlier versions kept only its action, so
+        // reconstruct the read-only guard even when checkFirst is absent.
+        const checkFirst=current?.state==='error'?uncertainSave(platform,current)||current.resume?.mode==='verify':
+          current?.state==='sending'&&(current.checkFirst||current.preparing?.mode==='verify')
         if(displayResult?.state==='sending'&&(
           displayResult.preparing?.mode==='verify'&&(checkFirst||current?.state==='sending'&&!current.preparing)||
-          !displayResult.preparing&&current?.state==='sending'&&current.checkFirst)){
+          !displayResult.preparing&&current?.state==='sending'&&checkFirst)){
           displayResult={...displayResult,checkFirst:true}
         }
         if(displayResult?.state==='error'&&checkFirst&&!displayResult.resume&&!requiresDraftId(displayResult)&&
@@ -221,6 +260,7 @@ export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,
         if(displayResult?.state==='sending'&&!displayResult.preparing&&task.pipeTables?.[platform])
           next.pipeTables={...next.pipeTables,[platform]:true}
         applied=true
+        trackDesktopCommit(tx,next)
         store.put(next)
       }
     })
@@ -347,6 +387,9 @@ export function uncertainSave(platform:Target,result?:DeliveryResult){
   if(result?.state!=='error'||result.resume||platform==='obsidian')return false
   if(result.checkFirst||awaitingReceipt(result))return true
   if(result.notSubmitted||extensionIssue(result))return false
+  // Older InfoQ retries reopened the task's partial draft in new-write mode.
+  if(platform==='infoq'&&result.message==='编辑页已有其他内容，已停止写入')return true
+  if(browserErrorPage(result.message))return true
   const kind=failureKind(result.message)
   if(kind==='unconfirmed')return true
   if(kind!=='other'||uploadBeforeSave(platform,result.message))return false
@@ -377,7 +420,40 @@ export function confirmedDraft(result?:DeliveryResult){
   return result?.state==='created'&&!needsAttention(result)
 }
 
-export type HistoryFilter={query?:string,target?:string,status?:string,page?:number,notionPage?:string}
+export function relayLabel(task:LocalTask|TaskSummary,id:Target,tick?:DeliveryProgress){
+  const state=task[id]
+  if(task.cancelledAt||state?.state==='cancelled')return '已取消'
+  if(state?.state==='sending')return tick?tick.percent+'%':'处理中'
+  const action=historyAction(id,state)
+  if(action==='login')return '需登录'
+  if(action==='verify'||needsAttention(state))return '待核对'
+  return state?.state==='created'?'已建稿':'需处理'
+}
+
+// Multiple windows can publish progress for one note. Assign the sequence
+// number under the same write lock that accepted the platform result, and
+// notify only after commit, even if the details view has already closed.
+function trackDesktopCommit(tx:IDBTransaction,task:TaskSummary){
+  const note=task.obsidianNote
+  if(!note)return
+  task.obsidianRevision=(task.obsidianRevision??0)+1
+  tx.addEventListener('complete',()=>reportDesktopProgress(task,note))
+}
+
+export function reportDesktopProgress(task:LocalTask|TaskSummary,note:string,running?:Partial<Record<Target,DeliveryProgress>>){
+  if(globalThis.location?.hostname!=='127.0.0.1')return
+  // The local inbox is optional. Relay only display labels, never article
+  // data, editor URLs, platform error messages or destination settings.
+  try{
+    const rows=task.article.targets.filter(isTarget).map(id=>({id,label:relayLabel(task,id,running?.[id])}))
+    void fetch('/_linkgo/obsidian',{method:'POST',redirect:'error',keepalive:!running,
+      headers:{'X-LinkGo-Obsidian':'progress','X-LinkGo-Note':note},
+      body:JSON.stringify({id:task.id,created:task.created,revision:task.obsidianRevision,rows})
+    }).catch(()=>{})
+  }catch{/* The persisted task remains the source of truth. */}
+}
+
+export type HistoryFilter={query?:string,target?:string,status?:string,page?:number,notionPage?:string,obsidianNote?:string}
 // Use the same platform scope for the query, badges and progress label.
 export function historyTargets(task:TaskSummary,target:string,status:string){
   const ids=(target==='all'?task.article.targets:[target]) as Target[]
@@ -385,10 +461,11 @@ export function historyTargets(task:TaskSummary,target:string,status:string){
     ?ids.filter(id=>historyAction(id,task[id])===status):ids
 }
 
-export function historyMatcher({query='',target='all',status='all',notionPage}:HistoryFilter){
+export function historyMatcher({query='',target='all',status='all',notionPage,obsidianNote}:HistoryFilter){
   const needle=query.trim().normalize('NFKC').toLowerCase()
-  if(!notionPage&&!needle&&target==='all'&&status==='all')return
+  if(!obsidianNote&&!notionPage&&!needle&&target==='all'&&status==='all')return
   return (task:TaskSummary)=>{
+    if(obsidianNote&&task.obsidianNote!==obsidianNote)return false
     if(notionPage&&task.notionPage!==notionPage)return false
     if(needle&&![task.article.title,...task.alternateTitles??[]].some(title=>title.normalize('NFKC').toLowerCase().includes(needle)))return false
     if(target!=='all'&&!task.article.targets.includes(target))return false
@@ -605,6 +682,7 @@ export async function cancelTask(id:string,scope?:{platform:Target,expected:Deli
           }
           updated={...current,cancelledAt:Date.now()}
         }
+        trackDesktopCommit(tx,updated)
         store.put(updated)
       }
       tx.oncomplete=()=>{notifyTasks([id]);resolve(fullTask(updated,article.result))}

@@ -37,7 +37,7 @@ async function excerptHashes(article:Draft,selected:Target[]){
 
 // One transaction across tabs. The body stays frozen, even when the user
 // chooses to send only the remaining destinations in a new task.
-export async function reserveDelivery(storeApi:ReservationStore,article:Draft,targets:Target[],another?:ExistingTarget[],signal?:AbortSignal):Promise<Reservation>{
+export async function reserveDelivery(storeApi:ReservationStore,article:Draft,targets:Target[],another?:ExistingTarget[],signal?:AbortSignal,beforeReserve?:()=>Promise<void>):Promise<Reservation>{
   const {openTasks,insertTask,notifyTasks,restoreReceipt,canCreateAnother,uncertainSave,requiresDraftId,preparingDelivery}=storeApi
   signal?.throwIfAborted()
   const selected=[...new Set(targets)]
@@ -80,6 +80,12 @@ export async function reserveDelivery(storeApi:ReservationStore,article:Draft,ta
   const db=await openTasks()
   try{
     signal?.throwIfAborted()
+    // Read the workspace before opening the write transaction. Waiting on
+    // a different database inside that transaction would let it auto-commit.
+    if(beforeReserve){
+      await beforeReserve()
+      signal?.throwIfAborted()
+    }
     return await new Promise<Reservation>((resolve,reject)=>{
       const tx=db.transaction(['tasks','articles'],'readwrite')
       const store=tx.objectStore('tasks')

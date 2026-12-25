@@ -4,6 +4,7 @@
 .review-note { font-size:14px; line-height:1.65; margin-bottom:12px }
 .review-note small { display:block; color:#627386; font-size:13px }
 .review-list { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding-right:6px }
+.review-list .repair-actions { margin:0 0 12px; font-size:13px; line-height:1.65 }
 .review-note button { float:right; color:#236797; font-size:13px; margin-left:8px }
 .review-row { display:flex; align-items:flex-start; gap:10px; border-top:1px solid #e6edf5 }
 .review-row>input { flex:none; width:15px; height:15px; margin:16px 0 0; cursor:pointer; accent-color:#008bc7 }

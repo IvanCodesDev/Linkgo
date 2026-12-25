@@ -7,14 +7,17 @@ import {articleExcerpt,excerptCounter,excerptGroup} from './articleExcerpt'
 import {forTarget,type Variant} from './variants'
 import {titleMeasure,type Preflight} from './preflight'
 import {AccountDialog} from './AccountDialog'
+import {ImageRepair} from './ArticleOptions'
 import './deliveryReview.css'
 
-type Review={article:Draft,report:Preflight,skip?:Target[],canRestore?:boolean,checks?:Map<string,boolean>}
+type Review={article:Draft,report:Preflight,skip?:Target[],checks?:Map<string,boolean>}
 type Props={
   review:Review
   original:Draft
   close:()=>void
   onRepair?:(checks:Map<string,boolean>)=>void
+  onEditTargets?:(id:string,targets:string[])=>void
+  onSkip?:(skip:Target[])=>void
   recheck:(article:Draft,skip:Target[])=>void
   confirm:(article:Draft)=>void
 }
@@ -58,14 +61,15 @@ function Destination({id,article,original,issues,blocked,change,reset,edited}:{
   </details>
 }
 
-export function DeliveryReview({review,original,close,recheck,confirm,onRepair}:Props){
-  const {article,report,checks,canRestore}=review
+export function DeliveryReview({review,original,close,recheck,confirm,onRepair,onEditTargets,onSkip}:Props){
+  const {article,report,checks}=review
   const modal=useRef<HTMLDialogElement>(null)
   useEffect(()=>{modal.current?.showModal()},[])
   // Keep changes in a private copy until rechecked. The underlying article
   // and the user's reusable platform settings remain untouched on Cancel.
   const [edits,setEdits]=useState<NonNullable<Draft['variants']>>({})
   const [accounts,setAccounts]=useState(false)
+  const [repairing,setRepairing]=useState(false)
   const [skip,setSkip]=useState(()=>new Set(review.skip))
   const dirty=Object.keys(edits).length>0
   const copy=dirty?{...article,variants:{...article.variants,...edits}}:article
@@ -87,13 +91,16 @@ export function DeliveryReview({review,original,close,recheck,confirm,onRepair}:
       <small>展开平台可调整本次分发，不改原稿。</small></div>}
     <div className="review-list">
       {global.map(({message})=><p key={message}>{message}</p>)}
-      {!global.length&&ordered.map(id=><div className="review-row" key={id}>
+      {report.restoreImages&&<ImageRepair allowBackup failed={report.restoreImages} onBusy={setRepairing}
+        showRetry={!dirty} retry={()=>recheck(copy,[...skip])}/>}
+      {!global.length&&ordered.map(id=><div className="review-row" key={id} inert={repairing}>
         {selected.length>1&&report.allowed.includes(id)&&<input type="checkbox" aria-label={'本次分发到'+targets[id].name}
           checked={!skip.has(id)} onChange={e=>{
             const next=new Set(skip)
             if(e.target.checked)next.delete(id)
             else next.add(id)
             setSkip(next)
+            onSkip?.([...next])
           }}/>}
         <Destination article={copy} id={id} original={original}
         reset={()=>setEdits(previous=>({...previous,[id]:original.variants?.[id]??{}}))}
@@ -106,11 +113,14 @@ export function DeliveryReview({review,original,close,recheck,confirm,onRepair}:
           return {...previous,[id]:next}
         })}/></div>)}
     </div>
-    {dirty?<button className="primary" onClick={()=>recheck(copy,[...skip])}>重新检查</button>:
-      ready>0&&<button className="primary" onClick={()=>confirm({...article,targets:recipients})}>{action}</button>}
-    {checks&&onRepair&&<button className="primary" onClick={()=>{close();onRepair(checks)}}>处理正文图片</button>}
-    {canRestore&&<button className={checks&&onRepair?'text-action':'primary'} onClick={()=>{close();location.hash='content/'+article.id}}>前往补回原图</button>}
-    <button className="text-action" onClick={()=>{close();location.hash='editor/'+article.id}}>返回编辑</button>
+    {dirty?<button disabled={repairing} className="primary" onClick={()=>recheck(copy,[...skip])}>重新检查</button>:
+      ready>0&&<button disabled={repairing} className="primary" onClick={()=>confirm({...article,targets:recipients})}>{action}</button>}
+    {checks&&onRepair&&<button disabled={repairing} className="primary" onClick={()=>{close();onRepair(checks)}}>处理正文图片</button>}
+    <button className="text-action" onClick={()=>{
+      onEditTargets?.(article.id,scope)
+      close()
+      location.hash='editor/'+article.id
+    }}>返回编辑</button>
     {accounts&&<AccountDialog scope={scope} close={()=>setAccounts(false)}/>}
   </dialog>
 }

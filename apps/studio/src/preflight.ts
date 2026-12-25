@@ -4,12 +4,12 @@ import {articleLines} from './articleLines'
 import {forTarget} from './variants'
 import type {Draft} from './data'
 import type {Target} from './tasks'
-import {canRestoreImage,digest,filePath,isLocalImage,openFileCache} from './articleFiles'
+import {canRestoreImage,checkedLocalImage,filePath,isLocalImage,openFileCache} from './articleFiles'
 import {assetMarker,compactDeliveryTables,coverMarkdown,distributionMarkdown,renderDraftBody,startsWithCover} from './markdown'
 import {hasFormula} from './formulaSyntax'
 
 type Issue={platform?:Target,message:string}
-export type Preflight={blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>}
+export type Preflight={blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>,restoreImages?:string[]}
 
 export function distributionCover(cover:string|undefined,targets:readonly string[]=[]){
   return targets.length&&targets.every(id=>id==='baijiahao')?undefined:cover
@@ -189,29 +189,33 @@ function loadImage(src:string,signal:AbortSignal,measure?:(image:HTMLImageElemen
 // been evicted. A later upload needs the original bytes as well as a preview.
 function pictureLoader(metadata?:Map<string,PictureInfo>){
   let local:Promise<Cache>|undefined
+  // A full URL, a relative path and several crop fragments can refer to
+  // one cached file. Keep just its metadata for this scan. Each distinct
+  // view still needs its own decode and dimensions.
+  const originals=new Map<string,ReturnType<typeof inspectOriginal>>()
+  async function inspectOriginal(path:string,signal:AbortSignal){
+    const cache=await (local??=openFileCache())
+    signal.throwIfAborted()
+    const stored=await cache.match(path)
+    if(!stored?.ok)return
+    const blob=await checkedLocalImage(stored,path,signal)
+    const type=blob.type.split(';')[0]
+    const animated=!!metadata&&animationContainer.test(type)&&
+      animatedImage(new Uint8Array(await blob.slice(0,headerLimit).arrayBuffer()))
+    return {type,bytes:blob.size,animated}
+  }
   return async (src:string,signal:AbortSignal)=>{
     let type='',bytes:number|undefined,animated=false
     if(isLocalImage(src)){
       try{
-        local??=openFileCache()
-        const cache=await local
-        if(signal.aborted)return false
-        const stored=await cache.match(src)
-        if(!stored?.ok||stored.status===206||stored.headers.get('content-length')==='0')return false
-        type=stored.headers.get('content-type')?.split(';')[0]||''
-        bytes=Number(stored.headers.get('content-length'))||undefined
-        // Preview, first submission and retry must agree about repairs.
-        // Legacy URLs without a content hash still use the decoder below.
-        const path=filePath(src)
-        if(path&&canRestoreImage(path)){
-          const blob=await stored.blob()
-          signal.throwIfAborted()
-          if(!blob.size||!blob.type.startsWith('image/')||!path.endsWith('/'+await digest(blob,signal)))return false
-          bytes=blob.size
-          if(metadata&&animationContainer.test(type)){
-            animated=animatedImage(new Uint8Array(await blob.slice(0,headerLimit).arrayBuffer()))
-          }
-        }
+        const path=filePath(src)??src
+        let pending=originals.get(path)
+        if(!pending)originals.set(path,pending=inspectOriginal(path,signal))
+        const info=await pending
+        if(!info)return false
+        type=info.type
+        bytes=info.bytes
+        animated=info.animated
       }catch{return false}
     }else if(metadata){
       const prefix=/^data:(image\/[\w.+-]+);base64,/i.exec(src)
@@ -301,6 +305,11 @@ export async function checkDistributionPictures(plan:Preflight,cover:string|unde
     ?sources.filter(src=>isLocalImage(src)||src.startsWith('data:')):sources
   const failed=await checkPictures(required,signal,pictureLoader(metadata),progress)
   const report=inspectPictureChanges(plan,cover,metadata)
+  // Cover failures can be scoped to one target below. Keep the exact local
+  // originals available to the review even when body-only targets can send.
+  const originals=[...new Set(failed.map(src=>filePath(src)??src).filter(canRestoreImage))]
+  if(originals.length)report.restoreImages=originals
+  else delete report.restoreImages
   if(plan.covers){
     const missing=new Set(failed)
     const bodyFailed=failed.filter(src=>plan.pictures.includes(src))

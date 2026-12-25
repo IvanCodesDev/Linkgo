@@ -2,6 +2,7 @@ import {coversFor,forTarget} from './variants'
 import {checkExtension,deliver,extensionIssue,allDraftsReady,failureKind,needsLogin,editorReceipt,openSavedDraft,recoverDelivery,awaitingReceipt} from './sendDraft'
 import {articleExcerpt} from './articleExcerpt'
 import {isTarget,targets} from './deliveryTargets'
+import {useLoginHints} from './platformAccounts'
 import {sendExtensionMessage} from './extensionClient'
 import {DeliveryDiagnostics} from './DeliveryDiagnostics'
 import {extensionRelease,olderPackage} from './extensionRelease'
@@ -12,10 +13,11 @@ import {readableNotionDraft} from './notionParagraphs'
 import {progressPercent,useTaskActivity} from './taskActivity'
 import {connectNotion} from './documentAccess'
 import {taskRelay} from './notionRelay'
-import {historyAction,uncertainSave} from './tasks'
+import {relayLabel,uncertainSave} from './tasks'
 import {TaskSnapshot,useTaskPictures,CopyExcerpt} from './TaskSnapshot'
 import {dateFormat,Icon} from './ListTools'
 import {useDistribution} from './useDistribution'
+import type {BackupSnapshot} from './workspace'
 import {imageProblems,inspectArticle,inspectBody,pictureResults,visibleText} from './preflight'
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {ArrowLeft, ArrowRight, Clock3, Image as Photo} from 'lucide-react'
@@ -24,9 +26,9 @@ import {renderDraftBody} from './markdown'
 import {ArticleOptions, ImageRepair, useImageCheck} from './ArticleOptions'
 import {ctoLookupBlocked} from '../../extension/ctoAccess.mjs'
 import {stopWaitingCto,sendUnsent,retryableTargets,continuableTargets,unsentTargets,checkableTargets,verifyPending} from './sendDraft'
-import {saveTaskResult,canCancelTask,cancelTask,needsAttention,readTasks,requiresDraftId,resumableYuque,watchTasks,type LocalTask} from './tasks'
+import {saveTaskResult,canCancelTask,cancelTask,needsAttention,readTasks,reportDesktopProgress,requiresDraftId,resumableYuque,watchTasks,type LocalTask} from './tasks'
 import {titles,type Route} from './routes'
-import {baijiahaoCandidate,baijiahaoEditor} from '../../extension/draftLinks.mjs'
+import {baijiahaoCandidate,baijiahaoEditor,browserErrorPage,mediaManagement} from '../../extension/draftLinks.mjs'
 
 function ExcerptWarning({value}:{value:string}){
   return <div className="delivery-error">
@@ -72,8 +74,9 @@ function DraftLookup({busy,check,previous}:{busy:boolean,check:(id:string)=>void
 
 type CoverState={busy:boolean,setBusy:(busy:boolean)=>void}
 type RepairPictures=(article:Draft,checks:Map<string,boolean>)=>void
-function ArticleSteps({page,article:original,update,cover,repairPictures}:{repairPictures?:RepairPictures,page:'content'|'targets',article:Draft,update:(change:Partial<Draft>)=>void,cover:CoverState}) {
+function ArticleSteps({page,article:original,update,cover,repairPictures,snapshot}:{snapshot?:BackupSnapshot,repairPictures?:RepairPictures,page:'content'|'targets',article:Draft,update:(change:Partial<Draft>)=>void,cover:CoverState}) {
   const article=useMemo(()=>readableNotionDraft(original),[original])
+  const loggedOut=useLoginHints(page==='targets')
   const rendered=useMemo(()=>renderDraftBody(article),[article.body,article.markdown])
   const info=useMemo(()=>inspectBody(rendered),[rendered])
   const selected=article.targets.filter(isTarget)
@@ -96,7 +99,8 @@ function ArticleSteps({page,article:original,update,cover,repairPictures}:{repai
         onClick={()=>repairPictures(original,pictureResults(info.pictures,check.failed))}>处理正文图片</button>}
       {!!check.failed.length&&<ImageRepair allowBackup failed={check.failed} retry={check.retry}/>}</>:info.count||coverSrc?'图片检查通过':''}
   </div>
-  const {start,inspect,busy:saving,error,dialog}=useDistribution(article,ready&&!check.failed.length?{info,reportFailure:check.reportFailure}:undefined)
+  const {start,inspect,busy:saving,error,dialog}=useDistribution(article,ready&&!check.failed.length?{info,reportFailure:check.reportFailure}:undefined,false,
+    {saved:snapshot?{snapshot,draft:original}:undefined})
   const plan=useMemo(()=>inspectArticle(article,article.targets.filter(isTarget),info,rendered),[article,info,rendered])
   const {body,headings,markup}=useOutlinedBody(page==='content'?rendered:'','content')
   if(page==='content')return <div className={'task-layout confirmation'+(headings.length?' with-outline':'')}>
@@ -117,6 +121,7 @@ function ArticleSteps({page,article:original,update,cover,repairPictures}:{repai
     {problems.length>0&&<a className="text-action" href={'#content/'+article.id}>返回内容确认</a>}{report}
     <div className="target-list">{platforms.map(([id,name,icon])=><div className="target" key={id}>
       <label><input type="checkbox" disabled={!isTarget(id)} checked={selected.some(target=>target===id)} onChange={e=>update({targets:e.target.checked?[...selected,id]:selected.filter(t=>t!==id)})}/><img className="brand-icon" alt="" src={'/assets/platforms/'+icon}/><strong>{name}</strong></label>{!isTarget(id)&&<span className="account-state">待接入</span>}
+      {loggedOut.has(id)&&<small className="platform-login">未登录</small>}
     </div>)}</div>
     {selected.length>0&&<details className="article-options"><summary>账号与格式检查<span className="muted">{plan.blocked.length?'有 '+plan.blocked.length+' 项需要处理':plan.changes.length?'有格式转换':''}</span></summary>
       <dl className="check-list"><dt>目标账号</dt><dd>{selected.includes('obsidian')?'Obsidian 保存到本地仓库，无需登录':'使用当前浏览器的平台账号'}</dd><dt>正文图片</dt><dd>{info.count} 张{coverSrc?'，已选择封面':''}</dd></dl>
@@ -146,7 +151,10 @@ function noticeKey(result?:DeliveryResult){
 }
 
 function failureText(message:string,notSubmitted=false){
-  if(/^Frame with ID \d+ is showing error page\.?$/i.test(message.trim()))
+  const tail=message.match(/^重开草稿后已确认尾部配图（([1-9]\d*)\/([1-9]\d*)），请核对草稿箱$/)
+  if(tail&&Number(tail[2])>Number(tail[1]))
+    return '原稿已保存 '+tail[1]+'/'+tail[2]+' 张配图，可补齐前 '+(Number(tail[2])-Number(tail[1]))+' 张，无需重发正文。'
+  if(browserErrorPage(message))
     return notSubmitted?'平台网页加载失败，尚未提交，请检查网络后重试':'平台网页加载失败，请先核对草稿箱，避免重复提交'
   if(notSubmitted&&/^(?:signal timed out|timeout(?:error)?|the operation was aborted due to timeout|failed to fetch|networkerror when attempting to fetch resource\.?|load failed)$/i.test(message.trim()))
     return '准备稿件时连接中断，尚未提交，请恢复连接后重试'
@@ -162,6 +170,7 @@ function failureText(message:string,notSubmitted=false){
     .replace('，请登录目标平台并确认账号具备写文章权限','')
 }
 
+const savedImageFailure=/图片读取失败|封面读取失败|与保存时的原图不符|请补回原图/
 function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
   const [tasks,setTasks]=useState<LocalTask[]|null>(null)
   const [issuesOnly,setIssuesOnly]=useState(false)
@@ -169,7 +178,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
   const pictures=useTaskPictures(task?.article)
   const checkFiles=pictures.check
   const needsFiles=!!task&&!task.cancelledAt&&
-    task.article.targets.some(id=>isTarget(id)&&task[id]?.state==='error'&&/图片读取失败|封面读取失败|与保存时的原图不符/.test(task[id].message))
+    task.article.targets.some(id=>isTarget(id)&&task[id]?.state==='error'&&savedImageFailure.test(task[id].message))
   useEffect(()=>{if(needsFiles)void checkFiles()},[needsFiles,checkFiles])
 
   const [failed,setFailed]=useState(false)
@@ -284,18 +293,22 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
   },[id,readAttempt])
   useEffect(()=>{
     const relay=taskRelay(id)
-    if(!relay||!task||task.id!==id)return
+    const note=task?.article.source?.platform==='obsidian'?task.article.source.noteId:undefined
+    if(!task||task.id!==id)return
+    if(note){
+      // Batch transient percentages and refresh the desktop after a restart.
+      // Durable changes are also reported independently of this view.
+      const timer=setTimeout(()=>reportDesktopProgress(task,note,running),120)
+      return ()=>clearTimeout(timer)
+    }
+    if(!relay)return
     const rows=selected.map(platform=>{
       const state=task[platform]
-      const action=historyAction(platform,state)
-      const tick=running[platform]
-      const label=state?.state==='cancelled'?'已取消':tick?tick.percent+'%':
-        action==='login'?'需登录':action==='verify'||needsAttention(state)?'待核对':
-        state?.state==='created'?'已建稿':state?.state==='sending'?'处理中':'需处理'
+      const label=relayLabel(task,platform,running[platform])
       return {id:platform,label,open:!task.cancelledAt&&state?.state==='created'&&!!editorReceipt(task,platform)&&!needsAttention(state)}
     })
     const count=rows.filter(row=>row.open).length
-    const processing=active||selected.some(platform=>task[platform]?.state==='sending')
+    const processing=!task.cancelledAt&&(active||selected.some(platform=>task[platform]?.state==='sending'))
     const message=task.cancelledAt?'已取消':processing?'正在分发':count===rows.length?'已保存 '+count+' 份草稿':
       '已完成 '+count+' / '+rows.length+'，请查看任务详情'
     relay.update({message,percent:progressPercent(task,selected,running),running:processing,rows})
@@ -354,8 +367,9 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       const notice=target?notices[target]:undefined
       const feedback=!cancelled&&!live&&notice&&notice.key===noticeKey(result)?notice.message:''
       const message=!task.cancelledAt&&!live&&result?.state==='error'?result.message:''
-      const infoqImages=id==='infoq'&&/(?:图片数量不符（0|已确认尾部配图（[1-9]\d*)\/[1-9]\d*）/.test(message)
-      const checkOnly=id==='infoq'&&/标题和图片同时缺失|原稿标题、代码或段落位置已变化/.test(message)||
+      const infoqImages=id==='infoq'&&(/图片数量不符（0\/[1-9]\d*）/.test(message)||
+        /^重开草稿后已确认尾部配图（[1-9]\d*\/[1-9]\d*），请核对草稿箱$/.test(message))
+      const checkOnly=id==='infoq'&&/编辑页已有其他内容|标题和图片同时缺失|原稿标题、代码或段落位置已变化/.test(message)||
         (id==='douyin'||id==='x')&&/标题层级、换行、缩进或链接不符|原稿内容或图片位置有变化|原稿排版或链接有变化/.test(message)
       const repair=(id==='x'||id==='douyin')&&failureKind(message)==='unconfirmed'?'继续填写原稿':
         infoqImages?'补齐原稿配图':
@@ -371,6 +385,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       const checkCommunityDraft=ctoBlocked||(id==='51cto'||id==='tencent')&&/回执中断|未收到|草稿箱|尚未核对到完整标题和正文|请先检查已打开的草稿/.test(message)
       const loginToVerify=result?.state==='error'&&result.checkFirst&&needsLogin(message)
       const kind=target&&!loginToVerify&&uncertainSave(target,result)?'unconfirmed':failureKind(message)
+      const management=kind==='unconfirmed'&&!recorded&&!task.cancelledAt&&mediaManagement(id)
       const candidate=id==='baijiahao'&&result?.state==='error'&&!recorded?result.candidateId:undefined
       const candidateUrl=baijiahaoEditor(candidate)
       const lookup=id==='baijiahao'&&!recorded&&!issue&&!cancelled&&!live&&!resume&&
@@ -405,7 +420,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
             try{
               const reply=await sendExtensionMessage({type:'addYuqueEntry',platform:'yuque',taskId:task.id,url:result.url,destination:task.article.destinations?.yuque},'请重新加载扩展后再试',
                 {timeoutMs:120000,timeoutMessage:'未收到归档确认，请先核对语雀目录'})
-              if(!reply.cataloged)throw Error('语雀未确认目录位置')
+              if(reply.cataloged!==true)throw Error('语雀未确认目录位置')
               await saveTaskResult({...task,yuque:{...result,cataloged:true}},'yuque',result)
             }finally{setOrganizing('')}
           })}>{organizing===task.id?'正在归档…':'加入目录'}</button>}
@@ -415,7 +430,9 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
             if(applied&&target!=='wechat'){
               // Local review remains valid even when an older extension is offline.
               void sendExtensionMessage({type:'reviewExcerpt',taskId:task.id,platform:target},'扩展未连接',
-                {timeoutMs:2000,timeoutMessage:'扩展未响应'}).catch(()=>{
+                {timeoutMs:2000,timeoutMessage:'扩展未响应'}).then(reply=>{
+                  if(!('ok' in reply)||reply.ok!==true)throw Error('扩展未确认简介核对记录')
+                }).catch(()=>{
                   setNotices(current=>({...current,[target]:{key:noticeKey(checked),
                     message:'已在本机核对。未能通知扩展，请检查已打开的编辑页。'}}))
                 })
@@ -474,7 +491,14 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
             await recoverDelivery(task,'baijiahao',false,value)
           })}/>
         </div>}
-        {!lookup&&!feedback&&message&&!blockedWechat&&!issue&&!login&&<p className="delivery-error">{legacyCtoUpload?'上次分发使用了旧版图片上传方式。请重新加载最新版 LinkGo 扩展，再继续分发。':failureText(message,result?.state==='error'&&result.notSubmitted)}{legacyCtoUpload&&<> · <a href="/downloads/linkgo-extension.zip" download>下载更新</a></>}</p>}
+        {!lookup&&!feedback&&message&&!blockedWechat&&!issue&&!login&&<p className="delivery-error">
+          {pictures.rechecked&&message.includes('请补回原图')&&result?.state==='error'&&result.notSubmitted?
+            '本地图片已通过复查，可重试此平台。':
+            id==='infoq'&&message.includes('编辑页已有其他内容')?'InfoQ 草稿中已有内容，请先核对分发结果，确认还需要补哪些图片。':
+            legacyCtoUpload?'上次分发使用了旧版图片上传方式。请重新加载最新版 LinkGo 扩展，再继续分发。':failureText(message,result?.state==='error'&&result.notSubmitted)}
+          {legacyCtoUpload&&<> · <a href="/downloads/linkgo-extension.zip" download>下载更新</a></>}
+          {management&&<> · <a href={management} target="_blank" rel="noreferrer">打开内容管理</a></>}
+        </p>}
         {target&&result?.state==='created'&&result.editorError&&<p className="delivery-error">{result.editorError}{needsLogin(result.editorError)&&<> · <a href={target==='feishu'&&task.article.destinations?.feishu?.id==='personal-drive'?'https://my.feishu.cn/drive/home/':targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a></>}{result.editorError.includes('版本')&&<> · <a href="/downloads/linkgo-extension.zip" download>下载扩展</a></>}</p>}
       </div>
     })}</div>
@@ -492,7 +516,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
     {!task.cancelledAt&&issues.length>0&&<DeliveryDiagnostics key={task.id} task={task} issues={issues} connection={connection}/>}
   </TaskSnapshot>
 }
-export function Workflow({view,drafts,update,cover,editCopy,repairPictures}:{repairPictures?:RepairPictures,view:Route,drafts:Draft[],update:(id:string,change:Partial<Draft>)=>void,cover:CoverState,editCopy:(article:Draft)=>void}){
+export function Workflow({view,articleKey,drafts,update,cover,editCopy,repairPictures,snapshot}:{snapshot?:BackupSnapshot,articleKey?:string,repairPictures?:RepairPictures,view:Route,drafts:Draft[],update:(id:string,change:Partial<Draft>)=>void,cover:CoverState,editCopy:(article:Draft)=>void}){
   const {page,id}=view
   const article=drafts.find(d=>d.id===id)
   const back=page==='task'?'history':page==='targets'?'content/'+id:'library'
@@ -501,7 +525,9 @@ export function Workflow({view,drafts,update,cover,editCopy,repairPictures}:{rep
     {['content','targets','task'].includes(page)&&<a className="back-link" href={'#'+back} aria-label="返回上一级"><ArrowLeft/></a>}
     <h1>{titles[page]}</h1>
   </div>
-    {(page==='content'||page==='targets')&&(article?<ArticleSteps key={article.id} article={article} page={page} repairPictures={repairPictures} cover={cover} update={change=>update(article.id,change)}/>:<section className="sheet">当前浏览器中未找到这篇草稿。</section>)}
+    {/* A conflict renames the local copy in place. Only a real article
+        switch should discard the open fields and the pending cover upload. */}
+    {(page==='content'||page==='targets')&&(article?<ArticleSteps key={articleKey??article.id} snapshot={snapshot} article={article} page={page} repairPictures={repairPictures} cover={cover} update={change=>update(article.id,change)}/>:<section className="sheet">当前浏览器中未找到这篇草稿。</section>)}
     {page==='task'&&<TaskDetails key={id} id={id??''} editCopy={editCopy}/>}
   </main>
 }

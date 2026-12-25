@@ -78,7 +78,7 @@ export function savedDraft(reply:Reply,platform:Target,taskId:string):Extract<De
   }
   if(reply.url){
     if(platform==='obsidian')return {state:'created',url:checkedObsidianLink(reply.url)}
-    if(platform==='yuque'||platform==='feishu'||platform==='notion')return {state:'created',url:checkedDocumentLink(platform,reply.url),...(platform==='yuque'&&reply.cataloged?{cataloged:true}:{})}
+    if(platform==='yuque'||platform==='feishu'||platform==='notion')return {state:'created',url:checkedDocumentLink(platform,reply.url),...(platform==='yuque'&&reply.cataloged===true?{cataloged:true}:{})}
     if(platform==='weibo'||platform==='bilibili'){
       return {state:'created',url:columnLink(platform,columnId(platform,reply.url)),...intro}
     }
@@ -109,7 +109,7 @@ export function detachedReceiptReader(task:LocalTask|TaskSummary,platform:Target
       if(requiresDraftId(pending))result.requireDraftId=true
       await saveTaskResult({...task,[platform]:result},platform,pending)
     }
-    let status:Reply
+    let status:Awaited<ReturnType<typeof readJobStatus>>
     try{
       status=await readJobStatus(task.id,platform,signal,pending.state==='sending'?pending.attempt:pending.receiptAttempt)
       if(status.unknown){
@@ -133,7 +133,7 @@ export function detachedReceiptReader(task:LocalTask|TaskSummary,platform:Target
     if(status.result){
       // Focus can fire again after the commit but before the history view
       // has reread its page and detached this particular attempt.
-      const saved=await saveDetachedResult(task,platform,pending,status.result)
+      const saved=await saveDetachedResult(task,platform,pending,status.result,status.attempt)
       settled=saved?.state==='created'
       return
     }
@@ -152,10 +152,10 @@ export function syncDetachedDelivery(task:LocalTask|TaskSummary,platform:Target,
 }
 
 export async function saveDetachedResult(task:LocalTask|TaskSummary,platform:Target,
-  pending:Extract<DeliveryResult,{state:'sending'|'error'}>,receipt:Reply){
+  pending:Extract<DeliveryResult,{state:'sending'|'error'}>,receipt:Reply,receiptAttempt?:string){
   let result:DeliveryResult
   if(platform==='51cto'&&receipt.waitForEditor){
-    result={state:'waitingEditor',attempt:pending.state==='sending'?pending.attempt:pending.receiptAttempt,
+    result={state:'waitingEditor',attempt:receiptAttempt??(pending.state==='sending'&&!pending.preparing?pending.attempt:pending.receiptAttempt),
       lookupOnly:receipt.lookupOnly,message:receipt.error||'等待写作页恢复'}
   }else if(receipt.error){
     if(pending.state==='error'&&pending.message===receipt.error&&!receipt.hasDraftId&&pending.candidateId===receipt.candidateId)return

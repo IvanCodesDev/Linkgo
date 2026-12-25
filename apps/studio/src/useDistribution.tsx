@@ -1,8 +1,8 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {deferredView} from './deferredView'
 import {X} from 'lucide-react'
-import {canRestoreImage,filePath} from './articleFiles'
 import type {Draft} from './data'
+import {DraftConflict,type BackupSnapshot} from './workspace'
 import type {ExistingTarget,Target} from './tasks'
 import {isTarget,targets} from './deliveryTargets'
 import type {BodyInfo,Preflight} from './preflight'
@@ -31,13 +31,21 @@ type StartOptions={
   locationApproved?:boolean
   inspect?:{skip:Target[]}
 }
-export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFailure:(failed:string[])=>void},blocked=false,{onTask,onRepair}:{onTask?:(id:string)=>void,onRepair?:(checks:Map<string,boolean>)=>void}={}){
+type DistributionOptions={
+  saved?:{snapshot:BackupSnapshot,draft:Draft}
+  checkSource?:(signal:AbortSignal)=>Promise<boolean>
+  onTask?:(id:string)=>void
+  onRepair?:(checks:Map<string,boolean>)=>void
+  onEditTargets?:(id:string,targets:string[])=>void
+  onSkip?:(skip:Target[])=>void
+}
+export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFailure:(failed:string[])=>void},blocked=false,{saved,checkSource,onTask,onRepair,onEditTargets,onSkip}:DistributionOptions={}){
   const checking=useRef<AbortController|null>(null)
   const [locationRequest,setLocationRequest]=useState<{article:Draft,approved:Preflight['changes']}>()
   const [busy,setBusy]=useState(false)
   const [scan,setScan]=useState<Scan>()
   const [error,setError]=useState('')
-  const [review,setReview]=useState<{article:Draft,report:Preflight,skip?:Target[],canRestore?:boolean,checks?:Map<string,boolean>}>()
+  const [review,setReview]=useState<{article:Draft,report:Preflight,skip?:Target[],checks?:Map<string,boolean>}>()
   const [duplicate,setDuplicate]=useState<{article:Draft,existing:ExistingTarget[],canRepeat:boolean,approved:Preflight['changes']}>()
   const modal=useRef<HTMLDialogElement>(null)
   useEffect(()=>{if(duplicate)modal.current?.showModal()},[duplicate])
@@ -49,8 +57,16 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
     setDuplicate(undefined)
     return ()=>{checking.current?.abort()}
   },[current,blocked])
+  // The import history entry always refers to the original set of targets.
+  // A second review can contain only the subset confirmed in the first one.
+  function rememberSelection(scope:readonly string[],unchecked?:Target[]){
+    if(!onSkip)return
+    const omitted=current.targets.filter(isTarget).filter(id=>!scope.includes(id)||unchecked?.includes(id))
+    if(unchecked||omitted.length)onSkip(omitted)
+  }
   async function start(article:Draft,{another,approved=[],locationApproved,inspect}:StartOptions={}){
     if(blocked||checking.current)return
+    if(!inspect)rememberSelection(article.targets)
     const controller=new AbortController()
     checking.current=controller
     setLocationRequest(undefined)
@@ -106,14 +122,14 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
       if(failed.length){
         if(failed.length===1&&failed[0]===article.cover&&!report.pictures.includes(article.cover)){
           const blocked=report.allowed.map(platform=>({platform,message:'封面图片无法读取，可取消本次封面或返回编辑'}))
-          setReview({article,skip:inspect?.skip,canRestore:canRestoreImage(filePath(article.cover)??article.cover),
+          setReview({article,skip:inspect?.skip,
             report:{...report,blocked:[...report.blocked,...blocked],changes:[],allowed:[]}})
           return
         }
         if(checked)return checked.reportFailure(failed)
         const blocked=imageProblems(report.pictures,distributionCover(article.cover,plan.allowed),failed).map(message=>({message}))
         const checks=pictureResults(report.pictures,failed)
-        setReview({article,skip:inspect?.skip,checks:failed.some(src=>checks.has(src))?checks:undefined,canRestore:failed.some(src=>canRestoreImage(filePath(src)??src)),report:{...report,blocked,changes:[],allowed:[]}})
+        setReview({article,skip:inspect?.skip,checks:failed.some(src=>checks.has(src))?checks:undefined,report:{...report,blocked,changes:[],allowed:[]}})
         return
       }
       // Approval is scoped to the transformations actually shown. A later
@@ -127,13 +143,30 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
         setLocationRequest({article,approved})
         return
       }
+      if(controller.signal.aborted||location.hash!==path)return
       const existing=await sendDraft(article,id=>{
         release()
         if(!controller.signal.aborted&&location.hash===path){
           onTask?.(id)
           location.hash='task/'+id
         }
-      },another,controller.signal)
+      },another,controller.signal,async()=>{
+        // Check the persisted import after hashing, including on duplicate
+        // confirmation. A different tab may have saved a newer revision.
+        if(location.hash!==path)return controller.abort()
+        if(saved){
+          try{
+            await saved.snapshot([saved.draft],false,controller.signal)
+          }catch(reason){
+            if(!controller.signal.aborted&&location.hash===path)setError(reason instanceof DraftConflict
+              ?'稿件已在其他窗口修改或删除，本次未分发。请刷新后核对。'
+              :'无法确认当前稿件已保存，本次未分发。请检查本机保存状态。')
+            return controller.abort()
+          }
+        }
+        const valid=!checkSource||await checkSource(controller.signal)
+        if(!valid||location.hash!==path)controller.abort()
+      })
       if(existing&&location.hash===path&&!controller.signal.aborted){
         setDuplicate({article,existing,approved,canRepeat:existing.every(canCreateAnother)})
       }
@@ -144,7 +177,8 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
   const remaining=duplicate?.article.targets.filter(id=>isTarget(id)&&!duplicate.existing.some(e=>e.platform===id))??[]
   const ids=[...new Set(duplicate?.existing.map(e=>e.id))]
   const dialog=scan?<PictureScan {...scan}/>:locationRequest?<DocumentDestinations article={locationRequest.article} close={()=>setLocationRequest(undefined)} confirm={article=>start(article,{approved:locationRequest.approved,locationApproved:true})}/>:review?
-    <DeliveryReview original={current} review={review} close={()=>setReview(undefined)} onRepair={onRepair}
+    <DeliveryReview original={current} review={review} close={()=>setReview(undefined)} onRepair={onRepair} onEditTargets={onEditTargets}
+      onSkip={unchecked=>rememberSelection(review.article.targets,unchecked)}
       recheck={inspect} confirm={article=>start(article,{approved:review.report.changes})}/>:duplicate&&<dialog ref={modal} className="duplicate" aria-labelledby="duplicate-heading" onCancel={()=>setDuplicate(undefined)}>
     <div className="modal-head"><h2 id="duplicate-heading">这份稿件已有分发记录</h2><button aria-label="关闭" onClick={()=>setDuplicate(undefined)}><X size={18}/></button></div>
     {ids.map(id=><div className="previous-task" key={id}>

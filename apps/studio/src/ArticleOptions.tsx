@@ -29,7 +29,9 @@ export function useImageCheck(sources:string[]) {
   return {attempt,reportFailure,retry:()=>{setResult(undefined);setAttempt(n=>n+1)},checking:sources.length>0&&result?.sources!==sources,failed:result?.sources===sources?result.failed:[]}
 }
 
-export function ImageRepair({failed,retry,allowBackup=false}:{failed:string[],retry:()=>void,allowBackup?:boolean}){
+export function ImageRepair({failed,retry,allowBackup=false,onBusy,showRetry=true}:{
+  failed:string[],retry:()=>void,allowBackup?:boolean,onBusy?:(busy:boolean)=>void,showRetry?:boolean
+}){
   const input=useRef<HTMLInputElement>(null)
   const backup=useRef<HTMLInputElement>(null)
   const pending=useRef<AbortController|null>(null)
@@ -43,6 +45,7 @@ export function ImageRepair({failed,retry,allowBackup=false}:{failed:string[],re
     if(!files.length||pending.current)return
     const controller=new AbortController()
     pending.current=controller
+    onBusy?.(true)
     setError('')
     try{
       let matched:string[]
@@ -63,6 +66,7 @@ export function ImageRepair({failed,retry,allowBackup=false}:{failed:string[],re
     }finally{
       if(pending.current===controller){
         pending.current=null
+        onBusy?.(false)
         setProgress('')
         // A write already handed to Cache.put can still finish after cancel.
         // Recheck only when the in-flight operation has settled.
@@ -89,7 +93,7 @@ export function ImageRepair({failed,retry,allowBackup=false}:{failed:string[],re
       </>}
       {progress&&<button className="text-action" onClick={()=>pending.current?.abort()}>取消</button>}
     </>}
-    <button className="text-action" disabled={!!progress} onClick={retry}>重新检查</button>
+    {showRetry&&<button className="text-action" disabled={!!progress} onClick={retry}>重新检查</button>}
     {error&&<span role="alert">{error}</span>}
   </div>
 }
@@ -110,7 +114,7 @@ export function ArticleOptions({article,images,update,onBusy,previewVersion}:{on
         ['','无封面'],...(article.cover&&!covers.has(article.cover)?[[article.cover,'当前封面']]:[]),
         ...covers
       ]}/></div>
-      <CoverUpload key={article.id} previewVersion={previewVersion} cover={article.cover} onChange={cover=>update({cover})} onBusy={onBusy}/>
+      <CoverUpload previewVersion={previewVersion} cover={article.cover} onChange={cover=>update({cover})} onBusy={onBusy}/>
     </div>
   </details>
 }

@@ -1,10 +1,10 @@
 import {forTarget} from './variants'
-import {canRestoreImage,digest,filePath} from './articleFiles'
+import {ChangedImage,checkedLocalImage,filePath} from './articleFiles'
 import {articleAnchorId} from './articleAnchors'
 import {documentAccess} from './documentAccess'
 import {isTarget,targets} from './deliveryTargets'
 import {extensionId,runtimeApi,sendExtensionMessage,type Reply} from './extensionClient'
-import {cleanBody, type Draft} from './data'
+import type {Draft} from './data'
 import {fetchSourceImage,needsSourceReader} from './sourceArticle'
 import {usesBodyDigest} from '../../extension/draftLinks.mjs'
 import {ctoMarkdown} from './ctoTables'
@@ -32,7 +32,6 @@ function imageScale(src:string,platform:Target,formula:boolean):ImageScale{
   return formula&&platform!=='douyin'&&platform!=='x'?1:2
 }
 
-class ChangedImage extends Error{}
 async function imageSource(src:string,scale:ImageScale){
   if(scale){
     const {imageFile}=await import('./sendWechat')
@@ -46,15 +45,12 @@ async function imageSource(src:string,scale:ImageScale){
   if(url.origin!==location.origin)return url.href
   const signal=AbortSignal.timeout(22000)
   const response=await fetch(url,{signal,redirect:'error'})
-  if(!response.ok||response.status===206)throw new Error('无法读取稿件图片')
-  const blob=await response.blob()
-  if(!blob.type.startsWith('image/')||!blob.size)throw new Error('稿件包含无法读取的图片')
   // A cached preview can outlive the original bytes. Check the exact Blob
   // handed to the writer once per task, including shared covers.
   const path=filePath(src)
-  if(path&&canRestoreImage(path)&&!path.endsWith('/'+await digest(blob,signal))){
-    throw new ChangedImage('与保存时的原图不符，请补回原图后再分发')
-  }
+  if(!path&&(!response.ok||response.status===206))throw new Error('无法读取稿件图片')
+  const blob=path?await checkedLocalImage(response,path,signal):await response.blob()
+  if(!blob.type.startsWith('image/')||!blob.size)throw new Error('稿件包含无法读取的图片')
   return readImage(blob)
 }
 // Share only byte-identical outputs within one immutable task. Keep original
@@ -85,13 +81,16 @@ export function taskImages(read=imageSource){
   }
   function cached(src:string,scale:ImageScale){
     const files=variants[scale]
-    let pending=files.get(src)
+    // Only the built-in reader returns the same bytes for all fragments
+    // of a local file. Preserve the original references in the manuscript.
+    const key=read===imageSource&&!scale?filePath(src)??src:src
+    let pending=files.get(key)
     if(!pending){
       pending=prepare(src,scale).catch(error=>{
-        files.delete(src)
+        files.delete(key)
         throw error
       })
-      files.set(src,pending)
+      files.set(key,pending)
     }
     return pending
   }
@@ -357,48 +356,59 @@ export function editorReceipt(task:LocalTask,platform:Target){
   try{return savedDraft(saved,platform,task.id)}catch{return}
 }
 
+// Refresh just the receipt after each slow extension round trip. Another
+// window may have accepted a blank excerpt or recovered a better editor URL.
+async function currentOpenReceipt(task:LocalTask,platform:Target){
+  const [latest]=await readTasks(task.id,task)
+  if(!latest||latest.created!==task.created||latest.snapshot!==task.snapshot||latest.cancelledAt)return
+  const saved=latest[platform]
+  if(saved?.state==='created')return {saved,editor:editorReceipt(latest,platform)}
+}
+
 export async function openSavedDraft(task:LocalTask,platform:Target){
   if(task[platform]?.state!=='created'||task.cancelledAt)return
-  // A second window can acknowledge the discrepancy before this tab sees
-  // its change event. Use the latest receipt without re-reading a large body.
   if(platform==='obsidian'){
     const url=editorReceipt(task,platform)?.url
     if(!url)throw Error('未找到本地笔记地址')
     location.href=url
     return
   }
-  const outgoing=forTarget(task.article,platform)
-  const intro=articleExcerpt(platform,outgoing.excerpt).value
-  if(intro){
-    const [latest]=await readTasks(task.id,task)
-    if(!latest||latest.created!==task.created||latest.snapshot!==task.snapshot||latest.cancelledAt)return
-    task=latest
-  }
-  const original=task[platform]
-  if(original?.state!=='created')return
-  let saved=original
+  const extension=await checkExtension()
+  const latest=await currentOpenReceipt(task,platform)
+  if(!latest)return
+  let {saved,editor}=latest
   let editorError:string|undefined
   let excerptMatches:boolean|undefined
   try{
-    const extension=await checkExtension()
     if(extension.state!=='connected')throw new Error('请先打开文章编辑器并连接 LinkGo 扩展')
     if(platform==='wechat'&&!extension.wechatEditor)throw new Error('请更新 LinkGo 扩展后打开公众号草稿')
     if(!extension.quietDelivery)throw new Error('请重新加载最新版 LinkGo 扩展')
-    let editor=editorReceipt(task,platform)
     if(!editor){
-      const {result}=await readJobStatus(task.id,platform)
-      if(result?.error)throw new Error(result.error)
-      if(!result||result.waitForEditor)throw new Error('尚未找到这篇草稿的编辑地址，请核对平台草稿箱')
-      editor=savedDraft(result,platform,task.id)
-      saved={...editor}
-      if(original.excerptMismatch!==undefined)saved.excerptMismatch=original.excerptMismatch
-      if(platform!=='baijiahao'&&original.coverPlacement)saved.coverPlacement=original.coverPlacement
-      if(original.cataloged)saved.cataloged=true
-      if(!await saveTaskResult({...task,[platform]:saved},platform,original))return
+      const lookup=await readJobStatus(task.id,platform).catch((error:unknown)=>({error}))
+      const current=await currentOpenReceipt(task,platform)
+      if(!current)return
+      saved=current.saved
+      editor=current.editor
+      if(!editor){
+        if('error' in lookup)throw lookup.error
+        const {result}=lookup
+        if(result?.error)throw new Error(result.error)
+        if(!result||result.waitForEditor)throw new Error('尚未找到这篇草稿的编辑地址，请核对平台草稿箱')
+        const recovered=savedDraft(result,platform,task.id)
+        if(saved.excerptMismatch!==undefined)recovered.excerptMismatch=saved.excerptMismatch
+        if(platform!=='baijiahao'&&saved.coverPlacement)recovered.coverPlacement=saved.coverPlacement
+        if(saved.cataloged)recovered.cataloged=true
+        await saveTaskResult({...task,[platform]:recovered},platform,saved)
+        const committed=await currentOpenReceipt(task,platform)
+        if(!committed?.editor)return
+        saved=committed.saved
+        editor=committed.editor
+      }
     }
     // A manual review also accepts an intentionally empty summary. Do not
     // re-arm the publish-panel filler after that decision.
-    const excerpt=saved.excerptMismatch===false?'':intro
+    const outgoing=forTarget(task.article,platform)
+    const excerpt=saved.excerptMismatch===false?'':articleExcerpt(platform,outgoing.excerpt).value
     const autoFill=excerpt?{excerpt,taskId:task.id}:{}
     const message=platform==='wechat'?{type:'wechatOpenEditor',mediaId:editor.mediaId,title:forTarget(task.article,platform).title,...(excerpt?{excerpt}:{})}
       :platform==='douyin'||platform==='x'?{type:'openCreatorDraft',platform,mediaId:editor.mediaId,...autoFill}
@@ -467,7 +477,7 @@ export async function deliver(task:LocalTask,platform:Target,requested:DeliveryO
   const resumeUpload=platform==='yuque'&&resumableYuque(state)&&
     requested.mode==='repair'&&requested.resumeYuque
   const options:DeliveryOptions=resumeUpload?requested:requiresDraftId(state)?{mode:'verify',requireDraftId:true}:
-    state?.state==='error'&&state.resume&&!requested.mode?state.resume:requested
+    state?.state==='error'&&state.resume&&(!requested.mode||requested.mode==='send')?state.resume:requested
   if(platform==='baijiahao'&&state?.state==='error'&&state.candidateId&&options.mode!=='verify')
     throw new Error('已有候选稿件，请先核对原稿')
   if(uncertainSave(platform,state)&&(!options.mode||options.mode==='send')&&!options.confirmedNoDraft)
@@ -492,12 +502,13 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
   const confirmedNoDraft='confirmedNoDraft' in options&&!!options.confirmedNoDraft
   const repair=options.mode==='repair'
   const xBlankId='xBlankId' in options?options.xBlankId:undefined
-  // The original write may have finished between the user's draft-box
-  // check and this click. Do not replace its receipt with another attempt.
-  if(confirmedNoDraft&&previous?.state==='error'&&uncertainSave(platform,previous)){
+  // Recheck on every continuation too. The original job can finish while
+  // we are offline or while the browser is preparing the retry's images.
+  if(confirmedNoDraft&&platform!=='obsidian'&&(previous?.state==='sending'||
+    previous?.state==='error'&&(uncertainSave(platform,previous)||previous.resume))){
     const status=await readJobStatus(task.id,platform,undefined,previous.receiptAttempt)
     if(status.result&&(!status.result.error||status.result.waitForEditor||status.result.hasDraftId||status.result.candidateId)){
-      return saveDetachedResult(task,platform,previous,status.result)
+      return saveDetachedResult(task,platform,previous,status.result,status.attempt)
     }
     if(status.progress)throw new Error('平台仍在处理这篇稿件，请稍后核对结果')
   }
@@ -753,9 +764,10 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
   // If preparation failed, a later retry must still check/repair the existing
   // draft. Once handed off, the platform receipt determines the next action.
   if(result.state==='error'&&requireDraftId)result.requireDraftId=true
-  if(result.state==='error'&&claim.preparing&&(verifyOnly||repair)){
+  if(result.state==='error'&&claim.preparing&&(verifyOnly||repair||confirmedNoDraft)){
     if(platform==='yuque'&&repair)result.canResumeYuque=true
     else result.resume=options
+    if(confirmedNoDraft&&claim.receiptAttempt)result.receiptAttempt=claim.receiptAttempt
   }
   // Only carry forward proof that this platform has never received this
   // snapshot. A failed explicit retry cannot erase an earlier handoff.
@@ -804,17 +816,24 @@ export function retryableTargets(task:LocalTask){
 type RunTarget=(platform:Target,send:()=>ReturnType<typeof deliver>)=>Promise<unknown>
 export async function sendUnsent(task:LocalTask,run:RunTarget=(_,send)=>send(),scope?:readonly Target[],retryFailures=false){
   const selected=(retryFailures?retryableTargets(task):continuableTargets(task)).filter(id=>!scope||scope.includes(id))
+  return dispatchTargets(task,selected,run,taskBodies(task.article))
+}
+
+async function dispatchTargets(task:LocalTask,selected:Target[],run:RunTarget,prepare:ReturnType<typeof taskBodies>){
   const read=taskImages()
-  const prepare=taskBodies(task.article)
   const results=await Promise.allSettled(selected.map(platform=>run(platform,()=>deliver({...task},platform,{},read,prepare))))
   for(const result of results)if(result.status==='rejected')throw result.reason
 }
 
-export async function sendDraft(article:Draft,onCreated:(id:string)=>void,another?:ExistingTarget[],signal?:AbortSignal){
+export async function sendDraft(article:Draft,onCreated:(id:string)=>void,another?:ExistingTarget[],signal?:AbortSignal,beforeReserve?:()=>Promise<void>){
+  signal?.throwIfAborted()
   const selected=[...new Set(article.targets.filter(isTarget))]
-  const reservation=await reserveDelivery({...article,body:cleanBody(article.body)},selected,another,signal)
+  // The editor preview can lag behind Markdown. Freeze the same sanitized
+  // body and embedded image bytes for duplicate detection and every writer.
+  const body=renderDraftBody(article)
+  const reservation=await reserveDelivery({...article,body},selected,another,signal,beforeReserve)
   if('existing' in reservation)return reservation.existing
   const {task}=reservation
   onCreated(task.id)
-  await sendUnsent(task)
+  await dispatchTargets(task,continuableTargets(task),(_,send)=>send(),taskBodies(task.article,()=>body))
 }

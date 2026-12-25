@@ -9,14 +9,14 @@ import {deferredView} from './deferredView'
 
 const HistoryCleanup=deferredView('历史清理',async()=>(await import('./HistoryCleanup')).HistoryCleanup)
 
-export function History({cleanup,notionPage}:{cleanup:boolean,notionPage?:string}){
+export function History({cleanup,notionPage,obsidianNote}:{cleanup:boolean,notionPage?:string,obsidianNote?:string}){
   const page=cleanup?'cleanup':'history'
   return <main className={cleanup?undefined:'wide-main'}><div className="workspace-head">
     {cleanup&&<a className="back-link" href="#history" aria-label="返回上一级"><ArrowLeft/></a>}
-    <h1>{notionPage?'此 Notion 页的分发记录':titles[page]}</h1>
-    {notionPage&&<a className="text-action" href="#history">查看全部</a>}
+    <h1>{obsidianNote?'此 Obsidian 笔记的分发记录':notionPage?'此 Notion 页的分发记录':titles[page]}</h1>
+    {(obsidianNote||notionPage)&&<a className="text-action" href="#history">查看全部</a>}
   </div>
-    <HistoryList key={notionPage||page} cleanup={cleanup} notionPage={notionPage}/>
+    <HistoryList key={obsidianNote||notionPage||page} obsidianNote={obsidianNote} cleanup={cleanup} notionPage={notionPage}/>
   </main>
 }
 
@@ -46,7 +46,7 @@ function HistoryStatus({task,scope}:{task:TaskSummary,scope:Target[]}){
   const {running,monitors}=useTaskActivity(task.id,task)
   return <>{monitors}{scope.some(id=>running[id])?'分发中 '+progressPercent(task,scope,running)+'%':historyLabel(task,scope)}</>
 }
-function HistoryList({cleanup,notionPage}:{cleanup:boolean,notionPage?:string}){
+function HistoryList({cleanup,notionPage,obsidianNote}:{cleanup:boolean,notionPage?:string,obsidianNote?:string}){
   const filters=useListState(cleanup?'cleanup':'history')
   const {state,setState}=filters
   const {query,target,status}=state
@@ -65,7 +65,7 @@ function HistoryList({cleanup,notionPage}:{cleanup:boolean,notionPage?:string}){
     const refresh=()=>{
       timer=undefined
       reading=true
-      readHistoryPage(page,{...state,notionPage},signal).then(result=>{
+      readHistoryPage(page,{...state,notionPage,obsidianNote},signal).then(result=>{
         if(signal.aborted)return
         visible=new Set(result.rows.map(row=>row.id))
         setFailed(false)
@@ -84,7 +84,7 @@ function HistoryList({cleanup,notionPage}:{cleanup:boolean,notionPage?:string}){
       else timer??=setTimeout(refresh,40)
     })
     return ()=>{controller.abort();stop();clearTimeout(timer)}
-  },[page,state,setState,cleanup,query,status,attempt,notionPage])
+  },[page,state,setState,cleanup,query,status,attempt,notionPage,obsidianNote])
   if(failed)return <section className="sheet" role="alert">无法读取本地任务记录。<button className="text-action" onClick={()=>{setFailed(false);setAttempt(n=>n+1)}}>重新读取</button></section>
   if(!data)return <section className="sheet">正在读取记录…</section>
   const {rows,total,page:current,last,target:scope}=data
