@@ -34,7 +34,7 @@ export const platforms = [
 export type ArticleSource = {platform:'csdn'|'wechat'|'notion',url:string}
 export type DocumentPlatform='yuque'|'feishu'|'notion'
 export type Destination={account:string,id:string,label:string,parent?:string}
-export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft'|'obsidian',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian'}, recovered?:boolean }
+export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft'|'obsidian',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian',noteId?:string}, recovered?:boolean }
 const bodyPolicy={ALLOWED_TAGS:['p','div','br','strong','b','em','i','u','ul','ol','li','blockquote','h1','h2','h3','h4','h5','h6','del','s','hr','pre','code','details','summary','table','thead','tbody','tr','th','td','a','img','span','video','audio','mark','sup','sub'], ALLOWED_ATTR:['href','src','alt','class','align','start','colspan','rowspan','data-local-image','controls','preload','download']}
 export const cleanBody = (value: string) => DOMPurify.sanitize(value,bodyPolicy)
 // Consumers that need to inspect or rewrite markup can use the sanitized,

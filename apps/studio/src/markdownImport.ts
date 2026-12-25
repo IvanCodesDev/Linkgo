@@ -1,11 +1,51 @@
-import {markdownBytes,pictureBytes,readMarkdownHeader} from './markdownMetadata'
+import {markdownBytes,packedNoteAsset,pictureBytes,readMarkdownHeader} from './markdownMetadata'
+import {backupAsset,backupCover,backupDocument,desktopMetadata} from './markdownMetadata'
 import type {Draft} from './data'
-import {pictureLabel,storeFile} from './articleFiles'
+import {assetFragment,pictureLabel,storeFile} from './articleFiles'
 import {linkDestination,markdownParser,renderMarkdownElement} from './markdown'
 import {blockPictures} from './htmlPictures'
 
 export const isMarkdown=(file:File)=>/\.(?:md|markdown)$/i.test(file.name)
 export const relativeName=(file:File)=>file.webkitRelativePath||file.name
+
+// Filter only candidates which belong to an identifiable backup. A loose
+// Markdown attachment remains selectable if its manuscript is gone.
+export function articleCandidates(files:File[]){
+  const parents=new Set<string>()
+  const backups=new Set<string>(),documents=new Set<string>(),vaults=new Set<string>()
+  for(const file of files){
+    const path=relativeName(file)
+    if(isMarkdown(file)&&/(?:^|\/)LinkGo\/[^/]+$/.test(path))parents.add(path.slice(0,path.lastIndexOf('/')))
+    const marker=path.indexOf('/.obsidian/')
+    if(marker>=0)vaults.add(path.slice(0,marker+1))
+    const base=path.lastIndexOf('/assets/')+1
+    if(base&&backupAsset.test(path.slice(base))&&/\.(?:md|markdown|docx|html?)$/i.test(file.name))backups.add(path.slice(0,base))
+  }
+  // Inspect path metadata only. Avoid building an index of every ancestor
+  // of every file in a deep archive. Extra files or a second document
+  // disqualify that directory, without changing a sibling's candidates.
+  for(const file of files){
+    if(!backups.size)break
+    const path=file.webkitRelativePath
+    if(!path||desktopMetadata.test(file.name))continue
+    for(let i=path.lastIndexOf('/');i>0;i=path.lastIndexOf('/',i-1)){
+      const root=path.slice(0,i+1)
+      if(!backups.has(root))continue
+      const name=path.slice(i+1)
+      if(backupDocument.test(name)&&!documents.has(root))documents.add(root)
+      else if(!backupAsset.test(name)&&!backupCover.test(name))backups.delete(root)
+    }
+  }
+  return files.filter(file=>{
+    const path=relativeName(file)
+    const root=path.slice(0,path.lastIndexOf('/assets/')+1)
+    if(backups.has(root)&&documents.has(root)&&backupAsset.test(path.slice(root.length))){
+      for(let i=root.length-1;i>0;i=root.lastIndexOf('/',i-1))if(vaults.has(root.slice(0,i+1)))return true
+      return false
+    }
+    return !packedNoteAsset(path)||!parents.has(path.split('/').slice(0,-3).join('/'))
+  })
+}
 const formats:Record<string,string>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',avif:'image/avif',bmp:'image/bmp'}
 const format=(file:File)=>formats[/\.([a-z]+)$/i.exec(file.name)?.[1].toLowerCase()??'']
 
@@ -33,9 +73,12 @@ function render(source:string){
   return renderMarkdownElement(source,new Map())
 }
 type Range={from:number,to:number}
-type Picture={range:Range,src:string,file?:File,alt?:string}
+type Definition=Range&{address?:Range,titled:boolean}
+type Picture={range:Range,src:string,file?:File,missingPath?:string,alt?:string,preserve?:Definition}
+type PictureLink=Range&{index:number,href:string}
 export type MarkdownPlan={title:string,excerpt?:string,source:string,pictures:Picture[],missing:string[],files:File[],obsolete:Range[],
-  obsidian?:{cover?:File,ambiguous:string[],links:number},archive?:{cover?:File,links:(Range&{file:File})[],attachments:File[]}}
+  pictureLinks?:PictureLink[],
+  obsidian?:{cover?:File,missingCover?:string,ambiguous:string[],links:number},archive?:{cover?:File,links:(Range&{file:File})[],attachments:File[]}}
 
 export async function readMarkdownFile(file:File,signal?:AbortSignal){
   signal?.throwIfAborted()
@@ -55,7 +98,8 @@ export async function inspectMarkdown(file:File,selection:File[],supplements=new
   return inspectMarkdownSource(await readMarkdownFile(file,signal),file,selection,supplements)
 }
 
-type ImportOptions={title?:string,resolveMissing?:(src:string)=>string}
+export type ImportOptions={title?:string,validatePath?:(path:string)=>void,resolveMissing?:(src:string,kind:'image'|'link')=>string,
+  onLink?:(href:string,label:string)=>void}
 export function inspectMarkdownSource(source:string,file:File,selection:File[],supplements:Map<string,File>,options:ImportOptions={}):MarkdownPlan{
   const {source:body,excerpt,untitled}=readMarkdownHeader(source)
   source=body
@@ -69,17 +113,27 @@ export function inspectMarkdownSource(source:string,file:File,selection:File[],s
     }
   }
   const content=render(source)
+  if(options.onLink)for(const link of content.querySelectorAll('a[href]')){
+    options.onLink(link.getAttribute('href')!,link.textContent?.trim()??'')
+  }
   const images=Array.from(content.querySelectorAll('img'))
   if(!content.textContent?.trim()&&!images.length)throw new Error('没有可导入的正文')
   const label=(value:string)=>value.trim().replace(/\s+/g,' ').toLowerCase()
   const ranges:{range:Range,reference?:string}[]=[]
-  const definitions=new Map<string,Range>()
+  const links:Range[]=[]
+  const definitions=new Map<string,Definition>()
   markdownParser.parse(source).iterate({enter(node){
+    if(images.length&&(node.name==='Link'||node.name==='LinkReference')){
+      const url=linkDestination(node.node)
+      if(url)links.push({from:url.from,to:url.to})
+    }
     if(node.name==='LinkReference'){
       const name=node.node.getChild('LinkLabel')
       if(name){
         const key=label(source.slice(name.from+1,name.to-1))
-        if(!definitions.has(key))definitions.set(key,{from:node.from,to:node.to})
+        const url=linkDestination(node.node)
+        if(!definitions.has(key))definitions.set(key,{from:node.from,to:node.to,
+          address:url?{from:url.from,to:url.to}:undefined,titled:!!node.node.getChild('LinkTitle')})
       }
       return false
     }
@@ -109,16 +163,24 @@ export function inspectMarkdownSource(source:string,file:File,selection:File[],s
     index.set(path,item)
   }
   const missing=new Set<string>(),used=new Set<File>()
-  const obsolete=new Set<Range>()
+  const obsolete=new Set<Definition>()
+  const pictureAt=new Map<string,number>()
+  const linked=definitions.size?new Set(Array.from(content.querySelectorAll('a[href]'),a=>a.getAttribute('href'))):undefined
+  // Match short vault names and explicit paths only after resolving both.
+  function resourcePath(src:string,kind:'image'|'link'){
+    const path=resolvePath(file,src)
+    options.validatePath?.(path)
+    return options.resolveMissing&&!supplements.has(path)&&!index.has(path)?options.resolveMissing(src,kind):path
+  }
   const pictures=images.map((img,i)=>{
     const src=img.getAttribute('src')??''
     const {range,reference}=ranges[i]
     if(/^https?:\/\//i.test(src))return {src,range}
-    let path=resolvePath(file,src)
-    if(options.resolveMissing&&!supplements.has(path)&&!index.has(path))path=options.resolveMissing(src)
+    const path=resourcePath(src,'image')
+    pictureAt.set(path,i)
     const picture=supplements.get(path)??index.get(path)
+    const definition=reference?definitions.get(reference):undefined
     if(reference){
-      const definition=definitions.get(reference)
       if(!definition)throw new Error('没有找到图片引用「'+reference+'」的定义')
       obsolete.add(definition)
     }
@@ -127,9 +189,37 @@ export function inspectMarkdownSource(source:string,file:File,selection:File[],s
       validatePicture(picture,path)
       used.add(picture)
     }
-    return {range,src,file:picture,alt:reference?img.alt:undefined}
+    const preserve=definition?.titled||linked?.has(src)?definition:undefined
+    return {range,src,file:picture,...(!picture?{missingPath:path}:{}),alt:reference?img.alt:undefined,preserve}
   })
-  return {title,...(excerpt!==undefined?{excerpt}:{}),source,pictures,missing:[...missing],files:[...used],obsolete:[...obsolete]}
+  // Only localize links to images already selected by the body. A link
+  // alone cannot pull an unrelated file from a folder or a private vault.
+  // Address offsets stay valid even when a missing picture is replaced.
+  const definitionsInUse=new Set([...obsolete].map(def=>def.address?.from))
+  const pictureLinks:PictureLink[]=[]
+  // Match the browser's single attribute decoding pass on rendered image
+  // sources. Only isolated character references enter this inert template.
+  const entities=new Map<string,string>()
+  function decodeEntity(token:string){
+    const cached=entities.get(token)
+    if(cached!==undefined)return cached
+    const template=document.createElement('template')
+    template.innerHTML='<span data-char="'+token+'"></span>'
+    const value=template.content.firstElementChild!.getAttribute('data-char')!
+    if(entities.size<256)entities.set(token,value)
+    return value
+  }
+  if(pictureAt.size)for(const {from,to} of links){
+    if(definitionsInUse.has(from))continue
+    const href=source.slice(from,to).replace(/^<(.+)>$/,'$1').replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
+      .replace(/&(?:#\d{1,10}|#x[\da-f]{1,8}|[a-z][\da-z]{0,31});/gi,decodeEntity)
+    if(!href||/^(?:[\/?#]|[a-z][\w+.-]*:)/i.test(href))continue
+    let path:string
+    try{path=resourcePath(href,'link')}catch{continue}
+    const index=pictureAt.get(path)
+    if(index!==undefined)pictureLinks.push({from,to,href,index})
+  }
+  return {title,...(excerpt!==undefined?{excerpt}:{}),source,pictures,missing:[...missing],files:[...used],obsolete:[...obsolete],pictureLinks}
 }
 
 export function validatePicture(file:File,path:string){
@@ -137,16 +227,120 @@ export function validatePicture(file:File,path:string){
   if(!file.size||file.size>pictureBytes)throw new Error('图片为空或超过 24 MB，请检查「'+path+'」')
 }
 
-async function saveImage(file:File,signal:AbortSignal){
-  const bitmap=await createImageBitmap(file).catch(()=>{throw new Error('无法解码图片「'+relativeName(file)+'」')})
-  bitmap.close()
-  signal.throwIfAborted()
+// Preserve the exact inspected manuscript. Re-reading it can pick up another
+// revision from disk, or rebuild a ZIP as a plain folder with no attachments.
+export function supplyImportPictures(plan:MarkdownPlan,additions:Map<string,File>):MarkdownPlan{
+  const missing=plan.missing.filter(path=>{
+    const file=additions.get(path)
+    if(file)validatePicture(file,path)
+    return !file
+  })
+  const pictures=plan.pictures.map(picture=>{
+    const {missingPath,...rest}=picture
+    const file=missingPath&&additions.get(missingPath)
+    return file?{...rest,file}:picture
+  })
+  const files=new Set<File>()
+  for(const {file} of pictures)if(file)files.add(file)
+  const obsidian=plan.obsidian&&{...plan.obsidian,ambiguous:plan.obsidian.ambiguous.filter(path=>!additions.has(path))}
+  if(obsidian?.missingCover&&additions.has(obsidian.missingCover)){
+    obsidian.cover=additions.get(obsidian.missingCover)
+    delete obsidian.missingCover
+  }
+  return {...plan,missing,pictures,files:[...files],...(obsidian?{obsidian}:{})}
+}
+
+export function matchImportPictures(plan:MarkdownPlan,doc:File,selection:File[]){
+  const needed=new Set(plan.missing)
+  for(const path of plan.obsidian?.ambiguous??[])needed.delete(path)
+  const manuscript=relativeName(doc).normalize('NFC')
+  const dir=manuscript.split('/').slice(0,-1).join('/')
+  // Supplying another folder must not silently attach a neighbouring
+  // vault's namesake. Use only path metadata, never read its settings.
+  const excluded=new Set<string>()
+  for(const file of selection){
+    const name=relativeName(file).normalize('NFC')
+    const marker=name.indexOf('/.obsidian/')
+    if(marker<0)continue
+    const root=name.slice(0,marker+1)
+    if(!manuscript.startsWith(root))excluded.add(root)
+  }
+  function outside(path:string){
+    for(let i=path.indexOf('/');i>=0;i=path.indexOf('/',i+1)){
+      if(excluded.has(path.slice(0,i+1)))return true
+    }
+    return false
+  }
+  const additions=new Map<string,File>()
+  for(const file of selection){
+    const name=relativeName(file).normalize('NFC')
+    if(name.split('/').some(part=>!part||part.startsWith('.'))||outside(name))continue
+    // A selected assets/ directory can be relative to the ZIP's manuscript.
+    // Never guess by basename or switch to a neighbouring document.
+    const relative=dir&&name.includes('/')?dir+'/'+name:name
+    if(name!==relative&&needed.has(name)&&needed.has(relative))throw Error('存在同名图片，请使用对应图片旁的「补选」')
+    const path=needed.has(name)?name:relative
+    if(!needed.has(path))continue
+    if(additions.has(path))throw Error('存在同名图片，请使用对应图片旁的「补选」')
+    additions.set(path,file)
+  }
+  if(!additions.size)throw Error(plan.missing.length?'没有匹配的图片，请使用对应图片旁的「补选」':'当前文章的配图已齐全')
+  return supplyImportPictures(plan,additions)
+}
+
+export class PictureDecodeError extends Error{
+  file:File
+  constructor(file:File){
+    super('无法解码图片「'+relativeName(file)+'」')
+    this.file=file
+  }
+}
+
+// Keep identity across repeated pictures, a reused cover and download links.
+// Do not rebuild a ZIP or re-read unrelated files to repair one bad image.
+export function repairImportPicture(plan:MarkdownPlan,original:File,replacement:File):MarkdownPlan{
+  const replace=(file:File)=>file===original?replacement:file
+  const {archive,obsidian}=plan
+  return {...plan,
+    files:[...new Set(plan.files.map(replace))],
+    pictures:plan.pictures.map(p=>p.file===original?{...p,file:replacement}:p),
+    ...(archive?{archive:{...archive,cover:archive.cover&&replace(archive.cover),
+      links:archive.links.map(link=>({...link,file:replace(link.file)}))}}:{}),
+    ...(obsidian?{obsidian:{...obsidian,cover:obsidian.cover&&replace(obsidian.cover)}}:{})
+  }
+}
+
+// Check all images before the first persistent write. File instances are
+// immutable snapshots. Reuse successes only for that exact object, never a
+// name or path, so a single repair doesn't decode the whole article again.
+const checkedPictures=new WeakSet<File>()
+async function checkPictures(files:File[],cover:File|undefined,signal:AbortSignal,progress:(label:string)=>void){
+  const pending=new Set(files)
+  if(cover)pending.add(cover)
+  let index=0
+  for(const file of pending){
+    index++
+    signal.throwIfAborted()
+    if(checkedPictures.has(file))continue
+    progress('检查图片 '+index+' / '+pending.size)
+    signal.throwIfAborted()
+    const bitmap=await createImageBitmap(file).catch(()=>{signal.throwIfAborted();throw new PictureDecodeError(file)})
+    bitmap.close()
+    signal.throwIfAborted()
+    checkedPictures.add(file)
+  }
+}
+
+function saveImage(file:File,signal:AbortSignal){
   const type=format(file)
   return storeFile(file.type===type?file:new File([file],file.name,{type}),signal)
 }
 
 export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progress:(label:string)=>void,save=saveImage,saveAttachment=storeFile):Promise<Draft>{
   if(plan.missing.length)throw new Error('请先补齐文章图片')
+  const archive=plan.archive
+  const cover=archive?.cover??plan.obsidian?.cover
+  if(save===saveImage)await checkPictures(plan.files,cover,signal,progress)
   const urls=new Map<File,string>()
   for(const file of plan.files){
     signal.throwIfAborted()
@@ -154,9 +348,8 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
     urls.set(file,await save(file,signal))
   }
   signal.throwIfAborted()
-  const edits=plan.obsolete.map(range=>({...range,replacement:''}))
-  const archive=plan.archive
-  const cover=archive?.cover??plan.obsidian?.cover
+  const edits:(Range&{replacement:string})[]=[]
+  const changes=new Map<string,string>()
   if(cover&&!urls.has(cover)){
     progress('保存封面')
     urls.set(cover,await save(cover,signal))
@@ -169,14 +362,39 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
       urls.set(file,await saveAttachment(file,signal))
     }
     signal.throwIfAborted()
-    for(const {from,to,file} of archive.links)edits.push({from,to,replacement:urls.get(file)!})
+    for(const {from,to,file} of archive.links){
+      const href=plan.source.slice(from,to).replace(/^<(.+)>$/,'$1')
+      const replacement=urls.get(file)!+assetFragment(href)
+      edits.push({from,to,replacement})
+      changes.set(href,replacement)
+    }
   }
-  for(const {range,file,alt} of plan.pictures){
+  const restored=new Set<number>()
+  for(const {from,to,index,href} of plan.pictureLinks??[]){
+    const file=plan.pictures[index].file
+    if(!file)throw Error('请先补齐文章图片')
+    const replacement=urls.get(file)!+assetFragment(href)
+    edits.push({from,to,replacement})
+    changes.set(href,replacement)
+    changes.set(encodeURI(href).replace(/%25([\da-f]{2})/gi,'%$1'),replacement)
+  }
+  for(const {range,file,alt,preserve,src} of plan.pictures){
     if(!file)continue
-    const url=urls.get(file)!
+    const url=urls.get(file)!+assetFragment(src)
+    // A shared definition can serve several pictures and an "open
+    // original" link. Rewrite only its URL, retaining the optional title.
+    if(preserve?.address){
+      if(!restored.has(preserve.from)){
+        edits.push({...preserve.address,replacement:url})
+        restored.add(preserve.from)
+        changes.set(src,url)
+      }
+      continue
+    }
     const replacement=alt===undefined?url:'!['+pictureLabel(alt)+']('+url+')'
     edits.push({...range,replacement})
   }
+  for(const {from,to} of plan.obsolete)if(!restored.has(from))edits.push({from,to,replacement:''})
   let markdown='',start=0
   for(const edit of edits.sort((a,b)=>a.from-b.from)){
     markdown+=plan.source.slice(start,edit.from)+edit.replacement
@@ -186,14 +404,13 @@ export async function importMarkdown(plan:MarkdownPlan,signal:AbortSignal,progre
   const rendered=render(markdown)
   const images=Array.from(rendered.querySelectorAll('img'))
   if(images.length!==plan.pictures.length||plan.pictures.some(({file,src,alt},i)=>
-    images[i].getAttribute('src')!==(file?urls.get(file):src)||alt!==undefined&&images[i].alt!==alt)){
+    images[i].getAttribute('src')!==(file?urls.get(file)!+assetFragment(src):src)||alt!==undefined&&images[i].alt!==alt)){
     throw new Error('图片引用转换不完整，已停止导入')
   }
-  if(plan.obsolete.length){
+  if(plan.obsolete.length||plan.pictureLinks?.length){
     // A reference definition may double as a text link. Never delete that link silently.
     const links=(root:Element)=>Array.from(root.querySelectorAll('a,audio,video'),a=>a.getAttribute('href')??a.getAttribute('src'))
     const before=links(render(plan.source))
-    const changes=new Map(archive?.links.map(({file})=>[relativeName(file),urls.get(file)]))
     if(JSON.stringify(before.map(path=>path&&changes.get(path)||path))!==JSON.stringify(links(rendered))){
       throw new Error('图片和文字链接共用本地引用，请先将文字链接改为公开网址')
     }

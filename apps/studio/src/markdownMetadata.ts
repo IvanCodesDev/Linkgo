@@ -1,6 +1,38 @@
 export const markdownBytes=5*1024*1024
 export const pictureBytes=24*1024*1024
 export const archiveAssets=10000
+export const backupAsset=/^assets\/file-[1-9]\d*\.[a-z0-9]+$/
+export const backupCover=/^cover\.(?:jpg|png|webp|gif|avif|bmp)$/
+export const backupDocument=/^[^/\\:\x00-\x1f]+\.md$/i
+export const desktopMetadata=/^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/i
+
+// Shared by export, archive recovery and the desktop transfer preflight.
+export const originalFormats:Record<string,string>={
+  'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','image/avif':'avif','image/bmp':'bmp',
+  'audio/mpeg':'mp3','audio/ogg':'ogg','audio/wav':'wav','audio/mp4':'m4a','audio/webm':'weba','audio/flac':'flac','audio/aac':'aac',
+  'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv'
+}
+export const formats:Record<string,string>={
+  ...originalFormats,'audio/opus':'opus','audio/aiff':'aiff','video/x-matroska':'mkv','video/x-msvideo':'avi',
+  'video/x-ms-wmv':'wmv','audio/x-ms-wma':'wma','video/3gpp':'3gp','video/mpeg':'mpeg'
+}
+export function attachmentSuffix(name:string){
+  return /\.(pdf|txt|csv|md|docx|xlsx|pptx|zip|json)$/i.exec(name)?.[1].toLowerCase()
+}
+
+// The desktop plugin assigns an opaque ID that survives a note rename.
+// The path and vault settings stay out of the article source metadata.
+export function isObsidianNoteId(value:unknown):value is string{
+  return typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value)
+}
+
+// Obsidian delivery reserves a separate directory per task. Only recognize
+// LinkGo's own generated filenames, never arbitrary files linked by a note.
+export const noteAsset=/^assets\/[\w-]{1,80}\/file-[1-9]\d*\.[a-z0-9]+$/
+export function packedNoteAsset(path:string){
+  const parts=path.split('/')
+  return parts.at(-4)==='LinkGo'&&noteAsset.test(parts.slice(-3).join('/'))
+}
 
 // A narrow YAML front matter subset shared by plain Markdown and ZIP exports.
 // Only consume our complete header. Other front matter belongs to the author.

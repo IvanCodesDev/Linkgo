@@ -1,17 +1,16 @@
 import {Zip,ZipPassThrough} from 'fflate'
-import {canRestoreFile,digest,filePath,matchesAsset,openFileCache,originalName} from './articleFiles'
+import {assetFragment,canRestoreFile,completeCachedFile,digest,filePath,matchesAsset,openFileCache,originalName} from './articleFiles'
 import {articleResources,unescapeText} from './editorResources'
 import {linkDestination,markdownFormulaRanges,markdownParser} from './markdown'
-import {isDisplay} from './formulaSyntax'
-import {archiveAssets,markdownBytes,markdownHeader,pictureBytes} from './markdownMetadata'
+import {formulaIndent,isDisplay} from './formulaSyntax'
+import {archiveAssets,attachmentSuffix,formats,markdownBytes,markdownHeader,originalFormats,pictureBytes} from './markdownMetadata'
 import {payloadLimit} from './storedArchive'
 
 type Snapshot={title:string,source:string,excerpt?:string,cover?:string,images:Map<string,string>}
 type Progress=(message:string)=>void
-export const formats:Record<string,string>={
-  'image/jpeg':'jpg','image/png':'png','image/gif':'gif','image/webp':'webp','image/avif':'avif','image/bmp':'bmp',
-  'audio/mpeg':'mp3','audio/ogg':'ogg','audio/wav':'wav','audio/mp4':'m4a','audio/webm':'weba','audio/flac':'flac','audio/aac':'aac',
-  'video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov','video/ogg':'ogv'
+const aliases:Record<string,string>={
+  'audio/x-wav':'audio/wav','audio/wave':'audio/wav','audio/x-m4a':'audio/mp4','audio/mp3':'audio/mpeg',
+  'audio/x-flac':'audio/flac','audio/x-aiff':'audio/aiff','video/avi':'video/x-msvideo'
 }
 const tooLarge='导出文件超过 256 MB，请拆分稿件后再试。'
 class CapacityError extends Error{}
@@ -28,25 +27,33 @@ function fileReader(){
   let cache:Promise<Cache>|undefined
   return async (src:string,signal:AbortSignal,remaining=payloadLimit)=>{
     // Never send requests to a URL supplied by a pasted article.
-    const response=filePath(src)?await (await (cache??=openFileCache())).match(src):
+    const local=filePath(src)
+    const response=local?await (await (cache??=openFileCache())).match(local):
       src===sample||inlineImage.test(src)?await fetch(src,{signal,redirect:'error'}):undefined
     if(!response?.ok)throw new Error('文件不存在')
     signal.throwIfAborted()
     if(Number(response.headers.get('Content-Length'))>remaining)throw new CapacityError(tooLarge)
     const blob=await response.blob()
     if(blob.size>remaining)throw new CapacityError(tooLarge)
-    if(canRestoreFile(src)&&!await matchesAsset(src,blob.type,originalName(response),await digest(blob,signal),signal)){
+    if(local&&!completeCachedFile(response,blob))throw new Error('本地文件不完整')
+    const name=local?.startsWith('/_linkgo/files/file/')?originalName(response):undefined
+    if(canRestoreFile(src)&&!await matchesAsset(src,blob.type,name,await digest(blob,signal),signal)){
       throw new Error('文件校验失败')
     }
-    return blob
+    return name?new File([blob],name,{type:blob.type}):blob
   }
 }
 
-function extension(blob:Blob,label:string){
-  const known=formats[blob.type.split(';')[0]]
+function extension(blob:Blob,label:string,legacy=false){
+  const type=blob.type.split(';')[0]
+  // Reproduce an existing Obsidian reservation byte-for-byte after upgrade.
+  if(legacy)return originalFormats[type]??/\.(pdf|txt|csv|md|docx|xlsx|pptx|zip|json|mp3|mp4|wav|webm)$/i.exec(label)?.[1].toLowerCase()??'bin'
+  const known=formats[aliases[type]??type]
   if(known)return known
-  // Derive only a safe suffix from a caption. Never use it as an archive path.
-  return /\.(pdf|txt|csv|md|docx|xlsx|pptx|zip|json|mp3|mp4|wav|webm)$/i.exec(label)?.[1].toLowerCase()??'bin'
+  // An editable caption must not turn a generic download into a media
+  // player. Use only a safe suffix, never expose the private cache name.
+  const name=blob instanceof File?blob.name:label
+  return attachmentSuffix(name)??'bin'
 }
 
 // Store one slice at a time. Images and audio are already compressed.
@@ -92,14 +99,14 @@ function portableMath(source:string,tree:ReturnType<typeof markdownParser.parse>
     let replacement:string
     if(isDisplay(raw)){
       const prefix=source.slice(source.lastIndexOf('\n',start-1)+1,start)
-      if(!/^(?:[ \t]*>)*[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?$/.test(prefix)||
-        !/^[ \t]*(?:\r?\n|$)/.test(source.slice(end)))continue
-      const indent=prefix.replace(/(?:[-+*]|\d+[.)])(?=[ \t]+$)/,mark=>' '.repeat(mark.length))
+      const indent=formulaIndent(prefix)
+      if(indent===undefined||!/^[ \t]*(?:\r?\n|$)/.test(source.slice(end)))continue
       const tex=raw.slice(2,-2)
       if(!tex.trim())continue
       const newline='\n'+indent
       const open=/^[ \t]*\r?\n/.test(tex)?'':newline
-      const close=tex.endsWith(newline)||/\n[ \t]*$/.test(tex)?'':newline
+      const lastLine=/\n([> \t]*)$/.exec(tex)?.[1]
+      const close=lastLine!==undefined&&lastLine.split('>').length<=indent.split('>').length?'':newline
       replacement='$$'+open+tex+close+'$$'
     }else if(raw.startsWith('\\(')){
       const tex=raw.slice(2,-2).trim()
@@ -114,7 +121,7 @@ function portableMath(source:string,tree:ReturnType<typeof markdownParser.parse>
   return cursor?parts.join('')+source.slice(cursor):source
 }
 
-type NoteOutput={folder:string,files:Map<string,Blob>,picture:(src:string,signal:AbortSignal)=>Promise<Blob>}
+type NoteOutput={folder:string,files:Map<string,Blob>,picture:(src:string,signal:AbortSignal)=>Promise<Blob>,legacyFiles?:boolean}
 export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progress:Progress,read=fileReader(),note?:NoteOutput){
   signal.throwIfAborted()
   const {cover,images}=snapshot
@@ -122,7 +129,9 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   const original=markdownParser.parse(snapshot.source)
   const source=portableMath(snapshot.source,original)
   const title=snapshot.title.trim()
-  const base=safeName(title)
+  // Hidden entries are intentionally ignored during ZIP import. Keep the
+  // original spelling (for example .NET) in the heading, not the filename.
+  const base=safeName(title).replace(/^\./,'_.')
   const resolve=(url:string)=>{
     const src=images.get(url)??url
     return filePath(src)??src
@@ -200,7 +209,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       }
       if(image&&blob.size>pictureBytes&&!warnings.length)warnings.push('单张图片超过 24 MB')
       const stem=src===coverSrc?'cover':'file-'+index
-      const name=(note?note.folder+'/':src===coverSrc?'':'assets/')+stem+'.'+extension(blob,label)
+      const name=(note?note.folder+'/':src===coverSrc?'':'assets/')+stem+'.'+extension(blob,label,note?.legacyFiles)
       if(note)note.files.set(name,blob)
       else await zip!.add(name,blob)
       paths.set(src,name)
@@ -221,11 +230,17 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   }else parts.push(markdownHeader(snapshot.excerpt,!title))
   if(title&&!note)parts.push('# '+heading+'\n\n')
   pos=0
+  function outputPath(url:string){
+    const path=paths.get(resolve(url))
+    if(!path)return
+    const original=images.get(url)??url
+    return !note?.legacyFiles&&filePath(original)?path+assetFragment(original):path
+  }
   if(paths.size)tree.iterate({enter(node){
     if(node.name==='HTMLBlock'){
       while(pos<embedded.length&&embedded[pos].from<node.to){
         const item=embedded[pos++]
-        const path=paths.get(resolve(item.url))
+        const path=outputPath(item.url)
         if(!path)continue
         parts.push(source.slice(cursor,item.from+item.address!.from),path)
         cursor=item.from+item.address!.to
@@ -236,7 +251,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
     const url=source.slice(node.from,node.to).replace(/^<(.+)>$/,'$1')
     const parent=node.node.parent
     if((parent?.name==='Image'||parent?.name==='Link')&&linkDestination(parent)?.from!==node.from)return
-    const path=paths.get(resolve(unescapeText(url)))
+    const path=outputPath(unescapeText(url))
     if(!path)return
     const bare=standalone.get(node.from)
     if(bare){

@@ -1,6 +1,6 @@
 import {unzipSync} from 'fflate'
 import {clipboardTemplate,pastedMarkdown,clipboardImageSource} from './markdown'
-import {inspectMarkdown,relativeName} from './markdownImport'
+import {inspectMarkdown,relativeName,resolvePath} from './markdownImport'
 
 function word(data:Uint8Array,media:File[]){
   let count=0,total=0
@@ -116,22 +116,37 @@ export async function inspectDocument(file:File,selection:File[],supplements:Map
   const title=fragment.querySelector('title')?.textContent?.trim()
   const excerpt=fragment.querySelector('meta[name=description i]')?.getAttribute('content')?.trim()
   fragment.querySelectorAll('base,script,style,template,object,iframe,form,embed,noscript,link,meta,title').forEach(n=>n.remove())
+  const folder=relativeName(file).slice(0,-file.name.length)
+  // Reserve even missing external files before assigning names to data URLs.
+  // An embedded image must never satisfy a different, unresolved picture.
+  const reserved=new Set(selection.map(item=>relativeName(item).normalize('NFC')))
+  const embedded=new Map<string,string>()
+  const inline: [Element,string][]=[]
   for(const img of fragment.querySelectorAll('img')){
     const src=clipboardImageSource(img)
     if(!src)throw Error('文档含有空图片地址')
-    if(!src.startsWith('data:'))continue
+    if(/^data:/i.test(src))inline.push([img,src])
+    else if(!/^https?:\/\//i.test(src)){
+      try{reserved.add(resolvePath(file,src))}catch{/* Markdown inspection validates retained paths. */}
+    }
+  }
+  let index=0
+  for(const [img,src] of inline){
     const match=/^data:image\/(png|jpeg|gif|webp|bmp|avif);base64,([\w+/=\s]+)$/i.exec(src)
     if(!match)throw Error('不支持该内嵌图片格式')
-    const binary=atob(match[2])
-    const name='embedded-'+media.length+'.'+match[1]
-    media.push(new File([Uint8Array.from(binary,c=>c.charCodeAt(0))],name))
+    let name=embedded.get(src)
+    if(!name){
+      const binary=atob(match[2])
+      do{name='embedded-'+(index++)+'.'+match[1]}while(reserved.has(folder.normalize('NFC')+name))
+      embedded.set(src,name)
+      media.push(new File([Uint8Array.from(binary,c=>c.charCodeAt(0))],name))
+    }
     for(const attr of [...img.attributes])if(attr.name!=='alt')img.removeAttribute(attr.name)
     img.setAttribute('src',name)
   }
   const source=pastedMarkdown(template)
   if(!source.trim())throw Error('没有可导入的正文')
   const converted=new File([source],file.name.replace(/\.[^.]+$/,'.md'))
-  const folder=relativeName(file).slice(0,-file.name.length)
   if(folder){
     for(const item of [converted,...media])Object.defineProperty(item,'webkitRelativePath',{value:folder+item.name})
   }

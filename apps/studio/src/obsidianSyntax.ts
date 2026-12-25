@@ -1,5 +1,6 @@
 import {markdownParser} from './markdown'
 import {formulas} from './formulaSyntax'
+import {assetFragment} from './articleFiles'
 
 const escapeLabel=(value:string)=>value.replace(/[\\[\]*_\x60~<>|#!$&=]/g,'\\$&')
 
@@ -53,20 +54,32 @@ function replaceInProse(source:string,tokens:RegExp,replace:(match:RegExpExecArr
   return chunks.join('')+source.slice(offset)
 }
 
+// Check both delimiters in prose. A literal %% in an example must never
+// end the comment early and expose the following private text or embeds.
+function withoutComments(source:string){
+  const visible:string[]=[]
+  let start=0,hidden=false
+  for(const marker of proseMatches(source,/%%/g)){
+    if(hidden)start=marker.index+2
+    else visible.push(source.slice(start,marker.index))
+    hidden=!hidden
+  }
+  if(hidden)throw Error('笔记中有未闭合的 %% 注释，请检查后再导入')
+  return visible.join('')+source.slice(start)
+}
+
 export function convertObsidian(body:string,image:(path:string)=>string){
   let links=0
-  if(body.includes('%%'))body=replaceInProse(body,/%%(?:[\s\S]*?%%)?/g,match=>{
-    if(match[0].length<4)throw Error('笔记中有未闭合的 %% 注释，请检查后再导入')
-    return ''
-  })
+  if(body.includes('%%'))body=withoutComments(body)
   if(body.includes('[['))body=replaceInProse(body,/(!?)\[\[([^\]\n]+)\]\](?!\()/g,match=>{
     const [raw,alias]=match[2].replace(/\\\|/g,'|').split('|')
     const target=raw.trim()
     if(match[1]){
-      if(!/\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(target))
+      const path=target.replace(/(\.(?:png|jpe?g|gif|webp|bmp|avif))#.*$/i,'$1')
+      if(!/\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(path))
         throw Error('暂不支持嵌入「'+target+'」，请展开笔记或替换为图片后再导入')
       const alt=alias&&!/^\d+(?:x\d+)?$/i.test(alias)?escapeLabel(alias):''
-      return '!['+alt+']('+image(target)+')'
+      return '!['+alt+']('+image(path)+assetFragment(target.slice(path.length))+')'
     }
     // Never read linked notes or emit private vault paths as URLs.
     const [note,heading]=target.split('#')
