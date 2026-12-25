@@ -44,6 +44,8 @@ h1 { font-size: 23px; line-height: 1.5; font-weight: 620 }
 .import-summary { margin-top:18px; padding-top:16px; border-top:1px solid #e7eef5 }
 .import-summary strong { display:block; margin-bottom:4px }
 .markdown-import [role=alert] { color:#965338; font-size:13px; margin-top:10px }
+.import-summary [role=alert] > p { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 10px }
+.import-summary [role=alert] .text-action { color:#306699; padding:4px 6px; font-size:inherit }
 .markdown-import ul { max-height:150px; margin:4px 0; overflow:auto; padding:0; line-height:1.8 }
 .markdown-import li { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:32px }
 .markdown-import li button { color:#306699; flex:none; padding:4px 6px }
@@ -82,6 +84,10 @@ h2 { font-size: 18px; font-weight: 620 }
 .platform:has(input:disabled),.target label:has(input:disabled) { color:#788799;cursor:default }
 .platform small { margin-left:auto;font-size:12px }
 .platform .forum-kind { white-space:nowrap;font-size:11px;color:#607487 }
+.platform-login { color:#607487; font-size:12px; font-weight:400; white-space:nowrap }
+.platform:has(.platform-login) { height:auto; min-height:37px; padding-block:3px }
+.platform:has(.platform-login) :is(.box,img) { flex-shrink:0 }
+.platform:has(.platform-login) span:last-of-type { line-height:1.35; text-wrap:balance }
 .previous-task { display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;line-height:1.7;padding:12px 0;border-top:1px solid #e9eff5 }
 .previous-platform { display:flex;align-items:baseline;gap:12px;flex-wrap:wrap }
 .previous-platform small { font-size:12px;color:#607487 }

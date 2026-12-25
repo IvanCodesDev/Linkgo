@@ -24,5 +24,6 @@
   .account-dialog.studio-options[open] { padding:18px 15px }
   .account-row {grid-template-columns:18px minmax(0,1fr) 80px 54px; gap:6px; font-size:13px}
   .account-state {font-size:12px;gap:4px}
-  .account-filters {gap:12px}
+  .account-filters {gap:4px 10px;justify-content:space-between}
+  .studio-options .account-filters button {font-size:12px;white-space:nowrap}
 }

@@ -2,7 +2,7 @@ import {sendExtensionMessage,type Reply} from './extensionClient'
 import type {Target} from './tasks'
 
 const reasons={blocked:'平台拦截',verification:'需安全验证',timeout:'加载超时',redirect:'跳转待确认',unrecognized:'未识别账号',conflict:'状态不一致'}
-export type AccountResult={status:NonNullable<Reply['status']>,personal?:boolean,reviewable?:boolean,detail?:string,verification?:boolean}
+export type AccountResult={status:NonNullable<Reply['status']>,personal?:boolean,reviewable?:boolean,detail?:string,verification?:boolean,blocked?:boolean}
 const unknown:AccountResult={status:'unknown'}
 function status(value:unknown):AccountResult['status']{
   return value==='in'||value==='out'||value==='expired'?value:'unknown'
@@ -30,9 +30,11 @@ async function checkOne(platform:Target,signal:AbortSignal):Promise<AccountResul
       if(response.status!==503)return unknown
     }
     const reply=await sendExtensionMessage({type:'accountStatus',platform},'扩展未响应',
-      {signal,timeoutMs:8000,timeoutMessage:'检测超时'})
+      {signal,timeoutMs:platform==='51cto'||platform==='tencent'?10500:8000,timeoutMessage:'检测超时'})
     if(platform==='notion'&&reply.status&&reply.status!=='unknown')return {status:reply.status,detail:reply.status==='in'?'已连接':'未连接'}
     if(platform==='csdn'&&reply.reason==='verification')return {status:'unknown',verification:true,detail:reasons.verification}
+    if(reply.status==='unknown'&&(reply.reason==='blocked'||reply.reason==='conflict'||reply.reason==='timeout'))
+      return {...unknown,detail:reasons[reply.reason],blocked:reply.reason==='blocked',personal:platform==='feishu'}
     return {status:status(reply.status),personal:platform==='feishu'}
   }catch{return unknown}
 }
@@ -45,38 +47,58 @@ function pause(ms:number,signal:AbortSignal){
   })
 }
 
-export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Target,result:AccountResult)=>void,mode:'quick'|'return'|'review'='quick'){
+async function reviewOne(id:Target,signal:AbortSignal,manual=false):Promise<AccountResult>{
+  const result:AccountResult={status:'unknown',reviewable:true,personal:id==='feishu'}
+  try{
+    const inspect=()=>sendExtensionMessage({type:'reviewAccount',platform:id},'扩展未响应',
+      {signal,timeoutMs:21000,timeoutMessage:'检测超时'})
+    let reply=await inspect()
+    // The personal drive may load before its account menu mounts.
+    if(manual&&id==='feishu'&&reply.status==='unknown'&&reply.reason==='unrecognized'&&!signal.aborted){
+      await pause(850,signal)
+      if(signal.aborted)return result
+      reply=await inspect()
+    }
+    result.status=status(reply.status)
+    if(result.status==='unknown'&&reply.reason&&Object.hasOwn(reasons,reply.reason)){
+      result.detail=reasons[reply.reason as keyof typeof reasons]
+      if(reply.reason==='blocked'||reply.reason==='verification')result.reviewable=false
+      if(reply.reason==='verification')result.verification=true
+    }
+  }catch{result.detail='检测超时'}
+  return result
+}
+
+export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Target,result:AccountResult)=>void,
+  mode:'quick'|'dialog'|'return'|'review'='quick',onReview?:(id:Target)=>void){
   const message='未连接 LinkGo 扩展，请检查扩展是否已启用'
   const caps=await sendExtensionMessage({type:'capabilities'},message,{signal,timeoutMs:4500,timeoutMessage:message})
   if(!Array.isArray(caps.accountPlatforms))throw Error('当前扩展不支持账号检测，请更新后重新加载')
   const supported=new Set(caps.accountPlatforms)
   const reviewable=new Set(Array.isArray(caps.reviewPlatforms)?caps.reviewPlatforms:[])
   const queue=[...new Set(ids)]
+  const live=new Set<Promise<AccountResult>>()
+  const followups:Promise<void>[]=[]
+  // Keep the four quick checks moving even when both background tabs are
+  // busy. Use the extension's allowlist, not the markup of a public page.
+  async function followUp(id:Target,initial:AccountResult){
+    while(live.size>=2)await Promise.race(live)
+    if(signal.aborted)return
+    if(document.hidden){update(id,initial);return}
+    onReview?.(id)
+    const review=reviewOne(id,signal)
+    live.add(review)
+    try{
+      const result=await review
+      if(!signal.aborted)update(id,result)
+    }finally{live.delete(review)}
+  }
   async function worker(){
     while(!signal.aborted){
       const id=queue.shift()
       if(!id)return
       if(mode==='review'){
-        if(!reviewable.has(id)){update(id,unknown);continue}
-        const result:AccountResult={status:'unknown',reviewable:true,personal:id==='feishu'}
-        try{
-          const inspect=()=>sendExtensionMessage({type:'reviewAccount',platform:id},'扩展未响应',
-            {signal,timeoutMs:21000,timeoutMessage:'检测超时'})
-          let reply=await inspect()
-          // The personal drive can finish its first load without mounting
-          // the account menu. Only repeat an explicit, inconclusive review.
-          if(id==='feishu'&&reply.status==='unknown'&&reply.reason==='unrecognized'&&!signal.aborted){
-            await pause(850,signal)
-            if(signal.aborted)return
-            reply=await inspect()
-          }
-          result.status=status(reply.status)
-          if(result.status==='unknown'&&reply.reason&&Object.hasOwn(reasons,reply.reason)){
-            result.detail=reasons[reply.reason as keyof typeof reasons]
-            if(reply.reason==='blocked'||reply.reason==='verification')result.reviewable=false
-            if(reply.reason==='verification')result.verification=true
-          }
-        }catch{result.detail='检测超时'}
+        const result=reviewable.has(id)?await reviewOne(id,signal,true):unknown
         if(!signal.aborted)update(id,result)
         continue
       }
@@ -85,14 +107,20 @@ export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Ta
       // Retry just the visited platform, never the entire list or a draft.
       if(mode==='return'&&supported.has(id)){
         for(const ms of [850,1800]){
-          if(signal.aborted||result.status==='in'||result.verification)break
+          if(signal.aborted||result.status==='in'||result.verification||result.blocked)break
           await pause(ms,signal)
           if(signal.aborted)return
           result=await checkOne(id,signal)
         }
       }
-      if(!signal.aborted)update(id,{...result,reviewable:!result.verification&&reviewable.has(id)&&(id!=='feishu'||result.personal)})
+      if(signal.aborted)return
+      const canReview=result.status==='unknown'&&supported.has(id)&&reviewable.has(id)&&
+        !result.verification&&!result.blocked&&(id!=='feishu'||result.personal===true)
+      const initial={...result,reviewable:canReview}
+      if(mode==='dialog'&&canReview)followups.push(followUp(id,initial))
+      else update(id,initial)
     }
   }
   await Promise.all(Array.from({length:Math.min(mode==='review'?2:4,queue.length)},worker))
+  await Promise.all(followups)
 }

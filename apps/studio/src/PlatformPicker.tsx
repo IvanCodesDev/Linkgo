@@ -2,6 +2,7 @@ import {memo,useEffect,useRef,useState} from 'react'
 import {Check,Search} from 'lucide-react'
 import {platforms,type Draft} from './data'
 import {isTarget} from './deliveryTargets'
+import {useLoginHints} from './platformAccounts'
 
 const entries=platforms.map(([id,name,icon])=>({
   id,name,icon,available:isTarget(id),
@@ -14,6 +15,7 @@ export const PlatformPicker=memo(function PlatformPicker({targets,update}:{
   targets:string[],update:(change:Pick<Draft,'targets'>)=>void
 }){
   const [query,setQuery]=useState('')
+  const loggedOut=useLoginHints()
   const list=useRef<HTMLDivElement>(null)
   const term=query.trim().toLowerCase()
   const shown=entries.filter(item=>item.search.includes(term))
@@ -45,7 +47,8 @@ export const PlatformPicker=memo(function PlatformPicker({targets,update}:{
       <span className="box"><Check/></span><img alt="" width="18" height="18" decoding="async" data-icon={'/assets/platforms/'+icon}/><span>{name}</span>
       {!available&&<small>待接入</small>}
       {id==='obsidian'&&<small className="forum-kind">本地笔记</small>}
-      {(id==='googledev'||id==='microsoft')&&<small className="forum-kind">讨论草稿</small>}
+      {loggedOut.has(id)?<small className="platform-login">未登录</small>:
+        (id==='googledev'||id==='microsoft')&&<small className="forum-kind">讨论草稿</small>}
     </label>)}{!shown.length && <p className="muted">未找到匹配的平台</p>}</div>
   </>
 })

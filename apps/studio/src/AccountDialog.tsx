@@ -1,19 +1,18 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {RefreshCw,X} from 'lucide-react'
 import {connectNotion} from './documentAccess'
-import {platforms} from './data'
-import {targets,isTarget} from './deliveryTargets'
+import {targets} from './deliveryTargets'
+import {needsAccountLogin as needsLogin,online,pauseLoginHints,updateLoginHint} from './platformAccounts'
 import {readOpenAccounts,scanAccounts,type AccountResult} from './accountChecks'
 import type {Target} from './tasks'
 import './accounts.css'
 
-const online=platforms.flatMap(([id,name,icon])=>id!=='obsidian'&&isTarget(id)?[{id,name,icon}]:[])
 const labels={in:'已登录',out:'未登录',expired:'登录已过期',unknown:'无法确认'}
-const filters={all:'全部',login:'需登录',unknown:'无法确认'}
+const filters={all:'全部',signedIn:'已登录',login:'需登录',unknown:'无法确认'}
 type Filter=keyof typeof filters
-const needsLogin=(s?:AccountResult['status'])=>s==='out'||s==='expired'
+const empty={all:'没有可检测的账号',signedIn:'没有已登录的账号',login:'没有明确需要登录的账号',unknown:'没有待确认的账号'}
 const personal='https://my.feishu.cn/drive/home/'
-const home:Partial<Record<Target,string>>={csdn:'https://www.csdn.net/',tencent:'https://cloud.tencent.com/developer',
+const home:Partial<Record<Target,string>>={csdn:'https://mp.csdn.net/',tencent:'https://cloud.tencent.com/developer',
   zhihu:'https://www.zhihu.com/',weibo:'https://weibo.com/',
   infoq:'https://xie.infoq.cn/draftbox',bilibili:'https://member.bilibili.com/platform/home',
   netease:'https://mp.163.com/subscribe_v4/index.html',yuque:'https://www.yuque.com/dashboard'}
@@ -45,19 +44,26 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
       return next
     })
     try{
-      await scanAccounts(ids,request.signal,(id,result)=>setResults(previous=>({...previous,[id]:result})),mode)
+      await scanAccounts(ids,request.signal,(id,result)=>{
+        updateLoginHint(id,result)
+        setResults(previous=>({...previous,[id]:result}))
+      },mode==='quick'?'dialog':mode,id=>setReviewing(previous=>[...previous,id]))
       if(!request.signal.aborted)setTime(new Date().toLocaleTimeString('zh-CN',{hour12:false}))
     }catch(e){
-      if(!request.signal.aborted)setError(e instanceof Error?e.message:'无法连接扩展')
+      if(!request.signal.aborted){
+        for(const id of ids)updateLoginHint(id)
+        setError(e instanceof Error?e.message:'无法连接扩展')
+      }
     }finally{
       if(!request.signal.aborted){active.current=null;setBusy(false);setReviewing([])}
     }
   },[])
   useEffect(()=>{
     const el=dialog.current!
+    const resume=pauseLoginHints()
     el.showModal()
     void scan(all)
-    return ()=>{active.current?.abort();el.close()}
+    return ()=>{active.current?.abort();el.close();resume()}
   },[scan,all])
   useEffect(()=>{
     const pending=revisit.current
@@ -93,6 +99,7 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
               if(updates[id]?.status==='in')confirm.push(id)
               delete updates[id]
             }
+            for(const id of unresolved)if(updates[id])updateLoginHint(id,updates[id])
             setResults(previous=>({...previous,...updates}))
             setTime(new Date().toLocaleTimeString('zh-CN',{hour12:false}))
             if(confirm.length)void scan(confirm,'return')
@@ -109,10 +116,12 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
       document.removeEventListener('visibilitychange',refresh)
     }
   },[scan,all])
-  const groups={all:rows,login:rows.filter(r=>needsLogin(results[r.id]?.status)),
+  const groups={all:rows,signedIn:rows.filter(r=>results[r.id]?.status==='in'),
+    login:rows.filter(r=>needsLogin(results[r.id]?.status)),
     unknown:rows.filter(r=>results[r.id]?.status==='unknown'||(!results[r.id]&&reviewing.includes(r.id)))}
   const pendingReview=groups.unknown.filter(row=>results[row.id]?.reviewable).map(row=>row.id)
   const done=Object.keys(results).length
+  const live=reviewing.some(id=>!results[id])
   return <dialog ref={dialog} className="studio-options account-dialog" aria-labelledby="account-heading" onCancel={close}>
     <div className="modal-head"><h2 id="account-heading">{scope?'已选平台账号':'账号状态'}</h2>
       <button aria-label="关闭账号状态" onClick={close}><X/></button></div>
@@ -126,26 +135,27 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
         {groups[filter].map(({id,name,icon})=>{
           const result=results[id],state=result?.status
           const verify=id==='csdn'&&result?.verification
-          const login=needsLogin(state)||id==='csdn'&&state==='unknown'&&!verify
-          const href=result?.personal?personal:login&&id!=='huaweidev'?targets[id].login:home[id]??targets[id].editor
+          const login=needsLogin(state)
+          const href=result?.personal?personal:verify?'https://www.csdn.net/':login&&id!=='huaweidev'?targets[id].login:home[id]??targets[id].editor
           return <div className="account-row" key={id}>
             <img src={'/assets/platforms/'+icon} alt="" width="18" height="18"/>
             <span>{name}</span>
-            <span className="account-state" data-state={state}>{result?.detail??(state?labels[state]:'检测中')}</span>
+            <span className="account-state" data-state={state}>{result?.detail??(state?labels[state]:reviewing.includes(id)?'复查中':'检测中')}</span>
             <div>{id==='notion'&&state&&!busy?<button onClick={()=>{revisit.current.add(id);void connectNotion().catch(e=>setError(e.message))}}>{state==='in'?'管理连接':'去连接'}</button>:state&&state!=='in'&&!busy&&<a href={href} target="_blank" rel="noopener"
               onClick={()=>revisit.current.add(id)} aria-label={(verify?'验证':login?'登录':'打开')+name}>
               {verify?'去验证':login?'去登录':'打开平台'}</a>}</div>
           </div>
         })}
-        {!groups[filter].length&&<p>{busy?'正在检测…':filter==='login'?'没有明确需要登录的账号':'没有待确认的账号'}</p>}
+        {!groups[filter].length&&<p>{busy?'正在检测…':empty[filter]}</p>}
       </div>
+      {live&&<p className="account-tip">正在自动复查未确认的账号，检查后会关闭临时标签页。</p>}
       {!busy&&groups.unknown.length>0&&<p className="account-tip">{pendingReview.length
-        ?'后台复查会临时打开未确认平台的标签页，检查后自动关闭。'
+        ?'仍未确认的账号可以再次后台复查，或打开平台查看。'
         :'可打开平台并保留标签页，返回后会自动复查。'}</p>}
     </>}
     <div className="account-foot">
-      <span role="status">{reviewing.length?'后台复查 '+reviewing.filter(id=>results[id]).length+' / '+reviewing.length:
-        busy?'已检测 '+done+' / '+all.length:error?'':time+' · 已登录 '+rows.filter(r=>results[r.id]?.status==='in').length+' 个'}</span>
+      <span role="status">{live?'后台复查 '+reviewing.filter(id=>results[id]).length+' / '+reviewing.length:
+        busy?'已检测 '+done+' / '+all.length:error?'':time+' · 已登录 '+groups.signedIn.length+' 个'}</span>
       {!busy&&!error&&pendingReview.length>0&&<button className="account-review" onClick={()=>void scan(pendingReview,'review')}>后台复查（{pendingReview.length}）</button>}
       <button className="action-btn" disabled={busy} onClick={()=>{revisit.current.clear();void scan(all)}}><RefreshCw/>重新检测</button>
     </div>
