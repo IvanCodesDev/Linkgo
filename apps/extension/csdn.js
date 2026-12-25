@@ -123,7 +123,15 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
     for(let i=0;i<6;i++){
       await sleep(600)
       const proof={id,title,bodyDigest:digest,excerpt}
-      const check=await run('verify',proof)
+      // The editor client can briefly disappear while the tab reloads.
+      // Spend the existing read budget on the pinned ID, never replay save.
+      let check
+      try{check=await run('verify',proof)}
+      catch(error){
+        if(error.message!=='CSDN 写作服务未就绪')throw error
+        if(i===5)throw Error('CSDN 已返回编号，读取草稿超时，请核对草稿箱')
+        continue
+      }
       if(!check.verified)continue
       const url=editor+'?articleId='+id
       if(!check.excerptMismatch)return {url}

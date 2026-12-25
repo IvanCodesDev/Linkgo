@@ -3,6 +3,7 @@ import test from 'node:test'
 import {baijiahaoPage,baijiahaoDraft,draftCards} from '../extension/baijiahaoDraft.js'
 import {startDelivery,deliveryStatus} from '../extension/deliveryJobs.js'
 import {baijiahaoCandidate} from '../extension/draftLinks.mjs'
+import {imageDigest} from '../extension/uploadCache.js'
 
 const writer='https://baijiahao.baidu.com/builder/rc/edit?type=news'
 const article={title:'百家号测试稿',html:'<h2>第二节</h2><pre>const ok = true</pre>',assets:[]}
@@ -302,6 +303,56 @@ test('read-only recovery opens only the saved article and performs no uploads or
   assert.deepEqual(result,{url})
   assert.deepEqual(opened,[{url,active:false}])
   assert.deepEqual(actions,['verify'])
+})
+
+for(const scenario of ['transient','switched','denied','outage']){
+  test('Baijiahao read-only identity check on a numbered draft: '+scenario,async t=>{
+    const owner=await imageDigest('baijiahao:42')
+    const id='1885257894128000012',url=writer+'&article_id='+id
+    const actions=[]
+    t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+    globalThis.chrome={
+      storage:{local:{get:async k=>({[k]:owner})}},
+      tabs:{query:async()=>[],create:async opts=>{assert.equal(opts.url,url);return {id:1}},
+        get:async()=>({status:'complete',url}),remove:async()=>{}},
+      scripting:{executeScript:async({args:[action,payload]})=>{
+        actions.push(action)
+        if(action==='verify')return [{result:{ready:true}}]
+        assert.equal(action,'session')
+        assert.equal(payload.readOnly,true)
+        if(scenario==='denied')return [{result:{error:'百家号请求失败（HTTP 403）'}}]
+        if(actions.length===1||scenario==='outage')return [{result:{error:'百家号请求失败（HTTP 504）'}}]
+        return [{result:{account:scenario==='switched'?'99':'42'}}]
+      }}
+    }
+    t.after(()=>delete globalThis.chrome)
+    const result=await baijiahaoDraft({...article,receiptId:id,taskId:'read',verifyOnly:true},()=>{})
+    assert.equal(result.url,url)
+    if(scenario==='transient')assert.deepEqual(result,{url})
+    else assert.match(result.verificationWarning,scenario==='switched'?/账号已切换/:scenario==='denied'?/403/:/504/)
+    assert.deepEqual(actions,scenario==='denied'?['session']:scenario==='transient'?['session','session','verify']:['session','session'])
+  })
+}
+
+test('a hidden existing Baijiahao editor can recover in a fresh read-only tab without closing the original',async t=>{
+  const id='1885257894128000013',url=writer+'&article_id='+id
+  const closed=[],opened=[]
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  globalThis.chrome={
+    tabs:{query:async()=>[{id:1,url}],create:async opts=>{opened.push(opts);return {id:2}},
+      get:async()=>({status:'complete',url}),remove:async i=>closed.push(i)},
+    scripting:{executeScript:async({target,args:[action,payload]})=>{
+      assert.equal(action,'verify')
+      assert.equal(payload.id,id)
+      assert.equal(payload.existing,target.tabId===1)
+      return [{result:target.tabId===1?{hiddenTitle:true,pending:'后台未加载标题栏'}:{ready:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const result=await baijiahaoDraft({...article,receiptId:id,verifyOnly:true},()=>{})
+  assert.deepEqual(result,{url})
+  assert.deepEqual(opened,[{url,active:false}])
+  assert.deepEqual(closed,[2])
 })
 
 test('reads an editable body inside an unnamed iframe and detects a flattened heading',async t=>{

@@ -1,7 +1,7 @@
 import {AwsClient} from './vendor/aws4fetch.js'
 import {imageData} from './imageData.js'
 import {uploadImageX} from './imageX.js'
-import {withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,withDraftTab} from './draftTabs.js'
 import {bindDraftAccount} from './uploadCache.js'
 
 const site='https://developer.volcengine.com'
@@ -53,7 +53,7 @@ async function api(tab,stage,path,data){
     if(status===401)throw new Error(login)
     if(response?.result){
       result=response.result
-      if(result.err_no===401||result.code===401)throw new Error(login)
+      if(Number(result.err_no)===401||Number(result.code)===401)throw new Error(login)
       // Some endpoints report a gateway failure inside a successful HTTP
       // response. Treat that like HTTP 5xx for reads only. Never replay a save.
       const code=Number(result.err_no??result.code)
@@ -77,10 +77,21 @@ async function api(tab,stage,path,data){
   return result.data
 }
 
-async function account(tab){
+async function account(tab,initial=false){
   let user
   try{
-    user=await api(tab,'检查登录状态','/api/fe/v1/user')
+    // A newly opened writer can answer as a guest before SSO settles.
+    // Only retry this initial read. Never retry the write or switch users
+    // between upload and save.
+    for(const delay of initial?[0,900,2100]:[0]){
+      if(delay)await new Promise(resolve=>setTimeout(resolve,delay))
+      try{user=await api(tab,'检查登录状态','/api/fe/v1/user')}
+      catch(error){
+        if(error.message!==login)throw error
+        user={user_id:0}
+      }
+      if(validId(String(user?.user_id)))return String(user.user_id)
+    }
   }catch(error){
     // A signed-out SPA may return 500 before redirecting. Keep the service
     // error if the editor remains on-site. This never replays a write.
@@ -88,18 +99,19 @@ async function account(tab){
       for(let i=0;i<8;i++){
         const page=await chrome.tabs.get(tab.id).catch(()=>null)
         if(!page)break
-        if(loginRedirect(page)||(!page.url&&!page.pendingUrl&&page.status==='complete'))throw new Error(login)
+        if(i===7&&loginRedirect(page))throw new Error(login)
         await new Promise(resolve=>setTimeout(resolve,500))
       }
     }
     throw error
   }
-  if(!user?.user_id||user.user_id==='0')throw new Error(login)
-  return String(user.user_id)
+  if(String(user?.user_id)==='0')throw new Error(login)
+  throw new Error('火山引擎社区未返回有效账号，暂未提交，请稍后重试')
 }
 
 function loginRedirect(page){
-  return [page.pendingUrl,page.url].some(address=>address&&/^https:\/\/signin\.volcengine\.com\/auth\/login(?:[/?#]|$)/.test(address))
+  const address=page.pendingUrl||page.url||''
+  return /^https:\/\/(?:signin\.volcengine\.com\/auth\/login|developer\.volcengine\.com\/(?:signin|login))(?:[/?#]|$)/.test(address)
 }
 
 async function getClient(tab){
@@ -187,24 +199,31 @@ export async function volcengineDraft(message,report){
   report(34,'检查火山引擎登录状态')
   const writer=site+'/articles/draft'
   return withDraftTab(writer,async tab=>{
+    let signInPolls=0
     for(let i=0;i<120;i++){
       await new Promise(resolve=>setTimeout(resolve,300))
       const page=await chrome.tabs.get(tab.id)
-      if(loginRedirect(page))throw new Error(login)
-      if(page.pendingUrl||page.url==='about:blank')continue
-      if(!page.url)throw new Error(login)
+      // A sign-in handoff may immediately return to the writer. Chrome
+      // can also omit the URL while a cross-origin page is committing.
+      if(loginRedirect(page)){
+        if(++signInPolls>=16)throw new Error(login)
+        continue
+      }
+      signInPolls=0
+      if(!page.url||page.pendingUrl||page.url==='about:blank')continue
       const current=new URL(page.url)
-      if(current.origin!==site||/^\/(signin|login)(\/|$)/.test(current.pathname))throw new Error(login)
+      if(current.origin!==site)throw new Error(login)
       // Tracking query parameters and slow secondary assets are irrelevant
       // to same-origin requests. Never use a different article's editor.
-      if(/^\/articles\/draft\/?$/.test(current.pathname))return distribute(tab,message,title,report)
+      if(/^\/articles\/draft\/?$/.test(current.pathname)&&await draftDocumentReady(tab.id,page,site))
+        return distribute(tab,message,title,report)
     }
     throw new Error('火山引擎写作页未就绪')
   })
 }
 
 async function distribute(tab,message,title,report){
-  const user=await account(tab)
+  const user=await account(tab,true)
   await bindDraftAccount('volcengine',message.taskId,user,message.verifyOnly)
   const key='volcengine-draft:'+user+':'+message.taskId
   const saved=(await chrome.storage.local.get(key))[key]

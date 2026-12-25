@@ -59,7 +59,8 @@ for(const [platform,deliver,url] of platforms){
       assert.equal(records[key].receiptId,id)
       assert.equal(payload.id,id)
       assert.equal(payload.excerpt,excerpt)
-      if(++reads<3)throw Error('interrupted')
+      reads++
+      if(opens.length<3)throw Error('interrupted')
       return {verified:true,excerptMismatch:true}
     })
     async function run(attempt,options){
@@ -81,7 +82,7 @@ for(const [platform,deliver,url] of platforms){
     assert.equal(records[key].bodyDigest,undefined)
     assert.equal(calls.filter(action=>action==='save').length,1)
     assert.equal(calls.filter(action=>action==='upload'||action==='image').length,0)
-    assert.equal(reads,3)
+    assert.equal(reads,platform==='csdn'?13:3)
     if(platform==='huawei')assert.deepEqual(opens.slice(1),[url,url])
     assert.equal(tabs.size,0)
   })
@@ -159,6 +160,22 @@ test('legacy port and one-shot delivery share modern Huawei and CSDN receipts, i
     assert.equal(actions.filter(action=>action==='save').length,1)
     assert.equal(tabs.size,0)
   }
+})
+
+test('CSDN recovers a transient read failure on the original saved article',async t=>{
+  const calls=[]
+  fixture(t,(func,action,payload)=>{
+    calls.push(action)
+    if(action==='ready')return {ready:true}
+    if(action==='save')return {id}
+    assert.equal(payload.id,id)
+    if(calls.length===3)throw Error('Frame removed')
+    if(calls.length===4)return {error:'CSDN 写作服务未就绪'}
+    return {verified:true}
+  })
+  const result=await csdnDraft({taskId:'transient',title,excerpt,markdown:body,html:'<p>原文</p>'},()=>{})
+  assert.deepEqual(result,{url:platforms[0][2]})
+  assert.deepEqual(calls,['ready','save','verify','verify','verify'])
 })
 
 for(const outcome of ['matches','still different','lost response','changed body']){

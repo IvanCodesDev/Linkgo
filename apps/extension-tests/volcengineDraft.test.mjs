@@ -38,6 +38,10 @@ function setup(t){
       async remove(key){delete state.storage[key]}
     }},
     scripting:{async executeScript({func,args}){
+      if(args.length===1&&args[0]===location.href){
+        globalThis.document={readyState:'interactive',body:{}}
+        try{return [{result:func(...args)}]}finally{delete globalThis.document}
+      }
       assert.equal(func,communityRequest)
       return [{result:await func(...args)}]
     }}
@@ -49,6 +53,7 @@ function setup(t){
     if(u.origin===site)assert.equal(init.credentials,'same-origin')
     if(u.pathname==='/api/fe/v1/user'){
       state.checks=(state.checks||0)+1
+      if(state.sessions?.length)return state.sessions.shift()
       if(state.checks<=state.unavailable)return Response.json({err_no:500})
       return state.loggedOut?Response.json({err_no:401}):ok({user_id:state.user||'42'})
     }
@@ -113,6 +118,30 @@ test('a different saved summary retains the verified Volcengine draft without an
   assert.equal(result.excerptMismatch,true)
   assert.equal(result.url,url)
   assert.equal(s.creates,1)
+})
+
+test('Volcengine lets SSO return to the writer and retries only the initial guest reads',async t=>{
+  const s=setup(t)
+  const pages=[{url:editor,pendingUrl:'https://signin.volcengine.com/auth/login'},
+    {status:'complete'},{url:site+'/signin/login',status:'complete'}]
+  chrome.tabs.get=async()=>pages.shift()??{url:editor,status:'complete'}
+  s.sessions=[new Response(null,{status:401}),Response.json({err_no:0,data:{user_id:0}})]
+  assert.equal((await s.run()).url,url)
+  assert.equal(s.checks,4)
+  assert.equal(s.creates,1)
+  assert.equal(s.puts,2)
+})
+
+test('Volcengine does not turn missing identity into a login loop or retry the pre-save guard',async t=>{
+  const s=setup(t)
+  const session=user_id=>Response.json({err_no:0,data:{user_id}})
+  s.sessions=[session(),session(),session()]
+  await assert.rejects(s.run(),/未返回有效账号/)
+  assert.equal(s.grants,0)
+  s.sessions=[session('42'),session('0'),session('42')]
+  await assert.rejects(s.run(),/请登录火山引擎/)
+  assert.equal(s.sessions.length,1)
+  assert.equal(s.creates,0)
 })
 
 test('Volcengine identifies a delayed official sign-in redirect after a 500 without creating a draft',async t=>{

@@ -542,7 +542,7 @@ export async function baijiahaoDraft(message,report,checkpoint){
   async function readBack(id,existing,strict=false,compare=false){
     // Some hidden editors never mount their title. Only restart a read
     // that has never seen the field. Preserve a slow upload or mismatch.
-    const canReopen=!existing&&!compare&&!message.openOnly&&!message.waitForCandidate
+    const canReopen=(!existing||!strict)&&!compare&&!message.openOnly&&!message.waitForCandidate
     try{return await inspectEditor(id,existing,strict,compare,canReopen)}
     catch(error){
       if(!canReopen||!error.hiddenTitle)throw error
@@ -552,7 +552,16 @@ export async function baijiahaoDraft(message,report,checkpoint){
   }
   async function inspectEditor(id,existing,strict,compare,canReopen){
     return inEditor(address(id),async run=>{
-      if(message.verifyOnly||strict||!canReopen)await verifyDraftAccount('baijiahao',message.taskId,async()=>(await run('session',{readOnly:true})).account)
+      if(message.verifyOnly||strict||!canReopen)await verifyDraftAccount('baijiahao',message.taskId,async()=>{
+        try{return (await run('session',{readOnly:true})).account}
+        catch(error){
+          // Only retry a transient failure of the read-only identity GET.
+          // A save timeout still follows the draft lookup path.
+          if(!/^百家号请求失败（HTTP (502|503|504)）$/.test(error.message))throw error
+          await new Promise(resolve=>setTimeout(resolve,800))
+          return (await run('session',{readOnly:true})).account
+        }
+      })
       const expected=numbered&&(message.verifyOnly||strict)?await run('layout',{html:original}):html
       let pending='未读取到草稿内容'
       const checkOpenDraft=!!existing&&strict&&hint===id
