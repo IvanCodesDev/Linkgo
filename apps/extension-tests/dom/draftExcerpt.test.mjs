@@ -409,6 +409,56 @@ test('a subtitle or image title does not hide the summary, and cannot become the
   for(const {doc} of [other,ambiguous,body])assert.equal(doc.querySelector('textarea').value,'')
 })
 
+test('labelled article titles support both summary fill and readback without confusing a title hint for a second editor',async t=>{
+  for(const marker of ['<label for="headline">文章标题</label>','<span id="heading">作品标题（必填）</span>']){
+    const {w,doc,write,wait}=page(t,marker+'<textarea placeholder="请输入文章摘要，请勿重复标题"></textarea>')
+    const heading=doc.querySelector('input')
+    heading.removeAttribute('placeholder')
+    heading.id='headline'
+    if(marker.includes('span'))heading.setAttribute('aria-labelledby','heading')
+    write()
+    await wait()
+    const field=doc.querySelector('textarea')
+    assert.equal(field.value,excerpt)
+    const verify=w.eval('('+watchExcerpt.toString()+')')
+    w.setTimeout=fn=>queueMicrotask(fn)
+    assert.equal((await verify(url,title,excerpt,'verify'))?.matches,true)
+    heading.value='其他稿件'
+    assert.equal(await verify(url,title,excerpt,'verify'),undefined)
+  }
+})
+
+test('a second labelled title, native body field or author form cannot receive the article summary',async t=>{
+  const cases=[
+    '<label for="other">文章标题</label><input id="other"><textarea name="summary"></textarea>',
+    '<label for="other">文章标题</label><input id="other" aria-label="必填"><textarea name="summary"></textarea>',
+    '<textarea name="summary" placeholder="请输入文章内容"></textarea>',
+    '<div class="ProseMirror"><textarea placeholder="文章摘要"></textarea></div>',
+    '<textarea name="summary" aria-labelledby="bio"></textarea><label id="bio">作者简介</label>'
+  ].map(html=>page(t,html))
+  for(const p of cases)p.write()
+  await cases[0].wait()
+  for(const {doc} of cases)assert.equal(doc.querySelector('textarea').value,'',doc.body.innerHTML)
+})
+
+test('a checkbox labelled 文章标题 is not a second editor',async t=>{
+  const {doc,write,wait}=page(t,'<label><input type="checkbox">文章标题</label><textarea name="summary"></textarea>')
+  write()
+  await wait()
+  assert.equal(doc.querySelector('textarea').value,excerpt)
+})
+
+test('a summary mounted by changing an existing label text node or field ID is filled once',async t=>{
+  const label=page(t,'<label for="brief">准备中</label><textarea id="brief"></textarea>')
+  const field=page(t,'<textarea></textarea>')
+  for(const p of [label,field])p.write()
+  await label.wait()
+  label.doc.querySelector('label').firstChild.data='文章简介'
+  field.doc.querySelector('textarea').id='summary'
+  await label.wait()
+  for(const p of [label,field])assert.equal(p.doc.querySelector('textarea').value,excerpt)
+})
+
 test('late property-only title hydration fills once, without overwriting a simultaneous user edit',async t=>{
   const late=page(t,'<textarea name="summary"></textarea>',false)
   const edited=page(t,'<textarea name="summary"></textarea>',false)

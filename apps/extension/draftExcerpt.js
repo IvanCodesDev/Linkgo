@@ -21,9 +21,29 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     const referenced=(el.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>id&&document.getElementById(id)?.textContent)
     return [el.getAttribute('aria-label'),...referenced].join(' ')
   }
+  function nativeLabel(el){
+    if(!el.id&&!el.closest('label'))return ''
+    return Array.from(el.labels||[],label=>label.textContent).join(' ')
+  }
+  const controls='textarea,input,'+editable
+  // A settings form can use a real label instead of a placeholder. Apply
+  // the same title evidence to the initial write, late mount and readback.
+  function titleControl(el){
+    if(!el.matches(controls)||el.tagName==='INPUT'&&el.type!=='text')return false
+    if([accessibleLabel(el),nativeLabel(el)].some(label=>
+      /^[*＊]?\s*(?:文章|作品|图文|稿件)?标题\s*(?:[（(]必填[）)])?\s*[：:]?$/.test(label.trim())))return true
+    if(!el.matches(headings))return false
+    // “请输入文章摘要，请勿重复标题” describes the summary, not a second title.
+    const hint=el.placeholder||el.getAttribute('data-placeholder')||''
+    return el.matches('#title,[name=title],.title-input input,input.title-input,input.article-title,input.article-bar__title')||
+      !/^(?:请)?(?:输入|填写)?(?:文章|作品|内容|图文)?(?:摘要|简介|提要|简述)[，,。；;（(\s]/.test(hint.trim())
+  }
   function auxiliaryTitle(el){
     return /副标题|小标题|图片标题|视频标题|链接标题|章节标题|搜索.*标题/.test(
-      [el.placeholder,el.getAttribute('data-placeholder'),accessibleLabel(el)].join(' '))
+      [el.placeholder,el.getAttribute('data-placeholder'),accessibleLabel(el),nativeLabel(el)].join(' '))
+  }
+  function titleFields(){
+    return [...document.querySelectorAll(controls)].filter(el=>titleControl(el)&&!auxiliaryTitle(el))
   }
   function articleDialog(el){
     const dialog=el.closest(dialogSelector)
@@ -37,13 +57,13 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     if(plain){
       // Never treat the article canvas or its nested widgets as metadata,
       // even when the article itself contains the words "文章简介".
-      if(!el.matches('div,span,p')||el.closest('.ProseMirror,.tiptap,.ql-editor,.public-DraftEditor-content,pre,code')||
+      if(!el.matches('div,span,p')||
         el.querySelector('[contenteditable],input,textarea,button,img,video,svg,iframe,[role=button]'))return false
     }else if(!el.matches('textarea,input:not([type]),input[type=text]'))return false
-    if(el.matches(':disabled')||el.closest('[aria-readonly=true],[aria-disabled=true],.CodeMirror,.cm-editor')||el.readOnly||
-      el.parentElement?.closest(editable)||el.matches(headings)||
+    if(el.matches(':disabled')||el.closest('[aria-readonly=true],[aria-disabled=true],.CodeMirror,.cm-editor,.ProseMirror,.tiptap,.ql-editor,.public-DraftEditor-content,pre,code')||el.readOnly||
+      el.parentElement?.closest(editable)||titleControl(el)||
       [el.name,el.id].some(key=>/^(?:body|content|markdown|editor|comment|bio|signature|(?:user|author|profile|collection)[_-]?(?:intro|bio|description|summary|excerpt))$/i.test(key)))return false
-    const labels=Array.from(el.labels||[],label=>label.textContent).join(' ')
+    const labels=nativeLabel(el)
     const group=el.closest('.el-form-item,.ant-form-item,.arco-form-item,.byte-form-item,.form-item,.summary-box,.ivu-form-item')
     // A publisher can render a label next to the input without a "for" link.
     // Never borrow another control's label or search the entire settings panel.
@@ -57,7 +77,7 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     const scopedLabel=location.origin==='https://creator.douyin.com'&&
       location.pathname==='/creator-micro/content/post/article'?
       label.replaceAll('添加内容摘要或文章精彩部分吸引用户阅读','文章摘要'):label
-    if(otherForm.test(scopedLabel)||/撰写正文|文章正文|正文编辑|写作区域/.test(label)||
+    if(otherForm.test(scopedLabel)||/撰写正文|文章正文|正文编辑|写作区域|(?:输入|填写|撰写)文章内容/.test(label)||
       plain&&/正文|文章内容/.test(label)||el.closest(dialogSelector)&&!articleDialog(el))return false
     if(plain)return /(?:文章|作品|长文|图文|内容)(?:摘要|简介|提要|简述)/.test(label)||
       (articleDialog(el)||el.matches('[role=textbox]'))&&/摘要|简介|内容提要/.test(label)
@@ -65,7 +85,7 @@ export function watchExcerpt(address,title,excerpt,mode,review){
       /^(?:article[_-]?)?(?:summary|abstract|excerpt|digest|brief[_-]?content|abstractContent)$/i.test(el.name||el.id)
   }
   function locate(){
-    const allTitles=[...document.querySelectorAll(headings)].filter(el=>!auxiliaryTitle(el))
+    const allTitles=titleFields()
     const titles=allTitles.filter(visible)
     // Modal libraries hide the still-mounted article from assistive technology.
     // Only trust that background title for an identified article settings panel.
@@ -76,7 +96,7 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     const heading=background?allTitles[0]:titles[0]
     if(!heading||!text(heading))return
     if(text(heading)!==title.trim())return null
-    const fields=[...document.querySelectorAll('textarea,input,'+editable)].filter(el=>isSummary(el)&&visible(el))
+    const fields=[...document.querySelectorAll(controls)].filter(el=>isSummary(el)&&visible(el))
     if(fields.length>1)return null
     if(fields.length===1&&(!background||articleDialog(fields[0])))return fields[0]
   }
@@ -132,10 +152,10 @@ export function watchExcerpt(address,title,excerpt,mode,review){
   if(typeof mode!=='boolean')return
   // Only a writer that was blank before this transaction can have a generated
   // prefix replaced. Never attempt this on a reopened or restored draft.
-  const initialField=fresh?Array.from(document.querySelectorAll('textarea,input,'+editable)).filter(isSummary):[]
+  const initialField=fresh?Array.from(document.querySelectorAll(controls)).filter(isSummary):[]
   const richBody='.ProseMirror[contenteditable=true],.ql-editor[contenteditable=true],.public-DraftEditor-content[contenteditable=true],.tiptap[contenteditable=true]'
   const wasBlank=fresh&&initialField.length<=1&&initialField.every(el=>!text(el))&&
-    Array.from(document.querySelectorAll(headings+','+richBody)).every(el=>!text(el))
+    [...titleFields(),...document.querySelectorAll(richBody)].every(el=>!text(el))
   function automaticPrefix(field){
     if(!wasBlank||!field.matches('textarea,input')||field.contains(document.activeElement))return ''
     const value=text(field)
@@ -240,16 +260,21 @@ export function watchExcerpt(address,title,excerpt,mode,review){
     const target=event.target
     if(!target.matches)return
     const el=target.closest(editable)||target
-    const heading=el.matches(headings)&&!auxiliaryTitle(el)
+    const heading=titleControl(el)&&!auxiliaryTitle(el)
     if(event.isTrusted&&(heading||isSummary(el)))return stop()
     if(event.type==='input'&&!event.isTrusted&&heading&&text(el)===title.trim()){
       receivedTitle=true
       schedule()
     }
   }
-  const observer=new MutationObserver(schedule)
-  observer.observe(document.documentElement,{subtree:true,childList:true,attributes:true,
-    attributeFilter:['hidden','inert','aria-hidden','style','class','placeholder','disabled','readonly','aria-disabled','aria-readonly','aria-label','aria-labelledby','role','open','name','maxlength','data-maxlength','data-placeholder','aria-placeholder','contenteditable']})
+  const observer=new MutationObserver(records=>{
+    // Ignore ordinary typing in rich article bodies while waiting for a
+    // settings label to appear. The form itself is checked again on write.
+    if(records.some(record=>record.type!=='characterData'||
+      !record.target.parentElement?.closest('.CodeMirror,.cm-editor,.ProseMirror,.tiptap,.ql-editor,.public-DraftEditor-content')))schedule()
+  })
+  observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,
+    attributeFilter:['hidden','inert','aria-hidden','style','class','placeholder','disabled','readonly','aria-disabled','aria-readonly','aria-label','aria-labelledby','role','open','name','id','for','type','maxlength','data-maxlength','data-placeholder','aria-placeholder','contenteditable']})
   document.addEventListener('input',onInput,true)
   document.addEventListener('beforeinput',onInput,true)
   window.addEventListener('pagehide',stop)
