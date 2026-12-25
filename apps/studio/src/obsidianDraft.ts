@@ -8,7 +8,7 @@ import type {Draft} from './data'
 import type {DeliveryProgress} from './deliveryProgress'
 
 type Progress=(value:DeliveryProgress)=>void
-type Plan={name:string,hash:string,pipeTables?:true}
+type Plan={name:string,hash:string,assetHash?:string,pipeTables?:true,assetPaths?:2}
 type Directory=FileSystemDirectoryHandle
 const conflict='目标文件已变化，已停止写入。请检查仓库中的笔记和附件。'
 
@@ -78,8 +78,17 @@ export async function saveObsidian(article:Draft,taskId:string,progress:Progress
     }
   }
   const {blob}=await exportMarkdown({...source,title:article.title,excerpt:article.excerpt,cover:article.cover},
-    new AbortController().signal,label=>progress({percent:20,label}),undefined,{folder,files,picture:readRemote})
+    new AbortController().signal,label=>progress({percent:20,label}),undefined,
+    {folder,files,picture:readRemote,legacyFiles:!!plan&&!plan.assetPaths})
   const hash=await digest(blob)
+  // A changed image can still produce the exact same Markdown path. Bind
+  // retries to all original bytes, including files not yet written on disk.
+  const checksums=new Map<string,string>()
+  for(const [path,data] of files){
+    progress({percent:25+Math.floor(10*checksums.size/files.size),label:'核对附件 '+(checksums.size+1)+' / '+files.size})
+    checksums.set(path,await digest(data))
+  }
+  const assetHash=files.size?await digest(new Blob([JSON.stringify([...checksums])])):undefined
   const base=safeName(article.title.replace(/[#^[\]]/g,'_')).replace(/^\./,'_')
   // Serialize name selection and creation across Studio tabs. The reservation
   // survives reloads. A retry only accepts byte-identical existing files.
@@ -89,16 +98,18 @@ export async function saveObsidian(article:Draft,taskId:string,progress:Progress
     const dir=await root.getDirectoryHandle('LinkGo',{create:true})
     const prior=await vaultRecord<Plan>(key)
     if(prior&&prior.hash!==hash)throw Error(conflict)
+    if(prior?.assetHash&&prior.assetHash!==assetHash)
+      throw Error('附件或封面内容已变化，已停止写入。请恢复原文件，或用新内容重新分发。')
     const name=prior?.name??await newName(dir,base)
     const url=obsidianLink(root.name,'LinkGo/'+name)
-    if(!prior)await vaultRecord(key,{name,hash,pipeTables:true})
+    if(!prior)await vaultRecord(key,{name,hash,assetHash,pipeTables:true,assetPaths:2})
     if(files.size){
       const assets=await dir.getDirectoryHandle('assets',{create:true})
       const output=await assets.getDirectoryHandle(taskId,{create:true})
       let index=0
       for(const [path,data] of files){
         progress({percent:35+Math.floor(55*index/files.size),label:'保存附件 '+(++index)+' / '+files.size})
-        await writeFile(output,path.slice(folder.length+1),data,await digest(data),!!prior)
+        await writeFile(output,path.slice(folder.length+1),data,checksums.get(path)!,!!prior)
       }
     }
     progress({percent:94,label:'写入并核对笔记'})

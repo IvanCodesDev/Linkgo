@@ -16,11 +16,13 @@ function sessionLocks(){
   catch{return undefined}
 }
 
-// Only one window prepares a particular destination. Never queue a second
-// send behind it. IndexedDB still arbitrates the final handoff on all browsers.
+// Only one window prepares a particular destination. IndexedDB arbitrates
+// the final extension handoff even when Web Locks are unavailable.
 export async function withDeliverySession<T>(id:string,platform:Target,attempt:string,
   work:(publish:(progress:DeliveryProgress)=>void)=>Promise<T>):Promise<T|undefined>{
   const locks=sessionLocks()
+  const lockError='浏览器无法锁定 Obsidian 写入任务，请在支持本地仓库的桌面浏览器中重试。'
+  if(!locks&&platform==='obsidian')throw Error(lockError)
   if(!locks)return work(()=>{})
   let entered=false
   async function run(lock:Lock|null){
@@ -50,6 +52,16 @@ export async function withDeliverySession<T>(id:string,platform:Target,attempt:s
     // Restricted contexts may expose the API but deny the request.
     // Never replay a callback that has already started.
     if(entered)throw error
+    // A local write stays resumable until its receipt commits. Without this
+    // lock a second tab could miss the released filename reservation and
+    // create another note. A queued fallback rechecks IndexedDB before I/O.
+    if(platform==='obsidian'){
+      try{return await locks.request(lockName(id,platform),run)}
+      catch(reason){
+        if(entered)throw reason
+        throw Error(lockError)
+      }
+    }
     return work(()=>{})
   }
 }

@@ -15,11 +15,11 @@ const dom=new JSDOM('',{url:'http://127.0.0.1:5176/'})
 after(()=>{hooks.deregister();dom.window.close()})
 for(const key of ['window','document','location','CustomEvent','Node','NodeFilter','HTMLElement','Element','DOMParser'])globalThis[key]=dom.window[key]
 globalThis.IDBKeyRange=IDBKeyRange
-const {chooseVault,vaultLocation,forgetVault,lastVault}=await import('../../studio/src/obsidianVault.ts')
+const {chooseVault,vaultLocation,forgetVault,lastVault,vaultRecord}=await import('../../studio/src/obsidianVault.ts')
 const {saveObsidian}=await import('../../studio/src/obsidianDraft.ts')
 const {checkedObsidianLink}=await import('../../studio/src/obsidianLink.ts')
 const {inspectFolderMarkdown}=await import('../../studio/src/obsidianImport.ts')
-const {saveTask,readTasks}=await import('../../studio/src/tasks.ts')
+const {saveTask,readTasks,preparingDelivery}=await import('../../studio/src/tasks.ts')
 const {deliver,editorReceipt}=await import('../../studio/src/sendDraft.ts')
 
 async function setup(t){
@@ -139,6 +139,128 @@ test('Obsidian retries after an interrupted write without leaving a blank note',
   permission.writeFailure=false
   await saveObsidian(article,'retry',()=>{})
   assert.deepEqual(await readdir(dir),['路况 _1.md'])
+})
+
+test('Obsidian resumes legacy attachment paths but new reservations retain PDF names and offsets',async t=>{
+  const {article,dir,permission}=await setup(t)
+  const {digest,storeFile}=await import('../../studio/src/articleFiles.ts')
+  const entries=new Map()
+  const cache={match:async path=>entries.get(path)?.clone(),put:async(path,r)=>entries.set(path,r)}
+  for(const [obj,key,value] of [[navigator,'serviceWorker',{controller:{scriptURL:location.origin+'/article-files.js'}}],
+    [globalThis,'caches',{open:async()=>cache}]]){
+    const old=Object.getOwnPropertyDescriptor(obj,key)
+    Object.defineProperty(obj,key,{value,configurable:true})
+    t.after(()=>old?Object.defineProperty(obj,key,old):Reflect.deleteProperty(obj,key))
+  }
+  const file=await storeFile(new File(['pdf'],'报告.pdf',{type:'application/pdf'}))
+  article.title='附件'
+  article.excerpt=''
+  article.markdown='[阅读]('+file+'#page=8)'
+  const legacy='---\ntitle: "附件"\n---\n\n[阅读](assets/legacy/file-1.bin)'
+  const key='note:'+article.destinations.obsidian.account+':legacy'
+  await vaultRecord(key,{hash:await digest(new Blob([legacy])),name:'旧版.md',pipeTables:true})
+  await saveObsidian(article,'legacy',()=>{})
+  assert.equal(await readFile(join(dir,'旧版.md'),'utf8'),legacy)
+  assert.equal(await readFile(join(dir,'assets/legacy/file-1.bin'),'utf8'),'pdf')
+  permission.writeFailure=true
+  await assert.rejects(saveObsidian(article,'fresh',()=>{}),/磁盘空间不足/)
+  permission.writeFailure=false
+  await saveObsidian(article,'fresh',()=>{})
+  assert.equal(await readFile(join(dir,'附件.md'),'utf8'),legacy.replace('legacy/file-1.bin','fresh/file-1.pdf#page=8'))
+  assert.equal(await readFile(join(dir,'assets/fresh/file-1.pdf'),'utf8'),'pdf')
+  const stored=async path=>{
+    const part=new File([await readFile(join(dir,path))],basename(path))
+    Object.defineProperty(part,'webkitRelativePath',{value:'LinkGo/'+path})
+    return part
+  }
+  const folder=await Promise.all(['旧版.md','附件.md','assets/legacy/file-1.bin','assets/fresh/file-1.pdf'].map(stored))
+  const {importMarkdown}=await import('../../studio/src/markdownImport.ts')
+  for(const [index,suffix] of ['.bin','.pdf'].entries()){
+    const plan=await inspectFolderMarkdown(folder[index],folder)
+    assert.equal(plan.archive.attachments[0].name,'file-1'+suffix)
+    const restored=await importMarkdown(plan,new AbortController().signal,()=>{},async()=>assert.fail(),async data=>{
+      assert.equal(await data.text(),'pdf')
+      return file
+    })
+    assert.equal(restored.markdown,'[阅读]('+file+(index?'#page=8':'')+')')
+  }
+})
+
+test('Obsidian retries reject changed asset bytes even when the note paths are identical',async t=>{
+  const {article,dir,permission}=await setup(t)
+  article.markdown+='\n\n![原图](data:image/png;base64,QUJD)'
+  article.cover='data:image/png;base64,REVG'
+  permission.writeFailure=true
+  await assert.rejects(saveObsidian(article,'asset-retry',()=>{}),/磁盘空间不足/)
+  permission.writeFailure=false
+  const changed=[
+    {...article,cover:'data:image/png;base64,R0hJ'},
+    {...article,markdown:article.markdown.replace('QUJD','SktM')}
+  ]
+  for(const edited of changed){
+    await assert.rejects(saveObsidian(edited,'asset-retry',()=>{}),/附件.*变化|文件已变化/)
+    assert.deepEqual(await readdir(join(dir,'assets/asset-retry')),[])
+    assert.deepEqual(await readdir(dir),['assets'])
+  }
+  await saveObsidian(article,'asset-retry',()=>{})
+  assert.equal(await readFile(join(dir,'assets/asset-retry/cover.png'),'utf8'),'DEF')
+  assert.equal(await readFile(join(dir,'assets/asset-retry/file-1.png'),'utf8'),'ABC')
+})
+
+test('two windows resuming the same Obsidian handoff cannot write two notes when nonblocking locks fail',{timeout:6000},async t=>{
+  const {article,dir}=await setup(t)
+  const task={id:crypto.randomUUID(),created:1,article,obsidian:preparingDelivery()}
+  await saveTask(task)
+  const started=Promise.withResolvers(),second=Promise.withResolvers(),finished=Promise.withResolvers()
+  let writes=0,sessionRequests=0
+  window.navigator.locks.request=async(name,...args)=>{
+    if(args[0]?.ifAvailable)throw new TypeError('nonblocking lock unavailable')
+    if(name==='linkgo-obsidian-write'){
+      if(++writes===1){started.resolve();await second.promise}
+      else{second.resolve();await finished.promise}
+    }else if(++sessionRequests===2){
+      second.resolve()
+      await finished.promise
+    }
+    return args.at(-1)({name})
+  }
+  const first=deliver({...task},'obsidian')
+  await started.promise
+  const [interrupted]=await readTasks(task.id)
+  assert.equal(interrupted.obsidian.notSubmitted,false)
+  const resumed=deliver(interrupted,'obsidian')
+  try{await first}finally{finished.resolve()}
+  await resumed
+  assert.deepEqual(await readdir(dir),['路况 _1.md'])
+  assert.equal(writes,1)
+  assert.equal((await readTasks(task.id))[0].obsidian.state,'created')
+})
+
+test('lost lock permission leaves Obsidian work pending without claiming or writing',async t=>{
+  const {article,dir}=await setup(t)
+  const task={id:crypto.randomUUID(),created:1,article,obsidian:preparingDelivery()}
+  await saveTask(task)
+  for(const locks of [{request:async()=>{throw new DOMException('disabled','SecurityError')}},undefined]){
+    window.navigator.locks=locks
+    await assert.rejects(deliver({...task},'obsidian'),/无法锁定/)
+    assert.deepEqual((await readTasks(task.id))[0].obsidian,task.obsidian)
+    await assert.rejects(stat(dir),{code:'ENOENT'})
+  }
+})
+
+test('an earlier Obsidian reservation without asset hashes still reuses the existing exact note and checks files',async t=>{
+  const {article,dir}=await setup(t)
+  article.cover='data:image/png;base64,QUJD'
+  const id='old-plan'
+  const url=await saveObsidian(article,id,()=>{})
+  const key='note:'+article.destinations.obsidian.account+':'+id
+  const {name,hash}=await vaultRecord(key)
+  await vaultRecord(key,{name,hash})
+  assert.equal(await saveObsidian(article,id,()=>{}),url)
+  const cover=join(dir,'assets',id,'cover.png')
+  await writeFile(cover,'other')
+  await assert.rejects(saveObsidian(article,id,()=>{}),/目标文件已变化/)
+  assert.equal(await readFile(cover,'utf8'),'other')
 })
 
 test('Obsidian preserves name collisions, resumes the recorded file and refuses changed content or stale permissions',async t=>{
