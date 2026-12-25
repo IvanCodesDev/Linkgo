@@ -1,27 +1,9 @@
 import assert from 'node:assert/strict'
 import test,{after} from 'node:test'
-import {existsSync,readFileSync} from 'node:fs'
-import {createRequire,registerHooks} from 'node:module'
+import {readFileSync} from 'node:fs'
+import {hooks,studio} from './studioHooks.mjs'
 import {JSDOM} from 'jsdom'
-import {IDBFactory,IDBKeyRange} from 'fake-indexeddb'
-
-// Render the real task and history views without service workers or accounts.
-const studio=createRequire(new URL('../../studio/package.json',import.meta.url))
-const {transformSync}=studio('rolldown/utils')
-const hooks=registerHooks({
-  resolve(name,ctx,next){
-    if(ctx.parentURL?.includes('/studio/src/')&&/^\.\/\w+$/.test(name)){
-      return next(name+(existsSync(new URL(name+'.tsx',ctx.parentURL))?'.tsx':'.ts'),ctx)
-    }
-    return next(name,ctx)
-  },
-  load(url,ctx,next){
-    if(url.endsWith('.css'))return {shortCircuit:true,format:'module',source:''}
-    if(!url.endsWith('.tsx'))return next(url,ctx)
-    const {code:outputText}=transformSync(url,readFileSync(new URL(url),'utf8'),{lang:'tsx',jsx:{runtime:'automatic'}})
-    return {shortCircuit:true,format:'module',source:outputText}
-  }
-})
+import {IDBFactory,IDBKeyRange,IDBObjectStore} from 'fake-indexeddb'
 
 // DOMPurify binds to its document on first import. Reset the mounted view
 // and tab state between tests but keep that document until the suite ends.
@@ -45,10 +27,55 @@ async function setup(t,id){
   const {saveTask,preparingDelivery}=await import('../../studio/src/tasks.ts')
   const {reportProgress}=await import('../../studio/src/deliveryProgress.ts')
   const show=(page,props={})=>root.render(page==='history'||page==='cleanup'
-    ?createElement(History,{cleanup:page==='cleanup'})
+    ?createElement(History,{cleanup:page==='cleanup',...props})
     :createElement(page==='library'?Library:Workflow,{drafts:[],view:{page,id},...props}))
   return {saveTask,preparingDelivery,reportProgress,show,root}
 }
+
+for(const cover of [false,true])test('partial local '+(cover?'variant cover':'body crops')+' offers exact repair on task open without resending',async t=>{
+  const id='partial-'+cover
+  const {show,saveTask}=await setup(t,id)
+  const {imagePath}=await import('../../studio/src/articleFiles.ts')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const original=new File(['picture'],'photo.png',{type:'image/png'})
+  const path=await imagePath(original)
+  const message=(cover?'封面':'正文第 1 张图片')+'不完整，请补回原图后再分发'
+  const article={id:'draft',title:'稿件',targets:['csdn','baijiahao'],body:cover?'<p>正文</p>':
+    '<img src="'+path+'#xywh=0,0,4,4"><img src="'+location.origin+path+'#xywh=4,4,5,5">',
+    ...(cover?{variants:{csdn:{cover:path}}}:{})}
+  await saveTask({id,created:1,article,csdn:{state:'error',message,notSubmitted:true},baijiahao:{state:'created'}})
+  const before=await readTasks(id)
+  const writes=[]
+  let cached=new Response('pic',{headers:{'Content-Type':'image/png','Content-Length':'7'}})
+  globalThis.caches={open:async()=>({
+    match:async key=>{assert.equal(key,path);return cached.clone()},
+    put:async(key,response)=>{writes.push(key);cached=response}
+  })}
+  Object.defineProperty(navigator,'serviceWorker',{value:{controller:{scriptURL:location.origin+'/article-files.js'}},configurable:true})
+  const previous=globalThis.Image
+  globalThis.Image=class{naturalWidth=20;set src(value){queueMicrotask(()=>this.onload?.())}}
+  t.after(()=>{globalThis.Image=previous;delete globalThis.caches;delete navigator.serviceWorker})
+  t.mock.method(globalThis,'fetch',()=>assert.fail('no network'))
+  show('task')
+  const report=()=>document.querySelector('.image-report')
+  await t.waitFor(()=>assert.match(report()?.textContent??'',/补回原图（1 张）/))
+  assert.match(report().textContent,cover?/封面图片无法读取/:/正文第 1、2 张图片无法读取/)
+  const picker=report().querySelector('input[type=file]')
+  function choose(file){
+    Object.defineProperty(picker,'files',{value:[file],configurable:true})
+    picker.dispatchEvent(new window.Event('change',{bubbles:true}))
+  }
+  choose(new File(['changed'],'photo.png',{type:'image/png'}))
+  await t.waitFor(()=>assert.match(report().textContent,/没有匹配的原图/))
+  assert.deepEqual(writes,[])
+  choose(original)
+  await t.waitFor(()=>assert.equal(report()?.textContent,undefined))
+  assert.match(document.querySelector('.delivery-error').textContent,/本地图片已通过复查/)
+  assert.doesNotMatch(document.querySelector('.delivery-error').textContent,/请补回原图/)
+  assert.deepEqual(writes,[path])
+  assert.equal(await cached.text(),'picture')
+  assert.deepEqual(await readTasks(id),before)
+})
 
 test('a saved browser error is translated without changing submission certainty',async t=>{
   const id='legacy-page-error'
@@ -60,6 +87,285 @@ test('a saved browser error is translated without changing submission certainty'
   await t.waitFor(()=>assert.match(document.body.textContent,/平台网页加载失败，请先核对草稿箱/))
   assert.match(document.body.textContent,/平台网页加载失败，尚未提交/)
   assert.doesNotMatch(document.body.textContent,/Frame with ID/)
+  const [pending,unsent]=document.querySelectorAll('.delivery-row')
+  assert.equal(pending.querySelector('.delivery-status').textContent,'保存待确认')
+  const actions=row=>Array.from(row.querySelectorAll('.delivery-actions button'),b=>b.textContent)
+  assert.deepEqual(actions(pending),['核对分发结果','已确认无草稿，再试一次'])
+  const list=pending.querySelector('.delivery-error a')
+  assert.equal(list.href,'https://mp.163.com/subscribe_v4/index.html#/content-manage')
+  assert.equal(list.rel,'noreferrer')
+  assert.equal(list.target,'_blank')
+  assert.ok(actions(unsent).includes('重试此平台'))
+  assert.doesNotMatch(unsent.textContent,/核对分发结果|已确认无草稿|打开内容管理/)
+})
+
+test('Obsidian offers folder recovery for a generated attachment without saving a broken draft or reusing its ticket',async t=>{
+  const key=crypto.randomUUID()
+  const {root}=await setup(t,key)
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const {createElement}=studio('react')
+  const form=new FormData()
+  form.set('note',new File(['[数据](assets/run/file-1.csv)'],'note.md'))
+  form.set('meta',JSON.stringify({note:'LinkGo/模拟笔记.md',images:[],targets:['csdn'],excerpt:'独立简介'}))
+  const read=t.mock.method(globalThis,'fetch',async()=>new Response(form))
+  const open=t.mock.fn(),write=t.mock.fn()
+  root.render(createElement(ImportArticle,{ticket:'obsidian-'+key,workspace:{drafts:[],importDraft:write},onImportFiles:open}))
+  await t.waitFor(()=>assert.match(document.querySelector('[role=alert]')?.textContent??'',/附件.*LinkGo/))
+  assert.match(document.querySelector('[role=alert]').textContent,/未分发.*简介.*封面.*平台/)
+  assert.equal(document.querySelector('.action-btn')?.textContent,'导入文件夹或 ZIP')
+  document.querySelector('.action-btn').click()
+  assert.equal(open.mock.callCount(),1)
+  assert.equal(read.mock.callCount(),1)
+  assert.equal(write.mock.callCount(),0)
+  assert.deepEqual(await readTasks(),[])
+})
+
+for(const platform of ['notion','obsidian'])test(platform+' late local commit cannot take the user back from another page',async t=>{
+  const key=crypto.randomUUID()
+  const {root}=await setup(t,key)
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {createElement}=studio('react')
+  const ticket=platform==='obsidian'?'obsidian-'+key:key
+  window.history.replaceState(null,'','#import/'+ticket)
+  const form=new FormData()
+  form.set('note',new File(['正文末行'],'note.md'))
+  form.set('meta',JSON.stringify({note:'模拟笔记.md',images:[],targets:[],excerpt:'简介'}))
+  t.mock.method(globalThis,'fetch',async()=>new Response(form))
+  window.chrome={runtime:{sendMessage(id,m,reply){
+    if(m.type==='readArticle')return reply({article:{title:'笔记',html:'<p>正文末行</p>',count:0,
+      source:{platform:'notion',url:'https://www.notion.so/'+'a'.repeat(32)}}})
+    reply({ok:true})
+  }}}
+  const foreground=t.mock.fn(),background=t.mock.fn()
+  const workspace={drafts:[],async importDraft(note){location.hash='library';return note}}
+  root.render(createElement(ImportArticle,{ticket,workspace,onSaved:foreground,onLateSave:background}))
+  await t.waitFor(()=>assert.equal(foreground.mock.callCount()+background.mock.callCount(),1))
+  assert.equal(location.hash,'#library')
+  assert.equal(background.mock.callCount(),1)
+  assert.match(background.mock.calls[0].arguments[0].markdown,/正文末行/)
+})
+
+test('Obsidian import retries a failed local write without fetching the one-use ticket again',async t=>{
+  const key=crypto.randomUUID()
+  const {root}=await setup(t,key)
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {createElement}=studio('react')
+  const form=new FormData()
+  form.set('note',new File(['## 测试\n\n正文末行'],'note.md'))
+  form.set('meta',JSON.stringify({note:'目录/模拟笔记.md',images:[],targets:[],excerpt:'独立简介'}))
+  const read=t.mock.method(globalThis,'fetch',async()=>new Response(form))
+  let attempts=0,saved
+  const workspace={drafts:[],async importDraft(note){
+    if(++attempts===1)throw Error('本机写入失败')
+    return note
+  }}
+  root.render(createElement(ImportArticle,{ticket:'obsidian-'+key,workspace,onSaved:note=>{saved=note}}))
+  await t.waitFor(()=>assert.match(document.body.textContent,/重试保存/))
+  assert.match(document.body.textContent,/本机写入失败/)
+  document.querySelector('.action-btn').click()
+  await t.waitFor(()=>assert.equal(saved?.title,'模拟笔记'))
+  assert.equal(saved.excerpt,'独立简介')
+  assert.match(saved.body,/正文末行/)
+  assert.equal(read.mock.callCount(),1)
+  assert.equal(attempts,2)
+  assert.equal(location.hash,'#editor/source-'+key)
+})
+
+for(const uncheck of [false,true])test('Obsidian returns to the reused draft with '+(uncheck?'only still checked targets':'both requested targets'),async t=>{
+  const key=crypto.randomUUID()
+  const {root}=await setup(t,key)
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {createElement}=studio('react')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete window.HTMLDialogElement.prototype.showModal})
+  const form=new FormData()
+  form.set('note',new File(['## 样本\n\n表格与公式的完整示例正文。'],'note.md'))
+  form.set('meta',JSON.stringify({note:'测试稿件.md',images:[],targets:['csdn','juejin'],excerpt:'来自桌面笔记的简介'}))
+  const read=t.mock.method(globalThis,'fetch',async()=>new Response(form))
+  let saved,returned
+  const workspace={drafts:[],revisionOf:()=>undefined,async importDraft(note){return {...note,id:'source-existing',targets:['wechat']}}}
+  root.render(createElement(ImportArticle,{ticket:'obsidian-'+key,workspace,onSaved:d=>{saved=d},
+    onEditTargets:(id,targets)=>{returned={id,targets}}}))
+  const csdn=()=>document.querySelector('[aria-label="本次分发到CSDN"]')
+  await t.waitFor(()=>assert.ok(csdn()?.checked))
+  assert.equal(document.querySelector('[aria-label="掘金本次简介"]').value,'来自桌面笔记的简介')
+  assert.equal(returned,undefined)
+  if(uncheck){
+    csdn().click()
+    await t.waitFor(()=>assert.equal(csdn().checked,false))
+  }
+  Array.from(document.querySelectorAll('.review button')).find(b=>b.textContent==='返回编辑').click()
+  assert.equal(location.hash,'#editor/source-existing')
+  assert.deepEqual(returned,{id:saved.id,targets:uncheck?['juejin']:['csdn','juejin']})
+  assert.deepEqual(saved.targets,['wechat'])
+  assert.deepEqual(await readTasks(),[])
+  assert.equal(read.mock.callCount(),1)
+})
+
+for(const reused of [false,true])test('reloading Obsidian review restores only the requested targets for a '+(reused?'reused':'new')+' note',async t=>{
+  const key=crypto.randomUUID(),noteId=crypto.randomUUID()
+  const {root}=await setup(t,key)
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const {createElement}=studio('react')
+  const url='#import/obsidian-'+key
+  window.history.replaceState({other:'keep'},'',url)
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete window.HTMLDialogElement.prototype.showModal;window.history.replaceState(null,'','/')})
+  const form=new FormData()
+  form.set('note',new File(['## 章节\n\n本地模拟笔记正文'],'note.md'))
+  form.set('meta',JSON.stringify({note:'模拟标题.md',noteId,images:[],targets:['csdn','juejin'],excerpt:'独立简介'}))
+  const read=t.mock.method(globalThis,'fetch',async()=>new Response(form))
+  const open=async()=>{
+    const workspace=await openWorkspace(()=>({drafts:[],active:''}),body=>body)
+    t.after(()=>workspace.close())
+    return workspace
+  }
+  const first=await open()
+  if(reused){
+    const {prepareObsidian,importObsidian}=await import('../../studio/src/obsidianTransfer.ts')
+    const {signal}=new AbortController()
+    const note=await importObsidian('another',await prepareObsidian(form,signal),signal,()=>{})
+    await first.importDraft({...note,targets:['wechat'],variants:{csdn:{title:'旧配置'}}},signal)
+  }
+  const render=(workspace,stage)=>root.render(createElement(ImportArticle,{key:stage,ticket:'obsidian-'+key,workspace,
+    onSaved:()=>{},onEditTargets:()=>{}}))
+  const reviewed=()=>t.waitFor(()=>assert.ok(document.querySelector('[aria-label="本次分发到CSDN"]')?.checked))
+  render(first,1)
+  await reviewed()
+  const [note]=first.drafts
+  assert.equal(note.id,reused?'source-another':'source-'+key)
+  if(reused)document.querySelector('[aria-label="本次分发到CSDN"]').click()
+  root.render(null)
+  await t.waitFor(()=>assert.ok(!document.querySelector('.review')))
+  const second=await open()
+  render(second,2)
+  await t.waitFor(()=>assert.ok(read.mock.callCount()>1||location.hash!==url||document.querySelector('.review')))
+  assert.equal(read.mock.callCount(),1)
+  assert.equal(location.hash,url)
+  assert.equal(document.querySelector('[aria-label="本次分发到CSDN"]').checked,!reused)
+  assert.equal(document.querySelector('[aria-label="CSDN本次标题"]').value,'模拟标题')
+  assert.equal(window.history.state.other,'keep')
+  assert.doesNotMatch(JSON.stringify(window.history.state),/独立简介|模拟标题|本地模拟笔记正文|旧配置/)
+  assert.ok(document.querySelector('[aria-label="本次分发到掘金"]')?.checked)
+  assert.doesNotMatch(document.querySelector('.review').textContent,/微信公众号|旧配置/)
+  assert.deepEqual(second.drafts[0].targets,reused?['wechat']:['csdn','juejin'])
+  await second.commit([{...second.drafts[0],title:'后来手动修改'}],note.id)
+  // Returning through browser history in a stale tab must not revive
+  // a review for a version changed by a different editor.
+  render(first,3)
+  await t.waitFor(()=>assert.match(document.querySelector('[role="alert"]')?.textContent??'',/其他窗口/))
+  assert.ok(!document.querySelector('.review'))
+  render(await open(),4)
+  await t.waitFor(()=>assert.equal(location.hash,'#editor/'+note.id))
+  assert.deepEqual(await readTasks(),[])
+  assert.equal(read.mock.callCount(),1)
+})
+
+test('desktop progress contains no article content and history isolates identical titles',async t=>{
+  const id=crypto.randomUUID(),noteId=crypto.randomUUID()
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'example',title:'同名标题',body:'不应传送',source:{platform:'obsidian',noteId},targets:['csdn']}
+  const csdn={state:'created',url:'https://editor.csdn.net/md/?articleId=123'}
+  await saveTask({id,created:1,article,csdn})
+  await saveTask({id:crypto.randomUUID(),created:2,article:{...article,source:{platform:'obsidian',noteId:crypto.randomUUID()}},csdn})
+  const events=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url==='/_linkgo/obsidian')events.push(options)
+    return new Response()
+  })
+  show('task')
+  await t.waitFor(()=>assert.ok(events.length))
+  assert.equal(events[0].headers['X-LinkGo-Note'],noteId)
+  assert.deepEqual(JSON.parse(events[0].body),{id,created:1,rows:[{id:'csdn',label:'已建稿'}]})
+  show('history',{obsidianNote:noteId})
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.history-row').length,1))
+  assert.equal(document.querySelector('.history-row').getAttribute('href'),'#task/'+id)
+})
+
+test('committed desktop receipts survive leaving task details and never report a rejected stale write',async t=>{
+  const id=crypto.randomUUID(),noteId=crypto.randomUUID()
+  const {saveTask,preparingDelivery}=await setup(t,id)
+  const {saveTaskResult,readTasks,cancelTask}=await import('../../studio/src/tasks.ts')
+  const article={id:'private',title:'私有标题',excerpt:'私有简介',body:'私有正文',source:{platform:'obsidian',noteId},targets:['csdn','juejin']}
+  const task={id,created:1,article,csdn:{state:'sending'},juejin:preparingDelivery()}
+  await saveTask(task)
+  const events=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    events.push({url,options})
+    return new Response()
+  })
+  const success={state:'created',url:'https://editor.csdn.net/md/?articleId=123'}
+  assert.equal(await saveTaskResult({...task,csdn:success},'csdn','sending'),true)
+  assert.equal(await saveTaskResult({...task,csdn:{state:'error',message:'晚到的错误'}},'csdn','sending'),false)
+  await cancelTask(id,{platform:'juejin',expected:task.juejin})
+  const [current]=await readTasks(id)
+  assert.equal(current.obsidianRevision,2)
+  assert.equal(events.length,2)
+  for(const [i,{url,options}] of events.entries()){
+    assert.equal(url,'/_linkgo/obsidian')
+    assert.equal(options.headers['X-LinkGo-Note'],noteId)
+    assert.equal(options.keepalive,true)
+    assert.deepEqual(JSON.parse(options.body),{id,created:1,revision:i+1,rows:[
+      {id:'csdn',label:'已建稿'},{id:'juejin',label:i?'已取消':'处理中'}
+    ]})
+  }
+  const other=crypto.randomUUID()
+  await saveTask({...task,id:other,created:2,csdn:preparingDelivery()})
+  await cancelTask(other)
+  assert.deepEqual(JSON.parse(events.at(-1).options.body).rows.map(row=>row.label),['已取消','已取消'])
+})
+
+test('an aborted task transaction never leaks a desktop success and a missing inbox cannot roll back a retry',async t=>{
+  const id=crypto.randomUUID(),noteId=crypto.randomUUID()
+  const {saveTask}=await setup(t,id)
+  const {saveTaskResult,readTasks}=await import('../../studio/src/tasks.ts')
+  const article={id:'a',title:'题目',body:'正文',source:{platform:'obsidian',noteId},targets:['csdn']}
+  const task={id,created:10,article,csdn:{state:'sending'}}
+  await saveTask(task)
+  const attempts=[]
+  t.mock.method(globalThis,'fetch',(url,options)=>{
+    attempts.push(JSON.parse(options.body))
+    throw Error('inbox offline')
+  })
+  const original=IDBObjectStore.prototype.put
+  const failure=t.mock.method(IDBObjectStore.prototype,'put',function(...args){
+    const request=original.apply(this,args)
+    if(this.name==='tasks')this.transaction.abort()
+    return request
+  })
+  const next={...task,csdn:{state:'created',url:'https://editor.csdn.net/md/?articleId=123'}}
+  await assert.rejects(saveTaskResult(next,'csdn','sending'))
+  assert.deepEqual(attempts,[])
+  assert.equal((await readTasks(id))[0].csdn.state,'sending')
+  failure.mock.restore()
+  assert.equal(await saveTaskResult(next,'csdn','sending'),true)
+  assert.equal(attempts.length,1)
+  assert.equal(attempts[0].revision,1)
+  assert.equal((await readTasks(id))[0].csdn.state,'created')
+})
+
+test('a whole-task cancellation reaches the Notion panel even with a pending progress tick',async t=>{
+  const id=crypto.randomUUID()
+  const {saveTask,preparingDelivery,show,reportProgress}=await setup(t,id)
+  const {notionRelay}=await import('../../studio/src/notionRelay.ts')
+  const {cancelTask}=await import('../../studio/src/tasks.ts')
+  const relay=notionRelay(crypto.randomUUID()),events=[]
+  relay.taskId=id
+  relay.update=value=>events.push(value)
+  t.after(()=>{reportProgress(id,'csdn');relay.close()})
+  const article={id:'a',title:'题目',body:'正文',targets:['csdn']}
+  await saveTask({id,created:10,article,csdn:preparingDelivery()})
+  await cancelTask(id)
+  reportProgress(id,'csdn',{percent:15,label:'正在准备'})
+  show('task')
+  await t.waitFor(()=>assert.ok(events.length))
+  assert.equal(events.at(-1).message,'已取消')
+  assert.deepEqual(events.at(-1).rows,[{id:'csdn',label:'已取消',open:false}])
+  assert.equal(events.at(-1).running,false)
 })
 
 test('Obsidian task shows the vault and a direct note link without contacting an extension',async t=>{
@@ -277,6 +583,30 @@ test('Markdown block tools preserve escaped cells, alignment, adjacent text and 
   assert.equal(inline.changes.insert,'\\(x\\)')
 })
 
+test('editing and inserting display equations preserves quote and list boundaries outside the TeX',async t=>{
+  await setup(t,'contained-equation')
+  const {openBlock,blockChange}=await import('../../studio/src/editorBlocks.ts')
+  const {renderMarkdown}=await import('../../studio/src/markdown.ts')
+  const at=(source,pos)=>openBlock('formula',source,{from:pos,to:pos})
+  for(const [prefix,indent,selector] of [['> ','> ','blockquote'],['1. > - ','   >   ','ol li blockquote ul li'],['- ','  ','ul li']]){
+    for(const body of ['$$x$$','$$\n'+indent+'x\n'+indent+'$$','']){
+      const source=prefix+body+'\n\n下文'
+      const block=at(source,body?source.indexOf('x'):prefix.length)
+      assert.equal(block.value,body?'x':'')
+      assert.equal(block.display,true)
+      const value='a\n> b'
+      const {changes:{from,to,insert}}=blockChange(source,{...block,value})
+      const result=source.slice(0,from)+insert+source.slice(to)
+      assert.equal(result,prefix+'$$\n'+indent+'a\n'+indent+'> b\n'+indent+'$$\n\n下文')
+      assert.equal(at(result,result.indexOf('b')).value,value)
+      const fragment=document.createElement('template')
+      fragment.innerHTML=renderMarkdown(result,new Map())
+      assert.equal(fragment.content.querySelector(selector+' .article-formula')?.textContent,'$$\n'+value+'\n$$')
+      assert.equal(fragment.content.lastElementChild.textContent,'下文')
+    }
+  }
+})
+
 test('grid dialog pastes spreadsheets and applies alignment, sizing and undo without changing surrounding text',async t=>{
   const {root}=await setup(t,'table-tool')
   const {createElement}=studio('react')
@@ -422,6 +752,31 @@ test('confirmed content conflicts only offer a readback instead of repeating an 
   for(const row of document.querySelectorAll('.delivery-row')){
     assert.deepEqual([...row.querySelectorAll('button')].map(b=>b.textContent),['核对分发结果'])
   }
+})
+
+test('an existing InfoQ draft from a legacy retry goes to read-only verification and then offers only missing pictures',async t=>{
+  const id='infoq-occupied'
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'a',title:'原稿',body:'<p>正文</p>',targets:['infoq']}
+  const message='编辑页已有其他内容，已停止写入'
+  const jobs=[]
+  window.chrome={runtime:{sendMessage(_,m,reply){
+    if(m.type==='capabilities')return reply({platforms:['infoq'],infoqReadback:true,infoqImageRepair:true,socialRepair:true,deliveryJobs:true,quietDelivery:true})
+    if(m.type==='deliveryStatus')return reply({result:{error:jobs.length?'重开草稿后已确认尾部配图（9/12），请核对草稿箱':message}})
+    if(m.type==='deliveryStart')jobs.push(m)
+    reply({accepted:true})
+  }}}
+  t.after(()=>{delete window.chrome})
+  await saveTask({id,created:1,article,infoq:{state:'error',message}})
+  show('task')
+  const buttons=()=>[...document.querySelectorAll('.delivery-actions button')].map(b=>b.textContent)
+  await t.waitFor(()=>assert.deepEqual(buttons(),['核对分发结果']))
+  document.querySelector('.delivery-actions button').click()
+  await t.waitFor(()=>assert.deepEqual(buttons(),['核对分发结果','补齐原稿配图']),{timeout:3000})
+  assert.match(document.body.textContent,/已保存 9\/12 张配图，可补齐前 3 张/)
+  assert.equal(jobs.length,1)
+  assert.equal(jobs[0].verifyOnly,true)
+  assert.equal(jobs[0].repair,false)
 })
 
 test('InfoQ partial image uploads never offer the all-missing repair',async t=>{
@@ -682,13 +1037,17 @@ test('excerpt discrepancies appear in attention filters and can be acknowledged 
   assert.equal(saved.article.excerpt,article.excerpt)
 })
 
-test('offline excerpt acknowledgement remains local and warns about previously opened editors',async t=>{
+for(const response of [undefined,{ok:false},{ok:'true'}])test('unconfirmed excerpt acknowledgement remains local and warns about previously opened editors '+JSON.stringify(response),async t=>{
   const id='offline-excerpt'
   const {show,saveTask}=await setup(t,id)
   const {readTasks}=await import('../../studio/src/tasks.ts')
   const article={id:'a',title:'标题',body:'正文',excerpt:'已核对',targets:['juejin']}
   const juejin={state:'created',url:'https://juejin.cn/editor/drafts/123',excerptMismatch:true}
   await saveTask({id,created:1,article,juejin})
+  if(response)window.chrome={runtime:{sendMessage(_,m,reply){
+    assert.equal(m.type,'reviewExcerpt')
+    reply(response)
+  }}}
   show('task')
   const acknowledge=()=>Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='已核对简介')
   await t.waitFor(()=>assert.ok(acknowledge()))
@@ -696,6 +1055,32 @@ test('offline excerpt acknowledgement remains local and warns about previously o
   await t.waitFor(()=>assert.match(document.querySelector('.delivery-row').textContent,/未能通知扩展/))
   assert.equal(acknowledge(),undefined)
   assert.deepEqual((await readTasks(id))[0].juejin,{...juejin,excerptMismatch:false})
+})
+
+test('a non-boolean Yuque acknowledgement cannot hide an unconfirmed catalog operation',async t=>{
+  const id='catalog-ack'
+  const {show,saveTask}=await setup(t,id)
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const {savedDraft}=await import('../../studio/src/deliveryReceipts.ts')
+  const article={id:'a',title:'模拟笔记',body:'正文',targets:['yuque'],destinations:{yuque:{id:'11',account:'account',label:'个人'}}}
+  const yuque={state:'created',url:'https://www.yuque.com/go/doc/123/edit'}
+  await saveTask({id,created:1,article,yuque})
+  let response={cataloged:'false'}
+  window.chrome={runtime:{sendMessage(_,m,reply){
+    assert.equal(m.type,'addYuqueEntry')
+    reply(response)
+  }}}
+  show('task')
+  const add=()=>Array.from(document.querySelectorAll('button')).find(button=>button.textContent==='加入目录')
+  await t.waitFor(()=>assert.ok(add()))
+  add().click()
+  await t.waitFor(()=>assert.match(document.body.textContent,/语雀未确认目录位置/))
+  assert.deepEqual((await readTasks(id))[0].yuque,yuque)
+  assert.deepEqual(savedDraft({...yuque,...response},'yuque',id),yuque)
+  response={cataloged:true}
+  add().click()
+  await t.waitFor(()=>assert.doesNotMatch(document.body.textContent,/加入目录|归档中|未确认目录位置|正在归档/))
+  assert.deepEqual((await readTasks(id))[0].yuque,{...yuque,...response})
 })
 
 test('single-target X failures also probe the extension for blank article support',async t=>{
@@ -766,6 +1151,21 @@ test('a numbered Baijiahao format warning is actionable without offering a resen
   assert.equal(document.querySelector('.delivery-error')?.textContent,verificationWarning)
   assert.equal(document.querySelector('.delivery-actions a').href,url)
   assert.doesNotMatch(document.querySelector('.delivery-row').textContent,/再试一次|重试此平台|已建稿/)
+})
+
+test('a resumed readback offers login followed by verification, while a first send can continue',async t=>{
+  const id='interrupted-readback-login'
+  const {show,saveTask}=await setup(t,id)
+  await saveTask({id,created:1,article:{id:'a',title:'示例',body:'<p>正文</p>',targets:['juejin','csdn']},
+    juejin:{state:'error',checkFirst:true,message:'请登录掘金'},
+    csdn:{state:'error',notSubmitted:true,message:'请登录 CSDN'}})
+  show('task')
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,2))
+  const [lookup,first]=document.querySelectorAll('.delivery-row')
+  assert.equal(lookup.querySelector('.delivery-status').textContent,'需登录')
+  assert.deepEqual(Array.from(lookup.querySelectorAll('.delivery-actions button'),b=>b.textContent),['登录后核对'])
+  assert.match(first.querySelector('.delivery-actions').textContent,/登录后继续/)
+  assert.doesNotMatch(first.textContent,/登录后核对/)
 })
 
 test('a recorded ID offers only the original draft check, including after login',async t=>{
@@ -1142,6 +1542,115 @@ test('slow preflight shows unique picture progress, cancels queued loads and nev
   assert.deepEqual(await readTasks(),[])
 })
 
+for(const blocked of [false,true])test('narrowed review keeps '+(blocked?'a previously blocked':'an unchecked')+' target out of a later image recheck',async t=>{
+  const {root}=await setup(t,'narrowed-review')
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  const previous=globalThis.Image
+  let short=false,missing=blocked
+  globalThis.Image=class{
+    set src(value){
+      const cover=value.endsWith('cover.png')
+      this.naturalWidth=this.naturalHeight=cover?200:short?80:300
+      queueMicrotask(()=>cover&&missing?this.onerror?.():this.onload?.())
+    }
+    removeAttribute(){}
+  }
+  t.after(()=>{globalThis.Image=previous;delete proto.showModal})
+  const draft={id:'draft',title:'多平台复查',targets:['csdn','baijiahao','douyin'],
+    variants:{csdn:{cover:'https://example.org/cover.png'}},body:'<p>正文<img src="https://example.org/body.png"></p>'}
+  let state,skip=[]
+  function Review(){
+    state=useDistribution(draft,undefined,false,{onSkip:ids=>{skip=ids}})
+    return state.dialog??null
+  }
+  const selection=name=>document.querySelector('[aria-label="本次分发到'+name+'"]')
+  const primary=()=>document.querySelector('.review .primary')
+  root.render(createElement(Review))
+  await t.waitFor(()=>assert.ok(state))
+  await state.inspect(draft)
+  await t.waitFor(()=>assert.ok(selection('百家号')))
+  if(!blocked)selection('CSDN').click()
+  await t.waitFor(()=>assert.match(primary()?.textContent??'',/仅分发到其余 2 个平台/))
+  short=true
+  missing=false
+  primary().click()
+  await t.waitFor(()=>assert.match(document.body.textContent,/短边不足 110/))
+  assert.deepEqual(skip,['csdn'])
+  assert.equal(!!selection('CSDN'),false)
+  selection('百家号').click()
+  await t.waitFor(()=>assert.match(primary()?.textContent??'',/仅分发到 抖音/))
+  assert.deepEqual(skip,['csdn','baijiahao'])
+  document.querySelector('.review [aria-label="关闭"]').click()
+  await t.waitFor(()=>assert.ok(!primary()))
+  await state.inspect(draft,skip)
+  await t.waitFor(()=>assert.ok(selection('CSDN')))
+  assert.equal(selection('CSDN').checked,false)
+  assert.equal(selection('百家号').checked,false)
+  assert.equal(selection('抖音').checked,true)
+  assert.deepEqual(await readTasks(),[])
+})
+
+for(const variant of [false,true])test('review repairs a missing '+(variant?'platform':'shared')+' cover in place and keeps one-off selections',async t=>{
+  const {root}=await setup(t,'review-cover-repair')
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {imagePath}=await import('../../studio/src/articleFiles.ts')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const original=new File(['front'],'cover.png',{type:'image/png'})
+  const path=await imagePath(original)
+  const draft={id:'source',title:'原稿',targets:['csdn','baijiahao'],body:'<p>正文</p>',excerpt:'原简介',
+    ...(variant?{variants:{csdn:{cover:location.origin+path+'#xywh=1,1,2,2'}}}:{cover:path})}
+  const before=structuredClone(draft)
+  const previous=globalThis.Image
+  globalThis.Image=class{naturalWidth=20;set src(value){queueMicrotask(()=>this.onload?.())}}
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  Object.defineProperty(navigator,'serviceWorker',{value:{controller:{scriptURL:location.origin+'/article-files.js'}},configurable:true})
+  let cached,finish,state
+  const writes=[]
+  globalThis.caches={open:async()=>({
+    match:async key=>{assert.equal(key,path);return cached?.clone()},
+    put:async(key,response)=>{writes.push(key);await new Promise(resolve=>{finish=resolve});cached=response}
+  })}
+  t.after(()=>{delete proto.showModal;globalThis.Image=previous;delete navigator.serviceWorker;delete globalThis.caches})
+  t.mock.method(globalThis,'fetch',()=>assert.fail('no network'))
+  function Review(){
+    state=useDistribution(draft)
+    return state.dialog??null
+  }
+  root.render(createElement(Review))
+  await t.waitFor(()=>assert.ok(state))
+  await state.start(draft)
+  await t.waitFor(()=>assert.match(document.body.textContent,/封面图片无法读取/))
+  assert.match(document.body.textContent,/仅分发到 百家号/)
+  assert.match(document.body.textContent,/补回原图（1 张）/)
+  const skip=()=>document.querySelector('[aria-label="本次分发到百家号"]')
+  const intro=()=>document.querySelector('[aria-label="CSDN本次简介"]')
+  skip().click()
+  Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set.call(intro(),'单次简介')
+  intro().dispatchEvent(new window.Event('input',{bubbles:true}))
+  await t.waitFor(()=>assert.match(document.body.textContent,/本次设置已更改/))
+  const input=document.querySelector('.review .repair-actions input[type=file]')
+  assert.match(input.accept,/\.zip/)
+  Object.defineProperty(input,'files',{value:[original]})
+  input.dispatchEvent(new window.Event('change',{bubbles:true}))
+  await t.waitFor(()=>assert.ok(finish))
+  assert.equal(document.querySelector('.review .primary')?.disabled,true)
+  finish()
+  await t.waitFor(()=>assert.match(document.body.textContent,/仅分发到 CSDN/))
+  assert.doesNotMatch(document.body.textContent,/补回原图|封面图片无法读取/)
+  assert.equal(intro().value,'单次简介')
+  assert.equal(skip().checked,false)
+  assert.deepEqual(writes,[path])
+  assert.deepEqual(await readTasks(),[])
+  assert.deepEqual(draft,before)
+  assert.equal(location.hash,'')
+})
+
 test('preflight routes only body failures to repair, excluding standalone covers',async t=>{
   const {root}=await setup(t)
   const {createElement}=studio('react')
@@ -1201,6 +1710,204 @@ test('content and target checks expose missing imports before allowing delivery'
   assert.equal(document.querySelector('.image-report button').textContent,'处理正文图片')
 })
 
+for(const change of ['edit','delete','review','unchanged','storage error','navigation','edit during hashing','delete during hashing'])test('import checks the saved revision before dispatch after '+change,async t=>{
+  const key=crypto.randomUUID()
+  const obsidian=change==='review'||change==='unchanged'||change==='delete during hashing'
+  const ticket=obsidian?'obsidian-'+key:key
+  const {root}=await setup(t,ticket)
+  const {createElement}=studio('react')
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const open=async()=>{
+    const tab=await openWorkspace(()=>({drafts:[],active:''}),body=>body)
+    t.after(()=>tab.close())
+    return tab
+  }
+  const url='#import/'+ticket
+  window.history.replaceState(null,'',url)
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete window.HTMLDialogElement.prototype.showModal;window.history.replaceState(null,'','/')})
+  const calls=[]
+  let ack
+  const targets=['csdn','juejin']
+  window.chrome={runtime:{sendMessage(id,m,reply){
+    calls.push(m.type)
+    if(m.type==='readArticle')return reply({article:{title:'本地模拟',html:'<p>原始正文</p>',targets,count:0,
+      source:{platform:'notion',url:'https://www.notion.so/'+'a'.repeat(32)}}})
+    if(m.type==='articleImported'){ack=reply;return}
+    reply({error:'仅本地检查'})
+  }}}
+  const form=new FormData()
+  form.set('note',new File(['## 小节\n\n笔记正文'],'note.md'))
+  form.set('meta',JSON.stringify({note:'模拟笔记.md',noteId:crypto.randomUUID(),images:[],targets,excerpt:'原始简介'}))
+  const read=t.mock.fn(()=>new Response(form))
+  const updates=[]
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const action=options.headers['X-LinkGo-Obsidian']
+    if(url==='/_linkgo/obsidian'&&action==='take')return read()
+    updates.push({url,action,body:JSON.parse(options.body)})
+    return new Response(null,{status:204})
+  })
+  const tab=await open()
+  root.render(createElement(ImportArticle,{ticket,workspace:tab,onSaved(){},onEditTargets(){}}))
+  const button=()=>document.querySelector('.review .primary')
+  await t.waitFor(()=>assert.ok(obsidian?button():ack))
+  const other=await open()
+  const [note]=other.drafts
+  if(change.endsWith('during hashing')){
+    const digest=crypto.subtle.digest.bind(crypto.subtle)
+    t.mock.method(crypto.subtle,'digest',async(...args)=>{
+      if(change==='delete during hashing')await other.commit([],'',note.id)
+      else await other.commit([{...note,excerpt:'另一窗口后来修改的简介'}],note.id)
+      return digest(...args)
+    },{times:1})
+  }
+  if(change==='delete')await other.commit([],'',note.id)
+  else if(change==='edit'||change==='review')await other.commit([{...note,excerpt:'另一窗口后来修改的简介'}],note.id)
+  else if(change==='storage error')tab.close()
+  else if(change==='navigation')location.hash='library'
+  if(obsidian){
+    document.querySelector('[aria-label="本次分发到掘金"]').click()
+    await t.waitFor(()=>assert.match(button().textContent,/仅分发到 CSDN/))
+    button().click()
+  }else ack({ok:true})
+  const alert=()=>document.querySelector('[role="alert"]')
+  if(change==='navigation'){
+    // Hold the old component mounted until React processes the route.
+    await t.waitFor(()=>assert.match(document.body.textContent,/已离开导入页/))
+    assert.equal(location.hash,'#library')
+    assert.deepEqual(await readTasks(),[])
+    return
+  }
+  await t.waitFor(()=>assert.ok(alert()||location.hash.startsWith('#task/')))
+  assert.equal(read.mock.callCount(),obsidian?1:0)
+  if(change==='unchanged'){
+    const tasks=await readTasks()
+    assert.equal(tasks.length,1)
+    assert.deepEqual(tasks[0].article.targets,['csdn'])
+    for(const update of updates){
+      assert.equal(update.url,'/_linkgo/obsidian')
+      assert.equal(update.action,'progress')
+      assert.deepEqual(update.body.rows.map(row=>row.id),['csdn'])
+      assert.equal(update.body.id,tasks[0].id)
+    }
+    return
+  }
+  assert.deepEqual(updates,[])
+  assert.equal(location.hash,url)
+  assert.match(alert().textContent,change==='storage error'?/无法核对本机稿件/:/已修改或删除/)
+  assert.match(alert().textContent,/未分发/)
+  assert.ok(!document.querySelector('.review'))
+  assert.deepEqual(calls,obsidian?[]:['readArticle','articleImported'])
+  assert.deepEqual(await readTasks(),[])
+  const fresh=await open()
+  assert.deepEqual(fresh.drafts.map(d=>d.excerpt),change.startsWith('delete')?[]:[change==='storage error'?note.excerpt:'另一窗口后来修改的简介'])
+})
+
+for(const ack of ['lost','malformed','success'])test('Notion import protects a reused draft on reload with a '+ack+' acknowledgement',async t=>{
+  const ticket=crypto.randomUUID()
+  const {root}=await setup(t,ticket)
+  const {createElement}=studio('react')
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const {prepareImport}=await import('../../studio/src/sourceArticle.ts')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  const url='#import/'+ticket
+  window.history.replaceState(null,'',url)
+  t.after(()=>{delete window.HTMLDialogElement.prototype.showModal;window.history.replaceState(null,'','/')})
+  const article={source:{platform:'notion',url:'https://www.notion.so/'+'b'.repeat(32)},
+    title:'本地模拟标题',excerpt:'本次简介内容',html:'<p>独立测试内容</p>',targets:['csdn','juejin'],count:0}
+  const prior=await prepareImport(article,'source-existing',new Map(),()=>{},new AbortController().signal)
+  const open=async()=>{
+    const tab=await openWorkspace(()=>({drafts:[{...prior,targets:['wechat'],variants:{csdn:{title:'旧标题'}}}],active:prior.id}),body=>body)
+    t.after(()=>tab.close())
+    return tab
+  }
+  const calls=[]
+  window.chrome={runtime:{sendMessage(id,m,reply){
+    calls.push(m.type)
+    if(m.type==='readArticle')return reply(calls.length===1?{article}:{error:'凭据已失效'})
+    if(m.type==='articleImported')return reply(ack==='lost'?undefined:{ok:ack==='success'})
+    reply({error:'隔离测试不连接平台'})
+  }}}
+  let saved
+  const render=(workspace,key)=>root.render(createElement(ImportArticle,{ticket,key,workspace,onSaved:d=>{saved=d},onEditTargets:()=>{}}))
+  render(await open(),1)
+  const review=()=>document.querySelector('.review')
+  await t.waitFor(()=>assert.ok(review()||document.querySelector('[role="alert"]')||location.hash.startsWith('#task/')))
+  assert.equal(saved?.id,prior.id)
+  if(ack==='success'){
+    await t.waitFor(()=>assert.ok(location.hash.startsWith('#task/')))
+    window.history.back()
+    await t.waitFor(()=>assert.equal(location.hash,url))
+  }else{
+    assert.ok(review())
+    assert.deepEqual(await readTasks(),[])
+    assert.deepEqual(calls,['readArticle','articleImported'])
+  }
+  root.render(null)
+  await t.waitFor(()=>assert.ok(!document.getElementById('app').firstChild))
+  const restored=await open()
+  render(restored,2)
+  const previousTask=()=>document.querySelector('a[href^="#task/"]')
+  await t.waitFor(()=>assert.ok(review()||previousTask()||document.querySelector('[role="alert"]')))
+  assert.equal(calls.filter(m=>m==='readArticle').length,1)
+  assert.equal(calls.filter(m=>m==='articleImported').length,1)
+  if(ack==='success'){
+    assert.ok(!review())
+    assert.equal(previousTask()?.hash,'#task/'+(await readTasks())[0].id)
+    assert.match(previousTask().textContent,/任务详情/)
+  }else{
+    assert.ok(review())
+    assert.equal(document.querySelector('[aria-label="CSDN本次标题"]').value,article.title)
+    assert.equal(document.querySelector('[aria-label="掘金本次简介"]').value,article.excerpt)
+  }
+  assert.doesNotMatch(JSON.stringify(window.history.state),/本地模拟标题|本次简介内容|独立测试内容|notion\.so|旧标题/)
+  assert.deepEqual(restored.drafts.map(d=>d.targets),[['wechat']])
+  assert.equal((await readTasks()).length,ack==='success'?1:0)
+})
+
+test('Notion keeps skipped targets when resuming a closed review and returning to the editor',async t=>{
+  const ticket=crypto.randomUUID()
+  const {root}=await setup(t,ticket)
+  const {createElement}=studio('react')
+  const {ImportArticle}=await import('../../studio/src/ImportArticle.tsx')
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const workspace=await openWorkspace(()=>({drafts:[],active:''}),body=>body)
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  window.history.replaceState(null,'','#import/'+ticket)
+  t.after(()=>{workspace.close();delete window.HTMLDialogElement.prototype.showModal;window.history.replaceState(null,'','/')})
+  const article={source:{platform:'notion',url:'https://www.notion.so/'+'c'.repeat(32)},
+    title:'模拟复查选项',excerpt:'独立简介'.repeat(42),html:'<p>模拟正文</p>',targets:['csdn','juejin'],count:0}
+  const calls=[]
+  window.chrome={runtime:{sendMessage(id,m,reply){
+    calls.push(m.type)
+    if(m.type==='readArticle')return reply({article})
+    if(m.type==='articleImported')return reply({ok:true})
+    reply({error:'隔离测试'})
+  }}}
+  let returned
+  root.render(createElement(ImportArticle,{ticket,workspace,onSaved:()=>{},onEditTargets:(id,targets)=>{returned={id,targets}}}))
+  const csdn=()=>document.querySelector('[aria-label="本次分发到CSDN"]')
+  await t.waitFor(()=>assert.ok(csdn()?.checked))
+  csdn().click()
+  await t.waitFor(()=>assert.deepEqual(window.history.state.linkgoReview.skip,['csdn']))
+  document.querySelector('.review [aria-label="关闭"]').click()
+  await t.waitFor(()=>assert.ok(document.querySelector('.workflow .action-btn')))
+  document.querySelector('.workflow .action-btn').click()
+  await t.waitFor(()=>assert.ok(csdn()))
+  assert.equal(csdn().checked,false)
+  assert.match(document.querySelector('.review .primary').textContent,/仅分发到 掘金/)
+  const savedId=window.history.state.linkgoReview.id
+  Array.from(document.querySelectorAll('.review button')).find(b=>b.textContent==='返回编辑').click()
+  assert.deepEqual(returned,{id:savedId,targets:['juejin']})
+  assert.deepEqual(calls,['readArticle','articleImported'])
+  assert.deepEqual(await readTasks(),[])
+})
+
 test('a Notion handoff keeps the progress window separate from an actionable review',async t=>{
   const {root}=await setup(t)
   const {createElement}=studio('react')
@@ -1229,6 +1936,17 @@ test('a Notion handoff keeps the progress window separate from an actionable rev
   last.onerror()
   await t.waitFor(()=>assert.ok(document.querySelector('.review')&&updates.at(-1).review))
   assert.match(updates.at(-1).message,/确认/)
+  // A previously missing image could now load. This second attempt is
+  // an explicit review, not another automatic send.
+  document.querySelector('.review [aria-label="关闭"]').click()
+  await t.waitFor(()=>assert.ok(document.querySelector('.action-btn')))
+  const failedImage=last
+  document.querySelector('.action-btn').click()
+  await t.waitFor(()=>assert.ok(last!==failedImage&&last?.onload))
+  last.naturalWidth=100
+  last.onload()
+  await t.waitFor(()=>assert.match(document.querySelector('.review')?.textContent??'',/格式通过/))
+  assert.equal(relay.taskId,'')
   assert.deepEqual(await readTasks(),[])
 })
 
@@ -1479,7 +2197,7 @@ test('local file inventory stays collapsed and lists missing originals without f
       keys:async()=>Array.from(files.keys(),url=>new Request(location.origin+url)),
       match:async request=>{
         const length=files.get(new URL(request.url).pathname)
-        return {headers:new Headers(length?{'Content-Length':length}:{}),blob(){assert.fail('read media body')}}
+        return {ok:true,status:200,headers:new Headers(length?{'Content-Length':length}:{}),blob(){assert.fail('read media body')}}
       }
     })
   }
@@ -1625,6 +2343,57 @@ test('file verification isolates unreadable responses, handles regular ZIPs as a
   assert.deepEqual(await readTasks('media'),before)
 })
 
+test('file inventory flags unusable range and length metadata before opening bodies, including legacy assets',async t=>{
+  await setup(t,'early-check')
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const {inspectStorage}=await import('../../studio/src/storageUsage.ts')
+  const prefix='/_linkgo/files/'
+  const paths=['video/legacy','audio/old','image/'+'a'.repeat(64),'image/'+'b'.repeat(64),'file/no-size'].map(p=>prefix+p)
+  const files=new Map(paths.map((path,index)=>[path,[
+    {status:206},{headers:{'Content-Range':''}},{headers:{'Content-Range':'bytes 0-1/20'}},
+    {headers:{'Content-Length':'2.0'}},{}
+  ][index]]))
+  const draft={id:'a',title:'预检缓存',body:paths.map(path=>'<a href="'+path+'">文件</a>').join(''),targets:[]}
+  const db=await openWorkspace(()=>({drafts:[draft],active:'a'}),body=>body)
+  db.close()
+  let reads=0
+  globalThis.caches={has:async()=>true,open:async()=>({
+    keys:async()=>paths.map(path=>new Request(location.origin+path)),
+    match:async request=>{
+      const response=new Response('ab',files.get(new URL(request.url).pathname))
+      response.blob=async()=>{reads++;throw Error('no body scan')}
+      return response
+    }
+  })}
+  t.after(()=>{delete globalThis.caches})
+  const report=await inspectStorage(new AbortController().signal)
+  assert.deepEqual(report.missing,paths.slice(0,4))
+  assert.equal(report.incomplete,4)
+  assert.equal(report.problems[0].count,4)
+  assert.equal(reads,0)
+})
+
+test('opt-in verification flags corrupt cache metadata even when a picture digest matches',async t=>{
+  await setup(t,'truncated')
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const {imagePath}=await import('../../studio/src/articleFiles.ts')
+  const {inspectStorage}=await import('../../studio/src/storageUsage.ts')
+  const photo=new Blob(['photo'],{type:'image/png'})
+  const path=await imagePath(photo)
+  const draft={id:'a',title:'完整性检查',body:'<p>正文</p>',cover:path,targets:[]}
+  const db=await openWorkspace(()=>({drafts:[draft],active:'a'}),body=>body)
+  db.close()
+  globalThis.caches={has:async()=>true,open:async()=>({
+    keys:async()=>[new Request(location.origin+path)],
+    match:async()=>new Response(photo,{headers:{'Content-Length':'7'}})
+  })}
+  t.after(()=>{delete globalThis.caches})
+  const report=await inspectStorage(new AbortController().signal,()=>{})
+  assert.equal(report.damaged,1)
+  assert.deepEqual(report.missing,[path])
+  assert.equal(report.problems[0].count,1)
+})
+
 test('opt-in verification reads only referenced images and a library ZIP repairs one damaged image without importing articles',async t=>{
   const {show,saveTask}=await setup(t,'snapshot')
   const {openWorkspace}=await import('../../studio/src/workspace.ts')
@@ -1643,7 +2412,7 @@ test('opt-in verification reads only referenced images and a library ZIP repairs
     match:async item=>{
       const path=typeof item==='string'?item:new URL(item.url).pathname
       const value=files.get(path)
-      return {ok:true,headers:new Headers({'Content-Length':String(value.size)}),blob:async()=>{checks.push(path);return value}}
+      return {ok:true,status:200,headers:new Headers({'Content-Length':String(value.size)}),blob:async()=>{checks.push(path);return value}}
     },
     put:async(path,response)=>{writes.push(path);files.set(path,await response.blob())}
   })}
@@ -1990,7 +2759,7 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   window.chrome={runtime:{sendMessage(id,msg,reply){
     if(msg.type==='capabilities')return reply(old?{version:'0.6.62'}:{accountPlatforms:ids,reviewPlatforms:['x','wechat','feishu','huawei']})
     calls.push(msg)
-    if(msg.type==='reviewAccount')return reply({status:'unknown',reason:'blocked'})
+    if(msg.type==='reviewAccount')return reply({status:'unknown',reason:calls.filter(m=>m.type==='reviewAccount').length<=2?'unrecognized':'blocked'})
     if(msg.type==='openAccountStates')return reply({states:{wechat:'in',x:'in'}})
     peak=Math.max(peak,++active)
     const state=msg.platform==='csdn'&&csdnReturn.length?csdnReturn.shift():status[msg.platform]||'in'
@@ -2005,10 +2774,16 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   const names=()=>Array.from(document.querySelectorAll('.account-row'),el=>el.textContent)
   await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 24 个/))
   assert.equal(names().length,27)
-  assert.equal(calls.length,26)
-  assert.ok(calls.every(m=>m.type==='accountStatus'))
+  assert.equal(calls.filter(m=>m.type==='accountStatus').length,26)
+  assert.deepEqual(calls.filter(m=>m.type!=='accountStatus'),[{type:'reviewAccount',platform:'x'}])
   assert.ok(peak<=4)
-  find('.account-filters button:nth-child(2)').click()
+  const filter=label=>Array.from(document.querySelectorAll('.account-filters button')).find(btn=>btn.textContent.startsWith(label))
+  assert.equal(filter('已登录')?.textContent,'已登录 24')
+  filter('已登录').click()
+  await t.waitFor(()=>assert.equal(names().length,24))
+  assert.ok([...document.querySelectorAll('.account-state')].every(el=>el.dataset.state==='in'))
+  assert.ok(names().some(name=>name.includes('Notion已连接')))
+  filter('需登录').click()
   await t.waitFor(()=>assert.equal(names().length,2))
   assert.match(names()[0],/微信公众号登录已过期/)
   const link=find('a[aria-label="登录稀土掘金"]')
@@ -2018,15 +2793,17 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   status.juejin='in'
   window.dispatchEvent(new window.Event('focus'))
   await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 25 个/))
-  assert.equal(calls.length,27)
+  assert.equal(calls.length,28)
   assert.equal(calls.at(-1).platform,'juejin')
   assert.equal(names().length,1)
+  assert.equal(filter('已登录').textContent,'已登录 25')
   status.csdn='unknown'
   find('.account-filters button:first-child').click()
   find('.account-foot .action-btn').click()
-  await t.waitFor(()=>assert.ok(find('a[aria-label="登录CSDN"]')))
-  const csdn=find('a[aria-label="登录CSDN"]')
-  assert.equal(csdn.href,'https://passport.csdn.net/login')
+  await t.waitFor(()=>assert.ok(find('a[aria-label="打开CSDN"]')))
+  const csdn=find('a[aria-label="打开CSDN"]')
+  assert.equal(csdn.href,'https://mp.csdn.net/')
+  assert.equal(find('a[aria-label="登录CSDN"]'),null)
   csdn.addEventListener('click',event=>event.preventDefault())
   // The first post-login probe must be inconclusive even if the test
   // runner polls calls before the simulated extension timer fires.
@@ -2036,12 +2813,12 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   document.dispatchEvent(new window.Event('visibilitychange'))
   // Focus debounce (250 ms) plus first retry (850 ms) exceed the 1 s default.
   await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 25 个/),{timeout:3500})
-  assert.deepEqual(calls.slice(53).map(m=>m.platform),['csdn','csdn'])
+  assert.deepEqual(calls.slice(55).map(m=>m.platform),['csdn','csdn'])
   assert.match(find('.account-review').textContent,/1/)
   find('.account-review').click()
   await t.waitFor(()=>assert.ok(names().some(text=>text.includes('X平台拦截'))))
   assert.equal(find('.account-review'),null)
-  assert.deepEqual(calls.slice(55),[{type:'reviewAccount',platform:'x'}])
+  assert.deepEqual(calls.slice(57),[{type:'reviewAccount',platform:'x'}])
   assert.equal(names().length,27)
   status.wechat='in'
   for(const value of [true,false]){
@@ -2049,11 +2826,183 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
     document.dispatchEvent(new window.Event('visibilitychange'))
   }
   await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 27 个/))
-  assert.deepEqual(calls.slice(56),[{type:'openAccountStates',platforms:['wechat','x']},{type:'accountStatus',platform:'wechat'}])
+  assert.deepEqual(calls.slice(58),[{type:'openAccountStates',platforms:['wechat','x']},{type:'accountStatus',platform:'wechat'}])
   old=true
   find('.account-foot button').click()
   await t.waitFor(()=>assert.match(find('.account-error').textContent,/重新加载/))
-  assert.equal(calls.length,58)
+  assert.equal(calls.length,60)
+})
+
+test('platform login hints follow the account dialog, scoped refresh and sign-in without touching selections',async t=>{
+  const {root}=await setup(t,'unused')
+  const {createElement:h}=studio('react')
+  const {AccountDialog}=await import('../../studio/src/AccountDialog.tsx')
+  const {PlatformPicker}=await import('../../studio/src/PlatformPicker.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  proto.close=function(){this.open=false}
+  Object.defineProperty(document,'hidden',{configurable:true,value:false})
+  t.after(()=>{delete proto.showModal;delete proto.close;delete document.hidden})
+  const states={csdn:'in',juejin:'out',wechat:'expired',googledev:'out',x:'unknown'}
+  const messages=[]
+  window.chrome={runtime:{sendMessage(id,msg,reply){
+    messages.push(msg)
+    if(msg.type==='capabilities')return reply({accountPlatforms:Object.keys(states)})
+    reply({status:states[msg.platform]})
+  }}}
+  const scope=['wechat','csdn','juejin','x']
+  const picker=h(PlatformPicker,{key:'picker',targets:['wechat'],update:()=>assert.fail('never change selections')})
+  const row=id=>document.querySelector('.platform img[data-icon*="/'+id+'."]').parentElement
+  const hint=id=>row(id).querySelector('.platform-login')?.textContent
+  root.render(picker)
+  await t.waitFor(()=>assert.equal(hint('wechat'),'未登录'),{timeout:3000})
+  assert.equal(hint('juejin'),'未登录')
+  assert.equal(hint('googledev'),'未登录')
+  for(const id of ['csdn','x','obsidian'])assert.equal(hint(id),undefined)
+  assert.equal(messages.filter(m=>m.type==='accountStatus').length,5)
+  states.juejin='in'
+  states.csdn='out'
+  states.wechat='unknown'
+  root.render([picker,h(AccountDialog,{key:'accounts',scope,close:()=>{}})])
+  await t.waitFor(()=>assert.match(document.querySelector('.account-foot')?.textContent??'',/已登录 1 个/))
+  assert.equal(hint('wechat'),undefined)
+  assert.equal(hint('juejin'),undefined)
+  assert.equal(hint('csdn'),'未登录')
+  assert.equal(hint('googledev'),'未登录')
+  assert.equal(row('wechat').querySelector('input').checked,true)
+  states.juejin='out'
+  document.querySelector('.account-foot .action-btn').click()
+  await t.waitFor(()=>assert.match(document.querySelector('.account-foot').textContent,/已登录 0 个/))
+  Array.from(document.querySelectorAll('.account-filters button')).find(btn=>btn.textContent.startsWith('已登录')).click()
+  await t.waitFor(()=>assert.match(document.querySelector('.account-list').textContent,/没有已登录/))
+  root.render(picker)
+  states.juejin='in'
+  await t.waitFor(()=>assert.ok(!document.querySelector('.account-dialog')))
+  for(const value of [true,false]){
+    Object.defineProperty(document,'hidden',{configurable:true,value})
+    document.dispatchEvent(new window.Event('visibilitychange'))
+  }
+  await t.waitFor(()=>assert.equal(hint('juejin'),undefined),{timeout:2500})
+  assert.equal(hint('csdn'),'未登录')
+  assert.ok(messages.every(m=>['capabilities','accountStatus'].includes(m.type)))
+  const checks=messages.length
+  root.render(h(PlatformPicker,{key:'next-draft',targets:['csdn'],update:()=>assert.fail('never change selections')}))
+  await t.waitFor(()=>assert.ok(row('csdn').querySelector('input').checked))
+  await new Promise(resolve=>setTimeout(resolve,350))
+  assert.equal(messages.length,checks)
+  assert.equal(hint('csdn'),'未登录')
+  let late
+  window.chrome.runtime.sendMessage=(_,msg,reply)=>{late=reply}
+  const dialog=h(AccountDialog,{key:'accounts',scope,close:()=>{}})
+  root.render([picker,dialog])
+  await t.waitFor(()=>assert.ok(late))
+  root.render(picker)
+  await t.waitFor(()=>assert.ok(!document.querySelector('.account-dialog')))
+  late({accountPlatforms:[]})
+  assert.equal(hint('csdn'),'未登录')
+  window.chrome.runtime.sendMessage=(_,msg,reply)=>reply(undefined)
+  root.render([picker,dialog])
+  await t.waitFor(()=>assert.ok(document.querySelector('.account-error')))
+  assert.equal(hint('csdn'),undefined)
+  assert.equal(hint('googledev'),'未登录')
+})
+
+test('only the account dialog follows up app shells, without asking a signed-in author to log in',async t=>{
+  const {root}=await setup(t,'unused')
+  const {createElement:h}=studio('react')
+  const {AccountDialog}=await import('../../studio/src/AccountDialog.tsx')
+  const {scanAccounts}=await import('../../studio/src/accountChecks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  proto.close=function(){this.open=false}
+  Object.defineProperty(document,'hidden',{configurable:true,value:false})
+  t.after(()=>{delete proto.showModal;delete proto.close;delete document.hidden})
+  const scope=['csdn','infoq','x','wechat']
+  const checks=[]
+  let expired=false
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:scope,reviewPlatforms:scope})
+    if(msg.type==='reviewAccount'){
+      checks.push(msg.platform)
+      return reply({status:'in'})
+    }
+    assert.equal(msg.type,'accountStatus')
+    if(expired&&msg.platform==='csdn')return reply({status:'expired'})
+    reply({status:'unknown',reason:msg.platform==='x'?'blocked':msg.platform==='wechat'?undefined:'dynamic'})
+  }}}
+  await scanAccounts(scope,new AbortController().signal,()=>{})
+  assert.deepEqual(checks,[])
+  root.render(h(AccountDialog,{scope,close:()=>{}}))
+  await t.waitFor(()=>assert.match(document.querySelector('.account-foot')?.textContent??'',/已登录 3 个/))
+  assert.deepEqual(checks.splice(0).sort(),['csdn','infoq','wechat'])
+  assert.equal(document.querySelector('a[aria-label="登录CSDN"]'),null)
+  assert.match(document.querySelector('.account-list').textContent,/CSDN已登录/)
+  assert.match(document.querySelector('.account-list').textContent,/X平台拦截/)
+  expired=true
+  document.querySelector('.account-foot .action-btn').click()
+  await t.waitFor(()=>assert.equal(document.querySelector('a[aria-label="登录CSDN"]')?.href,'https://passport.csdn.net/login'))
+  assert.deepEqual(checks.sort(),['infoq','wechat'])
+})
+
+test('plain unknown Douyin and X sessions get an automatic live check only in a visible account dialog',async t=>{
+  await setup(t,'unused')
+  const {scanAccounts}=await import('../../studio/src/accountChecks.ts')
+  Object.defineProperty(document,'hidden',{configurable:true,value:false,writable:true})
+  t.after(()=>{delete document.hidden})
+  const scope=['douyin','x','sohu','yuque','netease','weibo','51cto','tencent','huawei','csdn','juejin']
+  const quick={yuque:{status:'unknown',reason:'timeout'},weibo:{status:'unknown',reason:'blocked'},
+    '51cto':{status:'unknown',reason:'blocked'},tencent:{status:'in'},huawei:{status:'out'},
+    csdn:{status:'unknown',reason:'verification'},juejin:{status:'expired'}}
+  const checks=[],done={}
+  let live=0,peak=0
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:scope,reviewPlatforms:scope})
+    if(msg.type==='accountStatus')return reply(quick[msg.platform]??{status:'unknown'})
+    assert.equal(msg.type,'reviewAccount')
+    checks.push(msg.platform)
+    peak=Math.max(peak,++live)
+    setTimeout(()=>{live--;reply({status:'in'})},10)
+  }}}
+  const scan=mode=>scanAccounts(scope,new AbortController().signal,(id,r)=>{done[id]=r},mode)
+  await scan('quick')
+  document.hidden=true
+  await scan('dialog')
+  assert.deepEqual(checks,[])
+  document.hidden=false
+  await scan('dialog')
+  assert.equal(peak,2)
+  assert.deepEqual(checks.sort(),['douyin','netease','sohu','x','yuque'])
+  for(const id of checks)assert.equal(done[id].status,'in')
+  assert.equal(done.weibo.detail,'平台拦截')
+  assert.equal(done.csdn.verification,true)
+  assert.equal(done.juejin.status,'expired')
+  assert.equal(done.huawei.status,'out')
+})
+
+test('live checks start before slow peers finish and cancellation stops queued tabs',async t=>{
+  await setup(t,'unused')
+  const {scanAccounts}=await import('../../studio/src/accountChecks.ts')
+  Object.defineProperty(document,'hidden',{configurable:true,value:false})
+  t.after(()=>{delete document.hidden})
+  const scope=['csdn','wechat','infoq','x']
+  const reviews=[],done=[]
+  let slow
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:scope,reviewPlatforms:scope})
+    if(msg.type==='reviewAccount')return reviews.push([msg.platform,reply])
+    if(msg.platform==='wechat'){slow=reply;return}
+    reply({status:'unknown',reason:'dynamic'})
+  }}}
+  const ctrl=new AbortController()
+  const pending=scanAccounts(scope,ctrl.signal,(id,r)=>done.push([id,r.status]),'dialog')
+  await t.waitFor(()=>assert.equal(reviews.length,2))
+  assert.deepEqual(reviews.map(([id])=>id),['csdn','infoq'])
+  ctrl.abort()
+  await pending
+  slow({status:'in'})
+  for(const [,reply] of reviews)reply({status:'in'})
+  assert.equal(reviews.length,2)
+  assert.deepEqual(done,[])
 })
 
 test('a CSDN challenge links to the official home and stays separate from login, even after checking again',async t=>{
@@ -2064,11 +3013,13 @@ test('a CSDN challenge links to the official home and stays separate from login,
   proto.showModal=function(){this.open=true}
   proto.close=function(){this.open=false}
   t.after(()=>{delete proto.showModal;delete proto.close})
-  let reviewed=false
+  Object.defineProperty(document,'hidden',{configurable:true,value:false})
+  t.after(()=>{delete document.hidden})
+  let reviewed=0
   window.chrome={runtime:{sendMessage(_,msg,reply){
     if(msg.type==='capabilities')return reply({accountPlatforms:['csdn'],reviewPlatforms:['csdn']})
-    if(msg.type==='reviewAccount')reviewed=true
-    reply({status:'unknown',reason:reviewed?'verification':undefined})
+    if(msg.type==='reviewAccount')reviewed++
+    reply({status:'unknown',reason:reviewed>=2?'verification':undefined})
   }}}
   t.mock.method(globalThis,'fetch',async()=>Response.json({status:'in'}))
   root.render(createElement(AccountDialog,{close:()=>{}}))
@@ -2152,6 +3103,238 @@ test('Markdown dialog previews a ZIP before writing and allows a new selection a
   }finally{root.unmount();mount.remove()}
 })
 
+test('version dialog cannot pin an old stored copy while the visible draft is unsaved',async t=>{
+  const {root}=await setup(t,'unused')
+  const {createElement}=studio('react')
+  const {VersionDialog}=await import('../../studio/src/VersionDialog.tsx')
+  const {openWorkspace}=await import('../../studio/src/workspace.ts')
+  const original={id:'first',title:'原题',body:'原正文',targets:[]}
+  const workspace=await openWorkspace(()=>({active:original.id,drafts:[original]}),s=>s)
+  t.after(()=>workspace.close())
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  const draft={...original,title:'改后标题',markdown:'新正文',excerpt:'改后简介',cover:'/_linkgo/files/image/abc',modified:10}
+  let copy
+  root.render(createElement(VersionDialog,{workspace,draft,restore:value=>{copy=value},close(){}}))
+  const button=()=>document.querySelector('.versions .text-action:enabled')
+  await t.waitFor(()=>assert.ok(button()))
+  button().click()
+  await t.waitFor(()=>assert.match(document.querySelector('.versions [role=alert]')?.textContent??'',/尚未保存/))
+  assert.equal(document.querySelector('.versions [role=status]'),null)
+  assert.equal(document.querySelector('.version-row'),null)
+  await workspace.autosave([draft],draft.id)
+  button().click()
+  await t.waitFor(()=>assert.match(document.querySelector('.versions [role=status]')?.textContent??'',/已保留当前版本/))
+  assert.equal(document.querySelector('.versions [role=alert]'),null)
+  document.querySelector('.version-row').click()
+  await t.waitFor(()=>assert.match(document.querySelector('.version-preview')?.textContent??'',/新正文/))
+  const cover=document.querySelector('.versions img[alt="稿件封面"]')
+  assert.equal(cover?.getAttribute('src'),draft.cover)
+  cover.dispatchEvent(new window.Event('error'))
+  await t.waitFor(()=>assert.match(document.querySelector('.versions').textContent,/封面暂时无法显示/))
+  document.querySelector('.versions .action-btn').click()
+  assert.equal(copy.cover,draft.cover)
+  assert.equal(copy.excerpt,draft.excerpt)
+  assert.equal(copy.title,draft.title)
+})
+
+async function mountImportPicker(t,workspace={importDraft:()=>assert.fail()}){
+  const {root}=await setup(t,'unused')
+  const {createElement}=studio('react')
+  const {MarkdownImportDialog}=await import('../../studio/src/MarkdownImportDialog.tsx')
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  root.render(createElement(MarkdownImportDialog,{workspace,onClose(){},onSaved(){}}))
+  const dialog=()=>document.querySelector('.markdown-import')
+  const choose=(selector,file)=>{
+    const input=dialog().querySelector(selector)
+    Object.defineProperty(input,'files',{configurable:true,value:Array.isArray(file)?file:[file]})
+    input.dispatchEvent(new window.Event('change',{bubbles:true}))
+  }
+  const replace=(index,file)=>{
+    dialog().querySelectorAll('.import-summary li button')[index].click()
+    choose('input[type=file]:not([multiple])',file)
+  }
+  await t.waitFor(()=>assert.ok(dialog()))
+  return {dialog,choose,replace}
+}
+
+test('supplementing a loose manuscript keeps the inspected text and original pictures, even with a matching filename',async t=>{
+  const saved=[],decoded=[]
+  const {dialog,choose,replace}=await mountImportPicker(t,{async importDraft(draft){saved.push(draft);return draft}})
+  globalThis.createImageBitmap=async file=>{decoded.push(await file.text());return {close(){}}}
+  globalThis.caches={open:async()=>({match:async()=>undefined,put:async()=>{}})}
+  Object.defineProperty(navigator,'serviceWorker',{value:{controller:{scriptURL:location.origin+'/article-files.js'}},configurable:true})
+  t.after(()=>{delete globalThis.createImageBitmap;delete globalThis.caches;delete navigator.serviceWorker})
+  const doc=new File(['![原图](旧.png)\n\n![插图](补.png)\n\n![尾图](尾.png)'],'原文.md')
+  const picker='input[accept*=".zip"]'
+  choose(picker,[doc,new File(['original'],'旧.png')])
+  await t.waitFor(()=>assert.equal(dialog().querySelectorAll('.import-summary li').length,2))
+  doc.arrayBuffer=async()=>{throw Error('预览后源文件已变化')}
+  choose(picker,[new File(['wrong'],'旧.png'),new File(['added'],'补.png')])
+  await t.waitFor(()=>assert.equal(dialog().querySelectorAll('.import-summary li').length,1,dialog().textContent))
+  replace(0,new File(['last'],'手选.png'))
+  await t.waitFor(()=>assert.ok(dialog().querySelector('button.primary')))
+  dialog().querySelector('button.primary').click()
+  await t.waitFor(()=>assert.equal(saved.length,1))
+  assert.deepEqual(decoded,['original','added','last'])
+  assert.equal(saved[0].title,'原文')
+})
+
+test('quota failure during image import can retry the same plan without rewriting an already saved image',async t=>{
+  const saved=[],cached=new Map(),writes=[]
+  const {dialog,choose}=await mountImportPicker(t,{async importDraft(draft){saved.push(draft);return draft}})
+  const cache={match:async key=>cached.get(key)?.clone(),put:async(key,response)=>{
+    writes.push(key)
+    if(writes.length===2)throw new DOMException('Quota exceeded','QuotaExceededError')
+    cached.set(key,response)
+  }}
+  globalThis.createImageBitmap=async()=>({close(){}})
+  globalThis.caches={open:async()=>cache}
+  Object.defineProperty(navigator,'serviceWorker',{value:{controller:{scriptURL:location.origin+'/article-files.js'}},configurable:true})
+  t.after(()=>{delete globalThis.createImageBitmap;delete globalThis.caches;delete navigator.serviceWorker})
+  choose('input[accept*=".zip"]',[new File(['![甲](a.png)\n\n![乙](b.png)\n\n最后一段'],'正文.md'),
+    new File(['first'],'a.png'),new File(['last'],'b.png')])
+  const submit=()=>dialog().querySelector('button.primary:enabled')
+  await t.waitFor(()=>assert.ok(submit()))
+  submit().click()
+  await t.waitFor(()=>assert.ok(dialog().querySelector('[role=alert]')))
+  assert.match(dialog().querySelector('[role=alert]').textContent,/存储空间不足.*重试/)
+  assert.equal(saved.length,0)
+  assert.equal(cached.size,1)
+  assert.equal(dialog().querySelector('.import-summary strong').textContent,'正文')
+  submit().click()
+  await t.waitFor(()=>assert.equal(saved.length,1))
+  assert.equal(writes.length,3)
+  assert.equal(writes[1],writes[2])
+  assert.notEqual(writes[0],writes[2])
+  assert.ok(saved[0].markdown.endsWith('最后一段'))
+  for(const key of cached.keys())assert.ok(saved[0].markdown.includes(key))
+})
+
+test('multi-backup ZIP picker excludes numbered attachments and permits switching after preview',async t=>{
+  const {dialog,choose}=await mountImportPicker(t)
+  const {zipSync,strToU8}=studio('fflate')
+  const entries={}
+  for(const name of ['甲','乙']){
+    entries[name+'/正文.md']=strToU8('# '+name+'\n\n[记录](assets/file-1.md)')
+    entries[name+'/assets/file-1.md']=strToU8('附件'+name)
+    entries[name+'/cover.png']=strToU8('封面'+name)
+  }
+  choose('input[accept*=".zip"]',new File([zipSync(entries)],'汇总.zip'))
+  for(const name of ['乙','甲']){
+    const choice=()=>dialog().querySelector('[aria-label="选择要导入的文章"]')
+    await t.waitFor(()=>assert.ok(choice()))
+    choice().click()
+    const options=()=>[...dialog().querySelectorAll('[role=option]')]
+    await t.waitFor(()=>assert.ok(options().length))
+    assert.deepEqual(options().map(el=>el.textContent),['汇总/甲/正文.md','汇总/乙/正文.md'])
+    options().find(el=>el.textContent.includes('/'+name+'/')).click()
+    await t.waitFor(()=>assert.equal(dialog().querySelector('.import-summary strong')?.textContent,name))
+    assert.match(dialog().textContent,/含独立封面 · 1 个附件/)
+  }
+})
+
+test('an explicit picture folder repairs missing ZIP note assets without switching to a neighbouring document',async t=>{
+  const {dialog,choose}=await mountImportPicker(t)
+  const {zipSync,strToU8}=studio('fflate')
+  const source='---\ntitle: "原稿"\ndescription: "保留简介"\ncover: "assets/demo/cover.png"\n---\n\n'+
+    '![配图](assets/demo/file-1.png)\n\n![复用](assets/demo/cover.png)\n\n[资料](assets/demo/file-2.pdf)'
+  choose('input[accept*=".zip"]',new File([zipSync({'LinkGo/记录.md':strToU8(source),
+    'LinkGo/assets/demo/file-2.pdf':strToU8('pdf')})],'笔记.zip'))
+  await t.waitFor(()=>assert.equal(dialog().querySelectorAll('.import-summary li').length,2))
+  const entry=(path,data)=>{
+    const file=new File([data],path.split('/').at(-1))
+    Object.defineProperty(file,'webkitRelativePath',{value:path})
+    return file
+  }
+  const supplemental=files=>{
+    const button=[...dialog().querySelectorAll('button')].find(b=>b.textContent==='按目录补选')
+    assert.ok(button)
+    button.click()
+    choose('input[webkitdirectory]',files)
+  }
+  const doc=entry('assets/其他.md','不应被读取')
+  doc.arrayBuffer=async()=>{throw Error('读取了其他文档')}
+  const photo=entry('assets/demo/file-1.png','photo'),cover=entry('assets/demo/cover.png','cover')
+  supplemental([doc,photo,entry('assets/demo/file-1.png','duplicate'),cover])
+  await t.waitFor(()=>assert.match(dialog().textContent,/存在同名图片/))
+  assert.equal(dialog().querySelectorAll('.import-summary li').length,2)
+  supplemental([doc,photo,entry('assets/other/cover.png','wrong')])
+  await t.waitFor(()=>assert.equal(dialog().querySelectorAll('.import-summary li').length,1))
+  assert.match(dialog().querySelector('.import-summary li').textContent,/demo\/cover.png/)
+  supplemental([doc,cover])
+  await t.waitFor(()=>assert.ok(dialog().querySelector('button.primary')))
+  assert.match(dialog().textContent,/已识别封面 · cover.png/)
+  assert.match(dialog().textContent,/含文章简介 · 2 处配图 · 2 张本地图片/)
+  assert.match(dialog().textContent,/1 个附件/)
+  assert.equal(dialog().querySelector('.import-summary strong').textContent,'原稿')
+})
+
+test('a bad replacement leaves the other supplements and the current manuscript ready for correction',async t=>{
+  const {dialog,choose,replace}=await mountImportPicker(t)
+  choose('input[accept*=".zip"]',new File(['![左](甲.png)\n\n![右](乙.png)'],'原文.md'))
+  await t.waitFor(()=>assert.equal(dialog().querySelectorAll('.import-summary li').length,2))
+  replace(0,new File(['ok'],'第一张.png'))
+  await t.waitFor(()=>assert.equal(dialog().querySelectorAll('.import-summary li').length,1))
+  replace(0,new File([],'空.png'))
+  await t.waitFor(()=>assert.match(dialog().textContent,/图片为空/))
+  assert.equal(dialog().querySelector('.import-summary strong')?.textContent,'原文')
+  assert.equal(dialog().querySelectorAll('.import-summary li').length,1)
+  assert.match(dialog().querySelector('.import-summary li').textContent,/乙.png/)
+  replace(0,new File(['second'],'第二张.jpg'))
+  await t.waitFor(()=>assert.ok(dialog().querySelector('button.primary')))
+  assert.equal(dialog().querySelector('[role=alert]'),null)
+  assert.match(dialog().textContent,/2 张本地图片/)
+})
+
+test('failed ZIP picture decoding allows one replacement for the cover, repeated pictures and their download link',async t=>{
+  const {zipSync,strToU8}=studio('fflate')
+  const saved=[],stored=[]
+  const {dialog,choose,replace}=await mountImportPicker(t,{async importDraft(draft){saved.push(draft);return draft}})
+  globalThis.createImageBitmap=async file=>{
+    if(await file.text()!=='fixed')throw Error('decode')
+    return {close(){}}
+  }
+  globalThis.caches={open:async()=>({match:async()=>undefined,put:async path=>stored.push(path)})}
+  Object.defineProperty(navigator,'serviceWorker',{value:{controller:{scriptURL:location.origin+'/article-files.js'}},configurable:true})
+  t.after(()=>{delete globalThis.createImageBitmap;delete globalThis.caches;delete navigator.serviceWorker})
+  const zip=zipSync({'封面测试.md':strToU8('![左](cover.png)\n\n![右][图]\n\n[原图](cover.png)\n\n[图]: cover.png'),
+    'cover.png':strToU8('corrupt')})
+  choose('input[accept*=".zip"]',new File([zip],'备份.zip'))
+  await t.waitFor(()=>assert.ok(dialog().querySelector('button.primary')))
+  dialog().querySelector('button.primary').click()
+  await t.waitFor(()=>assert.match(dialog().textContent,/无法解码图片/))
+  assert.deepEqual(saved,[])
+  assert.ok(dialog().querySelector('.import-summary li button'))
+  assert.equal(dialog().querySelector('button.primary'),null)
+  replace(0,new File(['fixed'],'替换.jpg'))
+  await t.waitFor(()=>assert.ok(dialog().querySelector('button.primary')))
+  dialog().querySelector('button.primary').click()
+  await t.waitFor(()=>assert.equal(saved.length,1))
+  assert.equal(stored.length,1)
+  assert.equal(saved[0].cover,stored[0])
+  assert.equal(saved[0].markdown.split(stored[0]).length,4)
+  assert.doesNotMatch(saved[0].markdown,/cover.png|替换.jpg/)
+})
+
+test('adding a separate assets folder to an incomplete ZIP keeps its cover and attachment',async t=>{
+  const {dialog,choose}=await mountImportPicker(t)
+  const {zipSync,strToU8}=studio('fflate')
+  const zip=zipSync({'主稿.md':strToU8('![缺图](assets/file-2.png)\n\n[材料](assets/file-1.pdf)'),
+    'cover.png':strToU8('cover'),'assets/file-1.pdf':strToU8('pdf')})
+  choose('input[accept*=".zip"]',new File([zip],'完整稿.zip'))
+  await t.waitFor(()=>assert.match(dialog().textContent,/含独立封面 · 1 个附件/))
+  assert.match(dialog().textContent,/assets\/file-2.png/)
+  choose('input[accept*=".zip"]',new File(['wrong directory'],'file-2.png'))
+  await t.waitFor(()=>assert.match(dialog().textContent,/没有匹配的图片/))
+  assert.equal(dialog().querySelector('button.primary'),null)
+  const image=new File(['new'],'file-2.png')
+  Object.defineProperty(image,'webkitRelativePath',{value:'assets/file-2.png'})
+  choose('input[webkitdirectory]',image)
+  await t.waitFor(()=>assert.ok(dialog().querySelector('button.primary')))
+  assert.match(dialog().textContent,/含独立封面 · 1 个附件/)
+  assert.match(dialog().textContent,/1 张本地图片/)
+})
+
 test('one folder picker switches between Obsidian and regular articles without reading unselected documents',async t=>{
   await setup(t,'unused')
   const {createElement}=studio('react')
@@ -2174,7 +3357,9 @@ test('one folder picker switches between Obsidian and regular articles without r
   const word=entry('文章.docx','unused')
   word.arrayBuffer=()=>assert.fail('unselected document')
   const files=[word,entry('文章.html','<h1>网页</h1><p>普通正文</p>'),entry('说明.md','# 说明\n\n普通正文'),
-    entry('子目录/札记.md','正文 [[笔记|链接]]\n\n![[图.png]]'),entry('素材/图.png','image'),entry('.trash/旧稿.md','隐藏')]
+    entry('子目录/札记.md','正文 [[笔记|链接]]\n\n![[图.png]]'),entry('素材/图.png','image'),entry('.trash/旧稿.md','隐藏'),
+    entry('LinkGo/记录.md','---\ntitle: "本地任务"\n---\n\n[文件.md](assets/demo/file-1.md)'),
+    entry('LinkGo/assets/demo/file-1.md','不应单列的附件')]
   Object.defineProperty(folder,'files',{value:files})
   folder.dispatchEvent(new window.Event('change',{bubbles:true}))
   const choose=async name=>{
@@ -2182,9 +3367,13 @@ test('one folder picker switches between Obsidian and regular articles without r
     await t.waitFor(()=>assert.ok(choice()))
     choice().click()
     const options=()=>Array.from(mount.querySelectorAll('[role=option]'))
-    await t.waitFor(()=>assert.equal(options().length,4))
+    await t.waitFor(()=>assert.equal(options().length,5))
+    assert.ok(!options().some(option=>option.textContent.includes('file-1.md')))
     options().find(option=>option.textContent==='文库/'+name).click()
   }
+  await choose('LinkGo/记录.md')
+  await t.waitFor(()=>assert.match(mount.textContent,/1 个附件/))
+  assert.equal(mount.querySelector('.import-summary strong').textContent,'本地任务')
   await choose('子目录/札记.md')
   await t.waitFor(()=>assert.match(mount.textContent,/1 处笔记链接已转为显示文字/))
   assert.match(mount.textContent,/1 处配图 · 1 张本地图片/)

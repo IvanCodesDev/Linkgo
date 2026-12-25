@@ -54,6 +54,7 @@ test('production routes keep distribution, editing and math code out of unrelate
     assert.doesNotMatch(modules,/mathjax-full|virtual:mathjax-|\/(sendDraft|preflight|reserveDelivery)\.ts\b/)
     if(name!=='History')assert.doesNotMatch(modules,/\/tasks\.ts\b/)
     if(name!=='MarkdownEditor'){
+      assert.equal(modules.includes('/articleFiles.ts'),false,name+' should not load attachment hashing and repair at startup')
       assert.doesNotMatch(modules,/\/markdown\.ts\b|codemirror|highlight\.js|\/fflate\//)
       assert.ok(bytes<350000,name+' and its dependencies are '+bytes+' bytes')
     }
