@@ -60,8 +60,10 @@ export async function readSourceArticle(ticket:string,signal?:AbortSignal){
   if(!article)throw new Error('扩展没有返回文章内容，请回到原文重新读取')
   return article
 }
-export function finishImport(ticket:string){
-  return sendExtensionMessage({type:'articleImported',ticket},'无法清理暂存记录')
+export async function finishImport(ticket:string,signal?:AbortSignal){
+  const reply=await sendExtensionMessage({type:'articleImported',ticket},'无法清理暂存记录',
+    {signal,timeoutMs:8000,timeoutMessage:'确认导入结果超时'})
+  if(!('ok' in reply)||reply.ok!==true)throw Error('扩展未确认导入结果')
 }
 export async function readNotionImage(url:string,blockId:string,spaceId:string,signal?:AbortSignal){
   const reply=await sendExtensionMessage({type:'importNotionImage',url,blockId,spaceId},'读取受限图片需要 LinkGo 扩展',

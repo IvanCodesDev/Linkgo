@@ -1,6 +1,6 @@
 import {Settings2,History as RevisionHistory,UserRound} from 'lucide-react'
 import './options.css'
-import {useCallback, useEffect, useLayoutEffect, useRef, useState} from 'react'
+import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {SquarePen, Layers, Plus, History, FileInput} from 'lucide-react'
 import {freshDraft, legacyWorkspace, cleanBody, type Draft} from './data'
@@ -9,7 +9,7 @@ import {isTarget} from './deliveryTargets'
 import {rememberStudio} from './extensionClient'
 import {startAutosave} from './autosave'
 import {useDistribution} from './useDistribution'
-import {resumeFileService} from './articleFiles'
+import {resumeFileService} from './fileService'
 import './style.css'
 import './markdown.css'
 import './workflow.css'
@@ -40,17 +40,29 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   const editing = view.page==='editor'
   const [coverBusy,setCoverBusy]=useState(false)
   const [importBusy,setImportBusy]=useState(false)
+  const [libraryWrite,setLibraryWrite]=useState<'恢复'|'删除'|''>('')
   const mediaBusy=coverBusy||importBusy
-  const waitMessage=coverBusy?'正在保存封面，请稍后再切换。':'正文正在导入，请等待完成或取消导入后再切换。'
-  useEffect(()=>initial.watchAdded(added=>setDrafts(all=>{
-    const existing=new Set(all.map(d=>d.id))
-    return [...added.filter(d=>!existing.has(d.id)),...all]
-  }),()=>setNotice('有新文章导入，请刷新查看。')),[initial])
-  const [emptyDraft]=useState(freshDraft)
-  const draft = (editing && drafts.find(d=>d.id===view.id)) || drafts.find(d=>d.id===active) || drafts[0] || emptyDraft
+  const navigationBusy=mediaBusy||!!libraryWrite
+  const waitMessage=libraryWrite?'正在'+libraryWrite+'文章，请稍后再切换。':
+    coverBusy?'正在保存封面，请稍后再切换。':'正文正在导入，请等待完成或取消导入后再切换。'
+  const [emptyDraft,setEmptyDraft]=useState(freshDraft)
+  // Keep the blank editor mounted if a different tab adds the first article.
+  // Its temporary ID only becomes a stored active key after the first edit.
+  const activeDraft=drafts.find(d=>d.id===active)
+  const savedActive=activeDraft?.id??drafts[0]?.id??''
+  const draft = (editing && drafts.find(d=>d.id===view.id)) || activeDraft ||
+    (editing&&active===emptyDraft.id?emptyDraft:drafts[0]) || emptyDraft
+  const receiveAdded=useEffectEvent((added:Draft[])=>{
+    if(editing&&draft===emptyDraft)setNotice('其他窗口新增的文章已放入文章库。')
+    setDrafts(all=>{
+      const existing=new Set(all.map(d=>d.id))
+      return [...added.filter(d=>!existing.has(d.id)),...all]
+    })
+  })
+  useEffect(()=>initial.watchAdded(receiveAdded,()=>setNotice('有新文章导入，请刷新查看。')),[initial])
   useLayoutEffect(()=>{
     const navigate=(event:HashChangeEvent)=>{
-      if(mediaBusy){
+      if(navigationBusy){
         history.replaceState(history.state,'',event.oldURL)
         setNotice(waitMessage)
         return
@@ -58,17 +70,17 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
       setView(readRoute());setPanel(undefined);setImportOpen(false);setNotice('');window.scrollTo(0,0)
     }
     window.addEventListener('hashchange',navigate)
-    if(mediaBusy)window.addEventListener('beforeunload',warnBeforeLeaving)
+    if(navigationBusy)window.addEventListener('beforeunload',warnBeforeLeaving)
     return ()=>{
       window.removeEventListener('hashchange',navigate)
       window.removeEventListener('beforeunload',warnBeforeLeaving)
     }
-  },[mediaBusy,waitMessage])
+  },[navigationBusy,waitMessage])
   useEffect(()=>{if(editing)setActive(draft.id)},[draft.id,editing])
   const [panel,setPanel]=useState<'versions'|'platforms'|'accounts'>()
   const [importOpen,setImportOpen] = useState(false)
   function openArticle(d:Draft){
-    if(mediaBusy){setNotice(waitMessage);return}
+    if(navigationBusy){setNotice(waitMessage);return}
     location.hash='editor/'+d.id
     setView(readRoute())
     setActive(d.id)
@@ -82,24 +94,30 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   const title = useRef<HTMLInputElement>(null)
   const updateDraft = useCallback((id:string, change: Partial<Draft>) => {
     const patch={...change,modified:Date.now()}
-    setDrafts(all=>!all.length&&id===emptyDraft.id ? [{...emptyDraft,...patch}]
+    setDrafts(all=>id===emptyDraft.id&&!all.some(d=>d.id===id) ? [{...emptyDraft,...patch},...all]
       : all.map(d=>d.id===id?{...d,...patch}:d))
   },[emptyDraft])
   const update = useCallback((change:Partial<Draft>)=>updateDraft(draft.id,change),[draft.id,updateDraft])
   async function restoreDrafts(copies:Draft[]){
-    await initial.restoreCopies(copies,active||copies[0].id)
+    setLibraryWrite('恢复')
+    try{await initial.restoreCopies(copies,savedActive||copies[0].id)}
+    finally{setLibraryWrite('')}
     setDrafts(all=>[...copies,...all])
-    setActive(current=>current||copies[0].id)
+    setActive(current=>current===active?savedActive||copies[0].id:current)
   }
   async function removeDraft(id:string){
     const next=drafts.filter(d=>d.id!==id)
-    const nextActive=active===id?(next[0]?.id||''):active
+    const nextActive=savedActive===id?(next[0]?.id||''):savedActive
+    setLibraryWrite('删除')
     try {
       await initial.commit([],nextActive,id)
     } catch(error) {
       setNotice(error instanceof DraftConflict?'另一窗口已修改此稿，请刷新后再删除。':'删除失败，请检查浏览器存储。')
       return false
-    }
+    }finally{setLibraryWrite('')}
+    // A deleted ID stays retired in the workspace to reject late autosaves.
+    // The next blank editor must not reuse it for a new article.
+    if(id===emptyDraft.id)setEmptyDraft(freshDraft)
     setDrafts(all=>all.filter(d=>d.id!==id))
     setActive(current=>current===id?nextActive:current)
     return true
@@ -107,7 +125,7 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   useLayoutEffect(()=>{
     const guard=(event:BeforeUnloadEvent)=>warnBeforeLeaving(event)
     window.addEventListener('beforeunload',guard)
-    const cancel=startAutosave(()=>initial.autosave(drafts,active),recoveries=>{
+    const cancel=startAutosave(()=>initial.autosave(drafts,savedActive),recoveries=>{
       window.removeEventListener('beforeunload',guard)
       setSaveError('')
       if(!recoveries.length)return
@@ -126,7 +144,7 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
       setNotice('另一窗口已修改或删除原稿，本窗口的修改已另存为副本。')
     },setSaveError)
     return ()=>{cancel();window.removeEventListener('beforeunload',guard)}
-  },[active,drafts,initial,retry,editorKeys])
+  },[savedActive,drafts,initial,retry,editorKeys])
   useEffect(()=>{if(!notice)return;const timer=setTimeout(()=>setNotice(''),3400);return ()=>clearTimeout(timer)},[notice])
   function create(){
     const next={...freshDraft(),modified:Date.now()}
@@ -140,17 +158,24 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   const actions=<div className="article-actions">
     <button className="new" onClick={()=>mediaBusy?setNotice(waitMessage):create()}><Plus/>新建文章</button>
     <button className="new" aria-label="导入文章" onClick={()=>mediaBusy?setNotice(waitMessage):setImportOpen(true)}><FileInput/>导入</button>
-    {editing&&<button className="new" aria-label="版本历史" disabled={mediaBusy||!drafts.length} onClick={()=>setPanel('versions')}><RevisionHistory/>版本</button>}
+    {editing&&<button className="new" aria-label="版本历史" disabled={mediaBusy||draft===emptyDraft} onClick={()=>setPanel('versions')}><RevisionHistory/>版本</button>}
   </div>
   function imported(article:Draft){
     setDrafts(all=>all.some(d=>d.id===article.id)?all:[article,...all])
     setActive(article.id)
+  }
+  function lateImport(article:Draft){
+    // The local workspace already knows the committed ID, so its cross-tab
+    // watcher will not add it. Keep the active editor and any newer edits.
+    setDrafts(all=>all.some(d=>d.id===article.id)?[...all]:[article,...all])
+    setNotice('稿件已保存在文章库中，本次未分发。')
   }
   const [repair,setRepair]=useState<{key:string,checks:Map<string,boolean>,resume:boolean}>()
   useLayoutEffect(()=>{
     if(!editing||repair?.key!==editorKey)setRepair(undefined)
   },[editing,editorKey,repair])
   const {start,inspect,busy,error,dialog:duplicateDialog}=useDistribution(draft,undefined,mediaBusy||!editing,{
+    saved:{snapshot:initial.backupSnapshot,draft},
     onRepair:checks=>setRepair({key:editorKey,checks,resume:true})
   })
   async function distribute(){
@@ -165,8 +190,8 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     <header><div className="brand"><img src="/assets/linkgo-wordmark.svg" alt="LinkGo"/></div></header>
     <nav aria-label="文章编辑器导航">
       <button className={editing?'current':''} aria-label="编辑文章" onClick={()=>editing?title.current?.focus():openArticle(draft)}><SquarePen/></button>
-      <button className={['library','content','targets'].includes(view.page)?'current':''} aria-label="我的文章" onClick={()=>mediaBusy?setNotice(waitMessage):location.hash='library'}><Layers/></button>
-      <button className={['history','task','cleanup'].includes(view.page)?'current':''} aria-label="历史记录" onClick={()=>mediaBusy?setNotice(waitMessage):location.hash='history'}><History/></button>
+      <button className={['library','content','targets'].includes(view.page)?'current':''} aria-label="我的文章" onClick={()=>navigationBusy?setNotice(waitMessage):location.hash='library'}><Layers/></button>
+      <button className={['history','task','cleanup'].includes(view.page)?'current':''} aria-label="历史记录" onClick={()=>navigationBusy?setNotice(waitMessage):location.hash='history'}><History/></button>
     </nav>
     {saveError&&<div className="save-warning" role="alert">{saveError}<button onClick={()=>setRetry(n=>n+1)}>重新保存</button></div>}
     {editing ? <main><div className="workspace-head"><h1>文章编辑器</h1>{actions}</div>
@@ -188,10 +213,20 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
       {error&&<p role="alert">{error}</p>}
       <button className="primary" disabled={busy||mediaBusy} onClick={distribute}>{importBusy?'正在导入正文…':coverBusy?'正在保存封面…':busy?'正在检查稿件…':'一键分发'}</button>
     </aside></div></main> : view.page==='import' ?
-      <ImportArticle key={view.id} ticket={view.id||''} workspace={initial} onSaved={imported}/> :
+      <ImportArticle key={view.id} ticket={view.id||''} workspace={initial} onSaved={imported} onLateSave={lateImport}
+        onImportFiles={()=>setImportOpen(true)}
+        onEditTargets={(id,targets)=>{
+          // A matching note can reuse a draft with a different platform selection.
+          // Only carry the explicit selection back, never temporary review edits.
+          const previous=drafts.find(d=>d.id===id)?.targets
+          if(previous&&(previous.length!==targets.length||targets.some((t,i)=>t!==previous[i])))
+            updateDraft(id,{targets})
+        }}/> :
       view.page==='library'?<Library restore={restoreDrafts} remove={removeDraft} drafts={drafts} snapshot={initial.backupSnapshot}/>:
-      view.page==='history'||view.page==='cleanup'?<HistoryView cleanup={view.page==='cleanup'} notionPage={view.page==='history'&&/^[a-f0-9]{32}$/.test(view.id)?view.id:undefined}/>:
-      <Workflow view={view} drafts={drafts} update={updateDraft} repairPictures={(article,checks)=>{
+      view.page==='history'||view.page==='cleanup'?<HistoryView
+        obsidianNote={view.page==='history'?/^obsidian-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(view.id)?.[1]:undefined}
+        cleanup={view.page==='cleanup'} notionPage={view.page==='history'&&/^[a-f0-9]{32}$/.test(view.id)?view.id:undefined}/>:
+      <Workflow view={view} snapshot={initial.backupSnapshot} articleKey={view.id?editorKeys.get(view.id):undefined} drafts={drafts} update={updateDraft} repairPictures={(article,checks)=>{
         if(mediaBusy)return
         setRepair({key:editorKeys.get(article.id)??article.id,checks,resume:view.page==='targets'&&article.targets.some(isTarget)})
         openArticle(article)
@@ -199,10 +234,11 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     {editing&&panel==='accounts'&&<AccountDialog close={()=>setPanel(undefined)}/>}
     {editing&&panel==='platforms'&&<PlatformOptions article={draft} update={update} close={()=>setPanel(undefined)}/>}
     {editing&&panel==='versions'&&<VersionDialog key={draft.id} workspace={initial} draft={draft} restore={copy=>{setPanel(undefined);editCopy(copy)}} close={()=>setPanel(undefined)}/>}
-    {importOpen&&<MarkdownImportDialog workspace={initial} onClose={()=>setImportOpen(false)} onSaved={article=>{
+    {importOpen&&<MarkdownImportDialog workspace={initial} onClose={()=>setImportOpen(false)} onLateSave={lateImport} onSaved={article=>{
       imported(article)
       setImportOpen(false)
-      location.hash='content/'+article.id
+      if(view.page==='import')location.replace('#content/'+article.id)
+      else location.hash='content/'+article.id
     }}/>}
     {editing&&duplicateDialog}
     {notice && <div className="toast" role="status">{notice}</div>}
@@ -210,17 +246,17 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
 }
 const root=createRoot(document.getElementById('root')!)
 rememberStudio()
-// Fetch just the current page while local drafts and media are opening.
-const firstPage=readRoute().page
-if(firstPage==='editor'){
+// Warm the editor while a desktop note is being received and stored.
+const {page:firstPage,id:firstId}=readRoute()
+if(firstPage==='editor'||(firstPage==='import'&&firstId?.startsWith('obsidian-'))){
   MarkdownEditor.preload()
   PlatformPicker.preload()
   CoverUpload.preload()
 }
+if(firstPage==='import')ImportArticle.preload()
 else if(firstPage==='library')Library.preload()
-else if(firstPage==='import')ImportArticle.preload()
 else if(firstPage==='history'||firstPage==='cleanup')HistoryView.preload()
-else Workflow.preload()
+else if(firstPage!=='editor')Workflow.preload()
 Promise.all([openWorkspace(legacyWorkspace,cleanBody),resumeFileService().catch(()=>{})]).then(([initial])=>root.render(<App initial={initial}/>)).catch(()=>{
   root.render(<main><section className="sheet" role="alert">本地草稿暂时无法读取，原有数据已保留。<button className="text-action" onClick={()=>location.reload()}>重新加载</button></section></main>)
 })
