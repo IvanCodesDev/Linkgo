@@ -1,4 +1,4 @@
-"""Build or check both LinkGo extension downloads. Requires Python 3 and Git."""
+"""Build or check both LinkGo extension downloads. Requires Python 3, Git and the studio build dependencies."""
 import argparse
 from hashlib import sha256
 from base64 import b64encode
@@ -7,6 +7,7 @@ import json
 import re
 from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 
@@ -120,6 +121,44 @@ def notion_catalog(check):
         target.write_text(content, encoding="utf-8")
 
 
+def standalone(connector):
+    """Build from a clean Vite output. Do not embed the website or any ZIP."""
+    studio = ROOT / "apps/studio"
+    entries = connector.copy()
+    manifest = json.loads(entries["manifest.json"])
+    manifest["options_page"] = "index.html"
+    manifest["background"]["service_worker"] = "bundledWorker.js"
+    # Replace the localhost image reader for published CSDN and WeChat posts.
+    manifest["host_permissions"] += ["https://" + host + "/*" for host in
+        ("img-blog.csdn.net", "mmbiz.qpic.cn", "mmbiz.qlogo.cn", "mmbiz.qpic.com")]
+    check_permissions(manifest)
+    entries["manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+    entries["bundledWorker.js"] = b"import './article-files.js'\nimport './worker.js'\n"
+    raw = subprocess.check_output(["git", "ls-files", "-z", "--", "assets", "article-files.js"],
+                                  cwd=studio / "public")
+    for name in (item for item in raw.decode().split("\0") if item):
+        path = studio / "public" / name
+        if path.resolve() != path or name in entries:
+            raise SystemExit("Invalid editor asset: " + name)
+        entries[name] = release_bytes(path)
+    with TemporaryDirectory(prefix="linkgo-browser-") as tmp:
+        command = ("import {build} from 'vite';"
+                   "await build({logLevel:'error',build:{outDir:process.argv[1],copyPublicDir:false,modulePreload:false}})")
+        subprocess.run(["node", "--input-type=module", "-e", command, tmp], cwd=studio, check=True)
+        dist = Path(tmp)
+        for path in dist.rglob("*"):
+            if path.is_dir():
+                continue
+            name = path.relative_to(dist).as_posix()
+            if (name != "index.html" and not re.fullmatch(r"assets/[\w.-]+-[\w-]{8}\.(js|css)", name)
+                    or name in entries or path.resolve() != path):
+                raise SystemExit("Unexpected editor output: " + name)
+            entries[name] = release_bytes(path)
+    if not {"index.html", "article-files.js"}.issubset(entries) or any(n.endswith(".zip") for n in entries):
+        raise SystemExit("Incomplete or recursive browser package")
+    return dict(sorted(entries.items()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify without writing")
@@ -139,9 +178,13 @@ def main():
             if args.check:
                 raise SystemExit(f"{section} version is out of date. Run npm run pack:extension")
             guide.write_text(updated, encoding="utf-8")
+    entries = standalone(entries)
     payload = OUTPUTS[0].read_bytes() if args.check else build(entries)
     verify(payload, entries)
-    for path in OUTPUTS:
+    outputs = OUTPUTS if args.check else (*OUTPUTS, ROOT / "dist/linkgo-extension.zip")
+    for path in outputs:
+        if path.resolve() != path:
+            raise SystemExit("Unexpected download path: " + str(path))
         if not args.check:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(payload)

@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from package_extension import ROOT, OUTPUTS, build, release_bytes, sources, verify
+from package_extension import ROOT, OUTPUTS, build, release_bytes, sources, standalone, verify
 
 
 def tracked(folder):
@@ -50,10 +50,9 @@ def desktop_plugin():
 def main():
     version, display, extension = sources()
     download = read(OUTPUTS[0])
-    verify(download, extension)
-    # Use the exact bytes already distributed to browser users.
-    with ZipFile(BytesIO(download)) as archive:
-        extension = {name: archive.read(name) for name in extension}
+    verify(download, standalone(extension))
+    # Desktop integrations still use the local server and raw connector.
+    # The separate browser download includes its own editor.
     files = {}
     manifest = {"version": version, "version_name": display}
     for app in ("website", "studio"):
