@@ -142,10 +142,12 @@ def standalone(connector):
             raise SystemExit("Invalid editor asset: " + name)
         entries[name] = release_bytes(path)
     with TemporaryDirectory(prefix="linkgo-browser-") as tmp:
+        # Windows runners can return an 8.3 alias (RUNNER~1) for TEMP.
+        # Canonicalize the root before comparing individual output paths.
+        dist = Path(tmp).resolve(strict=True)
         command = ("import {build} from 'vite';"
                    "await build({logLevel:'error',build:{outDir:process.argv[1],copyPublicDir:false,modulePreload:false}})")
-        subprocess.run(["node", "--input-type=module", "-e", command, tmp], cwd=studio, check=True)
-        dist = Path(tmp)
+        subprocess.run(["node", "--input-type=module", "-e", command, str(dist)], cwd=studio, check=True)
         for path in dist.rglob("*"):
             if path.is_dir():
                 continue
