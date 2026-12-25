@@ -401,3 +401,42 @@ test('home pauses offscreen animations and coalesces pointer updates, including 
   assert.equal(frame,undefined)
   assert.equal(pupils.style.transform,'')
 })
+
+
+test('standalone editor uses internal messages, isolates host frames and links to the online guide',async t=>{
+  const id='egkcbefkcbmbenjgccnggaadcpfejplj'
+  const origin='chrome-extension://'+id
+  const editor={id,origin,frameId:0,tab:{id:7},url:origin+'/index.html#editor'}
+  const noop={addListener(){}}
+  let receive,external,connect,tab
+  const session={}
+  globalThis.chrome={tabs:{onRemoved:noop,onUpdated:noop,create:async()=>editor.tab,update:async(_,args)=>{tab=args}},
+    storage:{session:{get:async()=>session,set:async data=>Object.assign(session,data),remove:async()=>{}}},
+    windows:{onRemoved:noop},runtime:{
+      id,getURL:path=>origin+'/'+path,getManifest:()=>({options_page:'index.html',version:'1.0'}),
+      onConnectExternal:noop,onConnect:{addListener(fn){connect=fn}},
+      onMessage:{addListener(fn){receive=fn}},onMessageExternal:{addListener(fn){external=fn}}
+    }}
+  t.after(()=>{delete globalThis.chrome})
+  await import('../../extension/worker.js?standalone')
+  const {openImport,lastStudio}=await import('../../extension/sourceTransfer.js')
+  assert.equal(await lastStudio(),origin)
+  const ticket=await openImport({title:'本机导入'})
+  assert.equal(tab.url,origin+'/index.html#import/'+ticket)
+  const result=await new Promise(resolve=>receive({type:'readArticle',ticket},editor,resolve))
+  assert.equal(result.article.title,'本机导入')
+  const probe={type:'capabilities'}
+  receive(probe,editor,reply=>assert.ok(reply.platforms.includes('csdn')))
+  external(probe,editor,()=>assert.fail('internal origin passed external gate'))
+  for(const patch of [{id:'other'},{frameId:1},{tab:null},{url:origin+'/popup.html'},{origin:'https://www.notion.so'}]){
+    const sender={...editor,...patch}
+    receive(probe,sender,()=>assert.fail('non-editor received capabilities'))
+    let closed=false
+    connect({sender,name:'linkgo-delivery',disconnect(){closed=true}})
+    assert.ok(closed)
+  }
+  const popup=new JSDOM(file('extension/popup.html'))
+  t.after(()=>popup.window.close())
+  assert.deepEqual([...popup.window.document.querySelectorAll('nav a')].map(a=>a.getAttribute('href')),
+    ['index.html','https://ivancodesdev.github.io/Linkgo/docs/','https://ivancodesdev.github.io/Linkgo/'])
+})

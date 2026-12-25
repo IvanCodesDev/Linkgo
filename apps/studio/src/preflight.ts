@@ -188,7 +188,7 @@ function loadImage(src:string,signal:AbortSignal,measure?:(image:HTMLImageElemen
 // Browsers may still display a decoded image after the underlying file has
 // been evicted. A later upload needs the original bytes as well as a preview.
 function pictureLoader(metadata?:Map<string,PictureInfo>){
-  let local:Promise<Cache>|undefined
+  let local:ReturnType<typeof openFileCache>|undefined
   // A full URL, a relative path and several crop fragments can refer to
   // one cached file. Keep just its metadata for this scan. Each distinct
   // view still needs its own decode and dimensions.

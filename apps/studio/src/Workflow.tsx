@@ -3,7 +3,7 @@ import {checkExtension,deliver,extensionIssue,allDraftsReady,failureKind,needsLo
 import {articleExcerpt} from './articleExcerpt'
 import {isTarget,targets} from './deliveryTargets'
 import {useLoginHints} from './platformAccounts'
-import {sendExtensionMessage} from './extensionClient'
+import {extensionDownload,sendExtensionMessage} from './extensionClient'
 import {DeliveryDiagnostics} from './DeliveryDiagnostics'
 import {extensionRelease,olderPackage} from './extensionRelease'
 import type {DeliveryResult,Target} from './tasks'
@@ -496,21 +496,21 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
             '本地图片已通过复查，可重试此平台。':
             id==='infoq'&&message.includes('编辑页已有其他内容')?'InfoQ 草稿中已有内容，请先核对分发结果，确认还需要补哪些图片。':
             legacyCtoUpload?'上次分发使用了旧版图片上传方式。请重新加载最新版 LinkGo 扩展，再继续分发。':failureText(message,result?.state==='error'&&result.notSubmitted)}
-          {legacyCtoUpload&&<> · <a href="/downloads/linkgo-extension.zip" download>下载更新</a></>}
+          {legacyCtoUpload&&<> · <a href={extensionDownload} download>下载更新</a></>}
           {management&&<> · <a href={management} target="_blank" rel="noreferrer">打开内容管理</a></>}
         </p>}
-        {target&&result?.state==='created'&&result.editorError&&<p className="delivery-error">{result.editorError}{needsLogin(result.editorError)&&<> · <a href={target==='feishu'&&task.article.destinations?.feishu?.id==='personal-drive'?'https://my.feishu.cn/drive/home/':targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a></>}{result.editorError.includes('版本')&&<> · <a href="/downloads/linkgo-extension.zip" download>下载扩展</a></>}</p>}
+        {target&&result?.state==='created'&&result.editorError&&<p className="delivery-error">{result.editorError}{needsLogin(result.editorError)&&<> · <a href={target==='feishu'&&task.article.destinations?.feishu?.id==='personal-drive'?'https://my.feishu.cn/drive/home/':targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a></>}{result.editorError.includes('版本')&&<> · <a href={extensionDownload} download>下载扩展</a></>}</p>}
       </div>
     })}</div>
     {checkConnection&&connection?.state==='wrongPage'&&<p className="extension-help">请在启用扩展的浏览器中，以独立标签页打开 localhost:5176 或 127.0.0.1:5176 的文章编辑器。</p>}
     {checkConnection&&connection?.state==='unreachable'&&<p className="extension-help">文章编辑器暂未收到扩展响应。请确认扩展已在当前浏览器启用，刷新文章编辑器后重试。 <button className="text-action" onClick={()=>setProbeAttempt(n=>n+1)}>重新检测</button></p>}
     {checkConnection&&needsUpdate&&<p className="extension-help">
       {updateAvailable&&<>当前扩展 {connection.version}，可更新至 {extensionRelease}。</>}
-      {!connection.quietDelivery?'请加载最新版 LinkGo 扩展以使用后台并行分发。':wechatOutdated&&task.article.targets.includes('wechat')?'请在扩展管理页加载最新版 LinkGo 扩展，再刷新文章编辑器。':selected.some(excerptOutdated)?'请更新扩展后继续同步文章简介。':'已连接的扩展尚未支持标注的平台。'}<a href="/downloads/linkgo-extension.zip" download>下载更新</a>
+      {!connection.quietDelivery?'请加载最新版 LinkGo 扩展以使用后台并行分发。':wechatOutdated&&task.article.targets.includes('wechat')?'请在扩展管理页加载最新版 LinkGo 扩展，再刷新文章编辑器。':selected.some(excerptOutdated)?'请更新扩展后继续同步文章简介。':'已连接的扩展尚未支持标注的平台。'}<a href={extensionDownload} download>下载更新</a>
     </p>}
     {failedWriter&&updateAvailable&&!needsUpdate&&!active&&<p className="extension-help">
       当前扩展 {connection.version}，可更新至 {extensionRelease}。更新后请先核对原稿。
-      <a href="/downloads/linkgo-extension.zip" download>下载更新</a>
+      <a href={extensionDownload} download>下载更新</a>
     </p>}
     {actionError&&<p role="alert">{actionError}</p>}
     {!task.cancelledAt&&issues.length>0&&<DeliveryDiagnostics key={task.id} task={task} issues={issues} connection={connection}/>}

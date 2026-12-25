@@ -29,23 +29,32 @@ import {oschinaDraft} from './oschinaDraft.js'
 import {creatorDraft,openCreatorDraft} from './creatorDraft.js'
 import {enqueueDelivery} from './deliveryQueue.js'
 import {pruneUploadCache} from './uploadCache.js'
-import {discardSource,importMessage,pruneSources} from './sourceTransfer.js'
+import {bundledOrigin,discardSource,importMessage,pruneSources} from './sourceTransfer.js'
 import {notionRequest,connectNotion} from './notionBridge.js'
 pruneUploadCache().catch(()=>{})
 pruneSources().catch(()=>{})
 chrome.tabs.onRemoved.addListener(id=>{discardSource(id).catch(()=>{})})
 chrome.tabs.onRemoved.addListener(id=>{chrome.storage.session.remove('notion-link:'+id).catch(()=>{})})
 const studio = new Set(['http://127.0.0.1:5176', 'http://localhost:5176'])
+const bundled=bundledOrigin()
+// Content scripts share the extension ID. Only the top-level packaged
+// editor tab can use the privileged Studio handlers, never a host page.
+function internalStudio(sender){
+  return !!bundled&&sender?.id===chrome.runtime.id&&sender.origin===bundled&&
+    sender.frameId===0&&Number.isInteger(sender.tab?.id)&&
+    sender.url?.split(/[?#]/,1)[0]===bundled+'/index.html'
+}
 
 // Only a session flag is needed for editors that are already open. Keep it
 // through service worker restarts without storing the title or excerpt.
 function reviewKey(origin,taskId,platform){
-  if(!studio.has(origin)||typeof taskId!=='string'||!/^[\w-]{1,80}$/.test(taskId)||
+  if(!(studio.has(origin)||bundled&&origin===bundled)||typeof taskId!=='string'||!/^[\w-]{1,80}$/.test(taskId)||
     typeof platform!=='string'||!/^[a-z0-9]{1,30}$/.test(platform))return
   return 'excerpt-reviewed:'+origin+':'+platform+':'+taskId
 }
 
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+  if(internalStudio(sender))return studioMessage(message,sender,reply)
   if(message?.type==='notion'&&sender.id===chrome.runtime.id&&sender.frameId===0&&sender.tab){
     notionRequest(message,sender).then(reply,error=>reply({error:error.message}))
     return true
@@ -122,12 +131,20 @@ chrome.tabs.onUpdated.addListener((_id,change,tab)=>{
 })
 chrome.windows.onRemoved.addListener(windowId=>{clearCtoWindow(windowId).catch(()=>{})})
 
+if(bundled)chrome.runtime.onConnect.addListener(port=>{
+  if(internalStudio(port.sender))studioPort(port)
+  else port.disconnect()
+})
 chrome.runtime.onConnectExternal.addListener(port=>{
-  if(port.name.startsWith('linkgo-notion:')&&studio.has(port.sender?.origin)&&port.sender?.frameId===0){
+  if(!studio.has(port.sender?.origin)||port.sender?.frameId!==0)return port.disconnect()
+  studioPort(port)
+})
+function studioPort(port){
+  if(port.name.startsWith('linkgo-notion:')){
     connectNotion(port)
     return
   }
-  if(port.name!=='linkgo-delivery'||!studio.has(port.sender?.origin)||port.sender?.frameId!==0){
+  if(port.name!=='linkgo-delivery'){
     port.disconnect()
     return
   }
@@ -144,9 +161,12 @@ chrome.runtime.onConnectExternal.addListener(port=>{
       .then(result=>send({result}),error=>send({result:{error:error.message}}))
   }
   port.onMessage.addListener(start)
-})
+}
 chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
   if (!studio.has(sender.origin) || sender.frameId!==0) return
+  return studioMessage(message,sender,reply)
+})
+function studioMessage(message,sender,reply){
   if(message.type==='openAccountStates'){
     openAccountStates(message.platforms).then(states=>reply({states}),()=>reply({states:{}}))
     return true
@@ -172,6 +192,7 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
     return true
   }
   if(message.type==='studioReady'){
+    if(bundled){reply({ok:true});return}
     chrome.storage.local.set({studioOrigin:sender.origin}).then(()=>reply({ok:true}),()=>reply({ok:false}))
     return true
   }
@@ -256,4 +277,4 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
   deliverLegacy(message,sender.origin).then(reply,err=>reply({error:err.message}))
 
   return true
-})
+}

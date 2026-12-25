@@ -3,7 +3,7 @@ import {ChangedImage,checkedLocalImage,filePath} from './articleFiles'
 import {articleAnchorId} from './articleAnchors'
 import {documentAccess} from './documentAccess'
 import {isTarget,targets} from './deliveryTargets'
-import {extensionId,runtimeApi,sendExtensionMessage,type Reply} from './extensionClient'
+import {extensionId,isStudioPage,runtimeApi,sendExtensionMessage,type Reply} from './extensionClient'
 import type {Draft} from './data'
 import {fetchSourceImage,needsSourceReader} from './sourceArticle'
 import {usesBodyDigest} from '../../extension/draftLinks.mjs'
@@ -332,7 +332,7 @@ export function checkExtension(fresh=false):Promise<ExtensionStatus>{
   return probing=request
 }
 async function probeExtension():Promise<ExtensionStatus>{
-  if(!['http://127.0.0.1:5176','http://localhost:5176'].includes(location.origin)||window.top!==window)return {state:'wrongPage'}
+  if(!isStudioPage())return {state:'wrongPage'}
   let timeout:number|undefined
   try{
     const reply=await Promise.race([

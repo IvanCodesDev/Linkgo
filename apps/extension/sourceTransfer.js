@@ -1,6 +1,19 @@
 // Temporary, per-tab handoff. Never put the document or its URL in browser history.
 const studioOrigin='http://127.0.0.1:5176'
+// Only the self-contained download has an editor. Source checkouts and
+// the local server kit keep their existing localhost workspace.
+export function bundledOrigin(){
+  if(globalThis.chrome?.runtime?.getManifest?.()?.options_page==='index.html')
+    return chrome.runtime.getURL('').replace(/\/$/,'')
+}
+export function studioPage(origin){
+  if(origin&&origin===bundledOrigin())return origin+'/index.html'
+  if(origin===studioOrigin||origin==='http://localhost:5176')return origin+'/'
+  throw new Error('文章编辑器地址无效')
+}
 export async function lastStudio(){
+  const bundled=bundledOrigin()
+  if(bundled)return bundled
   const {studioOrigin:origin}=await chrome.storage.local.get('studioOrigin')
   return origin==='http://localhost:5176'?origin:studioOrigin
 }
@@ -15,8 +28,8 @@ export async function pruneSources(){
   if(expired.length)await session.remove(expired)
 }
 
-export async function openImport(article,origin=studioOrigin,notion){
-  if(origin!==studioOrigin&&origin!=='http://localhost:5176')throw new Error('文章编辑器地址无效')
+export async function openImport(article,origin=bundledOrigin()||studioOrigin,notion){
+  const editor=studioPage(origin)
   await pruneSources()
   const ticket=crypto.randomUUID()
   // Bind the ticket before the first studio request; do not navigate an
@@ -25,7 +38,7 @@ export async function openImport(article,origin=studioOrigin,notion){
   try{
     const binding=notion?{['notion-link:'+tab.id]:{...notion,ticket,origin}}:{}
     await chrome.storage.session.set({[key(tab.id)]:{article,ticket,origin,expires:Date.now()+lifetime},...binding})
-    await chrome.tabs.update(tab.id,{active:!notion,url:origin+'/#import/'+ticket})
+    await chrome.tabs.update(tab.id,{active:!notion,url:editor+'#import/'+ticket})
     return ticket
   }catch{
     // Navigation may fail after both entries were saved. Don't leave a

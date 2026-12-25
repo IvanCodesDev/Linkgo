@@ -16,6 +16,15 @@ type ExtensionRuntime = {
 }
 
 export const extensionId='egkcbefkcbmbenjgccnggaadcpfejplj'
+export function bundledStudio(){
+  return globalThis.location?.origin==='chrome-extension://'+extensionId&&location.pathname==='/index.html'
+}
+export const extensionDownload=globalThis.location?.protocol==='chrome-extension:'?
+  'https://ivancodesdev.github.io/Linkgo/downloads/linkgo-extension.zip':'/downloads/linkgo-extension.zip'
+export function isStudioPage(){
+  return window.top===window&&(['http://127.0.0.1:5176','http://localhost:5176'].includes(location.origin)||
+    bundledStudio())
+}
 export const runtimeApi=()=>(window as Window & {chrome?:{runtime?:ExtensionRuntime}}).chrome?.runtime
 type ResponseLimit={timeoutMs:number,timeoutMessage:string,signal?:AbortSignal}
 // Stop waiting locally if a page closes or an extension reloads mid-request.
@@ -49,7 +58,7 @@ export function sendExtensionMessage(message:unknown,connectionError:string,limi
   })
 }
 export function rememberStudio(){
-  if(window.top===window&&['http://127.0.0.1:5176','http://localhost:5176'].includes(location.origin)){
+  if(isStudioPage()){
     void sendExtensionMessage({type:'studioReady'},'文章编辑器未连接扩展').catch(()=>{})
   }
 }

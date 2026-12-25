@@ -1,3 +1,4 @@
+import {extensionDownload} from './extensionClient'
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react'
 import {RefreshCw,X} from 'lucide-react'
 import {connectNotion} from './documentAccess'
@@ -126,7 +127,7 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
     <div className="modal-head"><h2 id="account-heading">{scope?'已选平台账号':'账号状态'}</h2>
       <button aria-label="关闭账号状态" onClick={close}><X/></button></div>
     {error?<div role="alert" className="account-error"><p>{error}</p>
-      <a href="/downloads/linkgo-extension.zip" download>下载新版扩展</a></div>:<>
+      <a href={extensionDownload} download>下载新版扩展</a></div>:<>
       <div className="account-filters" role="group" aria-label="筛选账号">
         {(Object.keys(filters) as Filter[]).map(key=><button key={key} aria-pressed={filter===key}
           onClick={()=>setFilter(key)}>{filters[key]} {groups[key].length}</button>)}

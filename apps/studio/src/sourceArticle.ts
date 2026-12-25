@@ -44,7 +44,13 @@ export async function fetchSourceImage(address:string,signal:AbortSignal,retry=f
   // Other authors' hosts must explicitly allow a browser CORS read.
   const timeout=AbortSignal.timeout(22000)
   const options:RequestInit={credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:AbortSignal.any?AbortSignal.any([signal,timeout]):timeout}
-  const proxy=sourceRequest(url)
+  const bundled=globalThis.location?.protocol==='chrome-extension:'
+  const attachment=bundled&&linkedAttachment(url)
+  if(attachment){
+    const {readImage}=await import('./notionPaste')
+    return readImage(attachment.address,attachment.blockId,attachment.spaceId,signal)
+  }
+  const proxy=bundled?undefined:sourceRequest(url)
   const request=()=>proxy?
     fetch(proxy.path,{...options,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(proxy.payload)}):
     fetch(url,options)

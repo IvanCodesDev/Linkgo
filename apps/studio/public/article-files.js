@@ -16,7 +16,10 @@ function failure(status,headers={}){
 async function readFile(request){
   if(request.method!=='GET'&&request.method!=='HEAD')return failure(405,{Allow:'GET, HEAD'})
   const cache=await caches.open('linkgo-article-files-v1')
-  const stored=await cache.match(request.url)
+  // Mirror fileCacheKey in fileService.ts. Never fetch this synthetic URL.
+  const key=self.location.protocol==='chrome-extension:'?
+    'https://linkgo.invalid'+request.url.slice(self.location.origin.length):request.url
+  const stored=await cache.match(key)
   if(!stored)return failure(404)
   // Cache entries are always whole local files. Never compute seek offsets
   // against a cached fragment or mask a short read with a new Content-Length.

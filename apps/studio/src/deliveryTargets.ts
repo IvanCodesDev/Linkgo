@@ -4,7 +4,7 @@ export const targets={
   obsidian:{name:'Obsidian',login:'',editor:'obsidian://open'},
   notion:{name:'Notion',login:'https://www.notion.so/developers/tokens',editor:'https://www.notion.so'},
   yuque:{name:'语雀',login:'https://www.yuque.com/login',editor:'https://www.yuque.com'},
-  feishu:{name:'飞书',login:'/_linkgo/feishu/start',editor:'https://www.feishu.cn'},
+  feishu:{name:'飞书',login:globalThis.location?.protocol==='chrome-extension:'?'https://my.feishu.cn/drive/home/':'/_linkgo/feishu/start',editor:'https://www.feishu.cn'},
   weibo:{name:'微博',login:'https://weibo.com/newlogin?openLoginLayer=1',editor:'https://card.weibo.com'},
   bilibili:{name:'哔哩哔哩',login:'https://passport.bilibili.com/login?gourl=https%3A%2F%2Fmember.bilibili.com%2Fplatform%2Fupload%2Ftext',editor:'https://member.bilibili.com'},
   oschina:{name:'开源中国',login:'https://www.oschina.net/home/login?goto_page=https%3A%2F%2Fmy.oschina.net%2F',editor:'https://my.oschina.net'},

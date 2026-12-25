@@ -124,7 +124,7 @@ export async function readImage(url:string,id:string,spaceId:string,signal:Abort
     const timeout=AbortSignal.timeout(ms)
     return AbortSignal.any?AbortSignal.any([signal,timeout]):timeout
   }
-  if(url.startsWith('attachment:') && id && spaceId){
+  if(url.startsWith('attachment:') && id && spaceId && globalThis.location?.protocol!=='chrome-extension:'){
     try{
       const response=await fetch('/_linkgo/notion-image',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({address:url,blockId:id,spaceId}),signal:deadline(20000)})

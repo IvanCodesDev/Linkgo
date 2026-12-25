@@ -1,4 +1,4 @@
-import {lastStudio,openImport} from './sourceTransfer.js'
+import {lastStudio,openImport,studioPage} from './sourceTransfer.js'
 
 const ports=new Map()
 let catalog
@@ -26,7 +26,7 @@ export async function notionRequest(msg,sender){
   if(page!==msg.page)throw Error('页面已切换，请重新打开 LinkGo')
   const origin=await lastStudio()
   if(msg.action==='history'){
-    await chrome.tabs.create({url:origin+'/#history/'+page})
+    await chrome.tabs.create({url:studioPage(origin)+'#history/'+page})
     return {ok:true}
   }
   if(msg.action==='catalog'){

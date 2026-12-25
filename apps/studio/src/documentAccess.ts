@@ -2,6 +2,7 @@ import {sendExtensionMessage} from './extensionClient'
 import type {DocumentPlatform} from './data'
 
 export async function documentAccess(action='session',signal?:AbortSignal){
+  if(globalThis.location?.protocol==='chrome-extension:')return undefined
   const timeout=AbortSignal.timeout(20000)
   const response=await fetch('/_linkgo/feishu/'+action,{method:'POST',headers:{'X-LinkGo-Document':'feishu'},
     signal:signal&&AbortSignal.any?AbortSignal.any([signal,timeout]):timeout})

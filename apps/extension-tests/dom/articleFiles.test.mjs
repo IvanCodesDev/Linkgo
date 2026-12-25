@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
-import {canRestoreFile,canRestoreImage,digest,ensureFileService,repairFiles,restoreImages,resumeFileService,storeFile} from '../../studio/src/articleFiles.ts'
+import {canRestoreFile,canRestoreImage,digest,ensureFileService,existingFileCache,repairFiles,restoreImages,resumeFileService,storeFile} from '../../studio/src/articleFiles.ts'
 
 const origin='http://127.0.0.1:5176'
 const active={scriptURL:origin+'/article-files.js'}
@@ -282,4 +282,30 @@ test('adding an original again heals a corrupt same-size cached object while kee
     assert.equal(await storeFile(original),url)
     assert.equal(cache.writes,before+1)
   }
+})
+
+
+test('extension editor keeps portable file paths through cache inventory, preview and export',async t=>{
+  const {service,entries,cache}=browser(t)
+  const base='chrome-extension://egkcbefkcbmbenjgccnggaadcpfejplj'
+  Object.defineProperty(globalThis,'location',{value:{protocol:'chrome-extension:',origin:base},configurable:true})
+  service.controller={scriptURL:base+'/bundledWorker.js'}
+  cache.keys=async()=>[...entries.keys()].map(key=>new Request(key))
+  const path=await storeFile(image('cached bytes'))
+  assert.match(path,/^\/_linkgo\/files\/image\/[a-f0-9]{64}$/)
+  assert.deepEqual([...entries.keys()],['https://linkgo.invalid'+path])
+  const reader=await existingFileCache()
+  const [req]=await reader.keys()
+  assert.equal(req.url,base+path)
+  assert.equal(await (await reader.match(path)).text(),'cached bytes')
+  assert.equal(await (await reader.match(req)).text(),'cached bytes')
+  const listeners={}
+  const self={location:{protocol:'chrome-extension:',origin:base},addEventListener:(type,fn)=>{listeners[type]=fn}}
+  // Node's URL implementation treats the browser-only scheme as an opaque origin.
+  class ExtensionURL extends URL{get origin(){return this.protocol==='chrome-extension:'?this.protocol+'//'+this.host:super.origin}}
+  const worker=readFileSync(new URL('../../studio/public/article-files.js',import.meta.url),'utf8')
+  runInNewContext(worker,{self,URL:ExtensionURL,Response,Headers,caches})
+  let response
+  listeners.fetch({request:req,respondWith:promise=>{response=promise}})
+  assert.equal(await (await response).text(),'cached bytes')
 })

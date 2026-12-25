@@ -1,4 +1,4 @@
-import {cacheName,ensureFileService} from './fileService.ts'
+import {cacheName,ensureFileService,fileCacheKey} from './fileService.ts'
 export {ensureFileService,existingFileCache,openFileCache,resumeFileService} from './fileService.ts'
 
 export type FileKind='image'|'video'|'audio'|'file'
@@ -141,7 +141,7 @@ async function writeFile(file:File,kind:FileKind,url:string,signal?:AbortSignal,
   try{
     const cache=await caches.open(cacheName)
     if(reuseHash){
-      const existing=await cache.match(url)
+      const existing=await cache.match(fileCacheKey(url))
       signal?.throwIfAborted()
       if(existing?.ok&&existing.headers.get('Content-Length')===String(file.size)&&
         existing.headers.get('Content-Type')===storedType(file)&&(kind!=='file'||originalName(existing)===file.name)){
@@ -152,7 +152,7 @@ async function writeFile(file:File,kind:FileKind,url:string,signal?:AbortSignal,
       }
     }
     signal?.throwIfAborted()
-    await cache.put(url,new Response(file,{headers}))
+    await cache.put(fileCacheKey(url),new Response(file,{headers}))
     // Cache.put cannot be interrupted. Never delete a content-addressed
     // file shared by other drafts, but stop the cancelled caller here.
     signal?.throwIfAborted()

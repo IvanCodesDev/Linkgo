@@ -5,7 +5,7 @@ import {connectNotion,documentAccess,listFolders,type Folder} from './documentAc
 import {isTarget,targets} from './deliveryTargets'
 import {microsoftBoard} from '../../extension/draftLinks.mjs'
 import {ObsidianPicker} from './ObsidianPicker'
-import {sendExtensionMessage} from './extensionClient'
+import {extensionDownload,sendExtensionMessage} from './extensionClient'
 
 const key=(platform:DocumentPlatform,account:string)=>'linkgo.location.'+platform+'.'+account
 
@@ -107,7 +107,7 @@ function LocationPicker({platform,choose}:{platform:DocumentPlatform,choose:(val
         target="_blank" rel="noreferrer" onClick={()=>{reconnect.current=true}}>
         {yuque?'登录语雀':personalDrive?'打开飞书个人云盘':'连接飞书'}
       </a>}
-      {/扩展|0\.6\.10/.test(error)&&<a href="/downloads/linkgo-extension.zip" download>下载扩展</a>}</p>:
+      {/扩展|0\.6\.10/.test(error)&&<a href={extensionDownload} download>下载扩展</a>}</p>:
       notion?<p>{selected?.label}{selected?.id!=='private'&&' · 新页面沿用父页面权限'}</p>:
       saved?<div className="doc-name"><span>{saved.label}</span><button onClick={()=>{setSaved(undefined);select()}}>更改</button></div>:
       <>

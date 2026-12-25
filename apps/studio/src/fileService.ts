@@ -1,15 +1,30 @@
 // Restore access to existing local URLs before opening the workspace.
 // Keep hashing, media inspection and repair out of the startup bundle.
 export const cacheName='linkgo-article-files-v1'
+// Cache.put accepts only HTTP(S) keys, even inside an extension. This
+// reserved origin is a key namespace only. It is never sent to fetch().
+const cacheOrigin='https://linkgo.invalid'
+export function fileCacheKey(path:string){
+  return globalThis.location?.protocol==='chrome-extension:'?cacheOrigin+path:path
+}
+function reader(cache:Cache){
+  if(globalThis.location?.protocol!=='chrome-extension:')return cache
+  return {
+    match:(request:string|Request)=>cache.match(fileCacheKey(typeof request==='string'?request:new URL(request.url).pathname)),
+    keys:async()=>(await cache.keys()).filter(key=>key.url.startsWith(cacheOrigin+'/_linkgo/files/'))
+      .map(key=>new Request(location.origin+key.url.slice(cacheOrigin.length)))
+  }
+}
 // Inventory must work without installing a worker or creating an empty cache.
 export async function existingFileCache(){
   if(!globalThis.caches)throw new Error('当前浏览器无法访问本地文件缓存。')
-  if(await caches.has(cacheName))return caches.open(cacheName)
+  if(await caches.has(cacheName))return reader(await caches.open(cacheName))
 }
 const workerPath='/article-files.js'
 let starting:Promise<void>|undefined
 function controlled(service:ServiceWorkerContainer){
-  return service.controller?.scriptURL===new URL(workerPath,location.origin).href
+  const path=location.protocol==='chrome-extension:'?'/bundledWorker.js':workerPath
+  return service.controller?.scriptURL===new URL(path,location.origin).href
 }
 
 // A registration alone doesn't guarantee this tab can resolve local URLs.
@@ -28,7 +43,8 @@ export async function ensureFileService(){
     }
     const timer=setTimeout(()=>finish(new Error('本地文件服务未就绪，请重试。')),8000)
     service.addEventListener('controllerchange',check)
-    Promise.resolve().then(()=>service.register(workerPath)).then(registration=>{
+    // Manifest V3 already owns the root scope. Never replace its background worker.
+    Promise.resolve().then(()=>location.protocol==='chrome-extension:'?service.ready:service.register(workerPath)).then(registration=>{
       // An already active registration won't fire "activate" again on reload.
       if(controlled(service))finish()
       else registration.active?.postMessage('linkgo:claim-files')
@@ -44,5 +60,5 @@ export async function resumeFileService(){
 
 export async function openFileCache(){
   await ensureFileService()
-  return caches.open(cacheName)
+  return reader(await caches.open(cacheName))
 }

@@ -1,10 +1,13 @@
 import {articleSource,captureArticle} from './articleSource.js'
-import {openImport,lastStudio} from './sourceTransfer.js'
+import {bundledOrigin,openImport,lastStudio,studioPage} from './sourceTransfer.js'
 import {notionPage} from './notionBridge.js'
 
 const title=document.querySelector('#title')
 const summary=document.querySelector('#summary')
 const button=document.querySelector('#open')
+const shortcuts=document.querySelector('nav')
+const bundled=bundledOrigin()
+const openStudio=async()=>chrome.tabs.create({url:studioPage(await lastStudio())})
 
 function show(label,detail,action,run){
   title.textContent=label
@@ -12,6 +15,10 @@ function show(label,detail,action,run){
   button.textContent=action
   button.disabled=false
   button.hidden=false
+  if(bundled){
+    shortcuts.hidden=false
+    shortcuts.firstElementChild.hidden=run===openStudio
+  }
   button.onclick=async()=>{
     button.disabled=true
     try{await run()}
@@ -23,14 +30,18 @@ function show(label,detail,action,run){
 async function scan(){
   try{
     const [tab]=await chrome.tabs.query({active:true,currentWindow:true})
+    if(bundled&&(!tab?.url||(!notionPage(tab.url)&&!articleSource(tab.url)))){
+      show('创作工作台','在本机编辑文章、管理稿件或分发到已登录的平台。','打开文章编辑器',openStudio)
+      return
+    }
     if(!tab?.url)throw new Error('未读到当前页面地址，请在原文加载后重试')
     if(notionPage(tab?.url)){
-      show('Notion 文章','点击文章右上角的 LinkGo，即可导入或选择平台分发。','打开文章编辑器',async()=>chrome.tabs.create({url:await lastStudio()}))
+      show('Notion 文章','点击文章右上角的 LinkGo，即可导入或选择平台分发。','打开文章编辑器',openStudio)
       return
     }
     const source=articleSource(tab?.url)
     if(!source){
-      show('未识别到可导入的文章','请在 CSDN 或微信公众号的已发表文章页打开 LinkGo。','仅打开文章编辑器',async()=>chrome.tabs.create({url:await lastStudio()}))
+      show('未识别到可导入的文章','请在 CSDN 或微信公众号的已发表文章页打开 LinkGo。','仅打开文章编辑器',openStudio)
       return
     }
     const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureArticle,args:[source.platform,tab.url]})

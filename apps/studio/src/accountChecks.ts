@@ -23,7 +23,7 @@ async function checkOne(platform:Target,signal:AbortSignal):Promise<AccountResul
   try{
     // Prefer the configured document connection. A deployment without
     // OAuth uses the personal drive in the browser, just like distribution.
-    if(platform==='feishu'){
+    if(platform==='feishu'&&globalThis.location?.protocol!=='chrome-extension:'){
       const response=await fetch('/_linkgo/feishu/status',{method:'POST',headers:{'X-LinkGo-Document':'feishu'},
         signal:AbortSignal.any([signal,AbortSignal.timeout(4000)]),redirect:'error',cache:'no-store'})
       if(response.ok)return {status:status((await response.json()).status)}

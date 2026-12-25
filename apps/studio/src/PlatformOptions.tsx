@@ -1,3 +1,4 @@
+import {extensionDownload} from './extensionClient'
 import {useEffect,useRef,useState} from 'react'
 import {X} from 'lucide-react'
 import {Choice} from './Choice'
@@ -27,7 +28,7 @@ function ExtensionStatus(){
       <button disabled={!status} onClick={()=>{setStatus(undefined);setAttempt(i=>i+1)}}>重新检测</button></div>
     {status&&status.state!=='wrongPage'&&(!current||updateAvailable)&&<details>
       <summary>{current?'更新':'安装'}扩展</summary>
-      <p><a href="/downloads/linkgo-extension.zip" download>下载 LinkGo {extensionRelease}</a> 并解压。在 {edge?'edge://extensions':'chrome://extensions'} 开启开发者模式，{current?'替换原扩展目录里的文件后点重新加载':'加载解压后的文件夹'}。回到文章编辑器重新检测。</p>
+      <p><a href={extensionDownload} download>下载 LinkGo {extensionRelease}</a> 并解压。在 {edge?'edge://extensions':'chrome://extensions'} 开启开发者模式，{current?'替换原扩展目录里的文件后点重新加载':'加载解压后的文件夹'}。回到文章编辑器重新检测。</p>
     </details>}
   </>
 }

@@ -24,7 +24,7 @@ export function safeName(title:string){
 }
 
 function fileReader(){
-  let cache:Promise<Cache>|undefined
+  let cache:ReturnType<typeof openFileCache>|undefined
   return async (src:string,signal:AbortSignal,remaining=payloadLimit)=>{
     // Never send requests to a URL supplied by a pasted article.
     const local=filePath(src)
