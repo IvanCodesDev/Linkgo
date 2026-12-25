@@ -13,33 +13,34 @@ const sites={
   yuque:['www.yuque.com','/api/mine'],
   googledev:['discuss.google.dev','/session/current.json'],
   sohu:['mp.sohu.com','/mpbp/bp/account/list'],
-  wechat:['mp.weixin.qq.com'],csdn:['www.csdn.net'],tencent:['cloud.tencent.com'],
+  wechat:['mp.weixin.qq.com'],csdn:['mp.csdn.net'],tencent:['cloud.tencent.com'],
   '51cto':['blog.51cto.com'],infoq:['xie.infoq.cn'],zhihu:['www.zhihu.com','/api/v4/me'],
-  douyin:['creator.douyin.com'],x:['x.com'],weibo:['weibo.com','/ajax/config'],
+  douyin:['creator.douyin.com','/aweme/v1/creator/pc/user/info/'],x:['x.com'],weibo:['weibo.com','/ajax/config'],
   huawei:['huaweicloud.atomgit.com'],huaweidev:['developer.huawei.com'],
   microsoft:['techcommunity.microsoft.com'],primebot:['dev.primebot.com'],
   bilibili:['member.bilibili.com','https://api.bilibili.com/x/web-interface/nav?build=0&mobi_app=web'],
-  netease:['mp.163.com'],oschina:['my.oschina.net'],
+  netease:['mp.163.com'],oschina:['my.oschina.net','https://apiv1.oschina.net/oschinapi/user/myDetails'],
   feishu:['my.feishu.cn']
 }
 export const accountPlatforms=[...Object.keys(sites),'notion']
-// Keep automatic checks in the actual distribution path limited to the
-// four previously supported services. Account inspection is opt-in.
-export const loginChecks=['juejin','aliyun','volcengine','xiaohongshu']
+// Volcengine's extension-origin request can see a guest session. Only
+// its first-party writer can decide whether distribution needs login.
+export const loginChecks=['juejin','aliyun','xiaohongshu']
 
 const valid=id=>typeof id==='number'?id>0:typeof id==='string'&&/^[a-z0-9_-]+$/i.test(id)&&!/^(?:0+|-1|null|undefined|false)$/i.test(id)
-const blocked=/访问受限|请求过于频繁|操作频繁|请稍后再试|人机验证|安全验证|验证码错误|too many requests|access denied|captcha/i
-export function identityStatus(platform,result){
+const blocked=/访问受限|请求已被拦截|请求过于频繁|操作频繁|请稍后再试|人机验证|安全验证|验证码错误|too many requests|access denied|captcha/i
+export function identityStatus(platform,result,details=false){
   if(!result||typeof result!=='object')return 'unknown'
-  const message=[result.err_msg,result.message,result.msg,result.errmsg].filter(v=>typeof v==='string').join(' ')
-  if(blocked.test(message)||[403,429].includes(Number(result.code??result.err_no)))return 'unknown'
+  const message=[result.err_msg,result.message,result.msg,result.errmsg,result.status_msg].filter(v=>typeof v==='string').join(' ')
+  if(blocked.test(message)||[result.code,result.err_no,result.errno,result.status_code].some(code=>[403,429,451].includes(Number(code))))return details?'blocked':'unknown'
   if(/(?:登录|会话|授权).{0,5}(?:过期|失效)|请重新登录|(?:session|login) (?:has )?expired/i.test(message))return 'expired'
   if(/not logged in|login required|未登[录陆]|请先登[录陆]/i.test(message)||
      platform==='aliyun'&&String(result.code)==='40001'||
      platform==='volcengine'&&[result.code,result.err_no].includes(401))return 'out'
   const d=result.data
   if(platform==='bilibili'&&(Number(result.code)===-101||d?.isLogin===false))return 'out'
-  if(platform==='weibo'&&[false,0,'0'].includes(d?.login))return 'out'
+  if(platform==='weibo'&&[false,0,'0'].includes(d?.login??result.login))return 'out'
+  if(platform==='oschina'&&Number(result.code)===401)return 'out'
   if(['juejin','volcengine'].includes(platform)&&String(d?.user_id)==='0')return 'out'
   if(result.success===false||result.error||Number(result.err_no)||Number(result.errno)||
     Number(result.code)>=400&&Number(result.code)<=599)return 'unknown'
@@ -47,9 +48,16 @@ export function identityStatus(platform,result){
   switch(platform){
     case 'bilibili':if(d?.isLogin===true)id=d.mid;break
     case 'zhihu':id=result.id;break
-    case 'weibo':id=d?.uid||d?.user?.idstr||d?.user?.id;break
+    case 'weibo':id=d?.uid||d?.user?.idstr||d?.user?.id||([true,1,'1'].includes(result.login)&&result.uid);break
+    case 'oschina':return result.success===true&&/^[1-9]\d{0,19}$/.test(result.result?.userId)?'in':'unknown'
+    case 'douyin':{
+      if(![0,'0'].includes(result.status_code))return 'unknown'
+      const user=result.user_info??result.user??d?.user_info??d?.user??d??result
+      return [user?.uid,user?.user_id,user?.uid_str].some(id=>/^[1-9]\d{0,23}$/.test(id))?'in':'unknown'
+    }
     case 'aliyun':id=d?.uccId;break
-    case 'volcengine':case 'juejin':id=d?.user_id;break
+    case 'volcengine':return /^[1-9]\d{0,24}$/.test(d?.user_id)?'in':'unknown'
+    case 'juejin':id=d?.user_id;break
     case 'xiaohongshu':id=d?.userId;break
     case 'baijiahao':id=d?.user?.userid;break
     case 'toutiao':id=d?.media?.id||d?.media_id||d?.user?.id||d?.user?.user_id||d?.user_id;break
@@ -62,17 +70,20 @@ export function identityStatus(platform,result){
 
 // Only the opt-in scan retries transient failures. Never retry an explicit
 // denial, a rate limit, a redirect or an ambiguous sign-in response.
-async function readAccount(url,headers,read,retry){
+async function readAccount(url,headers,read,retry,timeout=3500){
   for(let attempt=0;;attempt++){
     try{
       const response=await fetch(url,{headers,credentials:'include',cache:'no-store',redirect:'error',
-        signal:AbortSignal.timeout(attempt?1750:3500)})
+        signal:AbortSignal.timeout(attempt?timeout/2:timeout)})
       if(response.status===401)return 'out'
       if(response.ok)return await read(response)
       await response.body?.cancel().catch(()=>{})
-      if(!retry||attempt||![502,503,504].includes(response.status)||response.headers.has('retry-after'))return 'unknown'
+      if([403,429,451].includes(response.status)||response.status===567&&new URL(url).hostname==='blog.51cto.com')return 'blocked'
+      if(response.headers.has('retry-after'))return 'blocked'
+      if(!retry||attempt||![502,503,504].includes(response.status))return 'unknown'
     }catch(error){
-      if(!retry||attempt||error?.name!=='TimeoutError')return 'unknown'
+      if(error?.name!=='TimeoutError')return 'unknown'
+      if(!retry||attempt)return 'timeout'
     }
     await new Promise(resolve=>setTimeout(resolve,200))
   }
@@ -85,6 +96,7 @@ export async function checkIdentity(platform,retry=false){
   try{
     const url=new URL(path,'https://'+host)
     const headers={Accept:'application/json'}
+    if(platform==='weibo')headers['X-Requested-With']='XMLHttpRequest'
     if(platform==='sohu'){
       url.searchParams.set('_',String(Date.now()))
       headers['X-Requested-With']='XMLHttpRequest'
@@ -95,7 +107,7 @@ export async function checkIdentity(platform,retry=false){
       const result=platform==='baijiahao'
         ?JSON.parse((await response.text()).trim().replace(/^bjhdraft\(([\s\S]*)\);?$/,'$1'))
         :await response.json()
-      return identityStatus(platform,result)
+      return identityStatus(platform,result,true)
     },retry)
   }catch{return 'unknown'}
 }
@@ -105,7 +117,7 @@ export async function checkIdentity(platform,retry=false){
 export function visibleAccount(origin,platform,details=false){
   if(location.origin!==origin||!document.body)return 'unknown'
   const visible=el=>el.getClientRects().length&&
-    !el.closest('article,[role=article],[contenteditable=true],[aria-hidden=true],[hidden],.rich_media_content,.markdown-body')&&
+    !el.closest('article,[role=article],[contenteditable=true],[aria-hidden=true],[hidden],.rich_media_content,.markdown-body,#content_views,#article_content,.article-info-box,.comment-box')&&
     getComputedStyle(el).visibility==='visible'
   const any=selector=>[...document.querySelectorAll(selector)].some(visible)
   if(platform==='csdn'&&/请进行安全验证|^Security Verification$/i.test(document.title))
@@ -118,7 +130,7 @@ export function visibleAccount(origin,platform,details=false){
   const markers={
     x:'[data-testid="SideNav_AccountSwitcher_Button"],[data-testid="AppTabBar_Profile_Link"],[data-testid="SideNav_NewTweet_Button"],button[aria-label="Account menu" i],button[aria-label="账号菜单"],button[aria-label="账户菜单"]',
     wechat:'.weui-desktop-account,.weui-desktop-account__info,.weui-desktop-account__nickname',
-    csdn:'.toolbar-btn-user .hasAvatar,#csdn-toolbar .hasAvatar,.toolbar-btn-user a[href*="blog.csdn.net/"] img,#csdn-toolbar img[src*="avatar.csdnimg.cn/"],.toolbar-btn-user img[src*="avatar.csdnimg.cn/"]',
+    csdn:'.toolbar-btn-user .hasAvatar,#csdn-toolbar .hasAvatar,.toolbar-btn-user a[href*="blog.csdn.net/"] img,#csdn-toolbar img[src*="avatar.csdnimg.cn/"],.toolbar-btn-user img[src*="avatar.csdnimg.cn/"],#csdn-toolbar .toolbar-btn-user .toolbar-btn-user-avatar,#csdn-toolbar .toolbar-btn-user img[data-src*="avatar.csdnimg.cn/"]',
     tencent:'.com-header-user img,.com-header-avatar img',
     zhihu:'.AppHeader-profile .Avatar,.AppHeader-userInfo .Avatar,.AppHeader-profile img,.AppHeader-messages,.AppHeader-notifications',
     googledev:'#current-user button,.header-dropdown-toggle.current-user',
@@ -132,7 +144,7 @@ export function visibleAccount(origin,platform,details=false){
     huawei:'header [class*="user" i] [class*="avatar" i] img,.user-dropdown img,header a[href*="/notifications"]',
     huaweidev:'.user-center .user-avatar img,.account-info .user-name,header a[href*="/consumer/cn/console/"] img',
     oschina:'.user-bar .user-avatar,.user-info .log-out,header a[href*="/action/user/logout"]',
-    '51cto':'.user-nav a[href*="logout"],.user-menu a[href*="logout"]',
+    '51cto':'.user-nav a[href*="logout"],.user-menu a[href*="logout"],.nav-contant .user .user-alert .login-out,.nav-contant .user .loginout',
     xiaohongshu:'.user .user-avatar,.header .user-name',
     juejin:'.main-header .user-info .avatar,.main-header .user-dropdown'
   }
@@ -151,6 +163,7 @@ export function visibleAccount(origin,platform,details=false){
   const profile=any('header img[src*="avatar" i],#csdn-toolbar img[src*="avatar" i],[class*="header" i] [class*="avatar" i] img,[class*="header" i] img[class*="avatar" i],[role=banner] [class*="avatar" i]')
   const toolbar=profile&&matches(/^(私信|消息|通知|我的主页|个人主页|我的空间|我的创作|我的收藏|个人中心|创作者中心|消息中心|Notifications|My profile)$/i)
   const panels={
+    csdn:[/^\/(?:new|mp_blog|console)(?:\/|$)/,['内容管理','数据中心','我的文章','创作收益','粉丝管理','收益管理','博客设置']],
     wechat:[/^\/cgi-bin\//,['内容管理','草稿箱','发表记录','用户管理','素材库','新的创作']],
     douyin:[/^\/creator-micro\//,['作品管理','内容管理','互动管理','粉丝管理','数据中心','发布作品','数据分析']],
     baijiahao:[/^\/builder\/rc\//,['内容管理','作品管理','数据分析','收益管理','账号设置','粉丝管理','我的收益']],
@@ -158,6 +171,7 @@ export function visibleAccount(origin,platform,details=false){
     sohu:[/^\/mpfe\//,['内容管理','数据分析','收益管理','账号管理','我的收益','粉丝管理','账号设置','我的作品']],
     '51cto':[/^\/creative-center\//,['文章管理','数据中心','收益管理','我的文章','创作中心','内容管理']],
     weibo:[/^\//,['我的主页','我的收藏','我的关注','我的粉丝','我的赞','我的消息']],
+    yuque:[/^\/dashboard(?:\/|$)/,['我的知识库','我的小记','我的收藏','我的团队','我的空间']],
     huawei:[/^\//,['个人中心','我的主页','我的创作','我的收藏','我的消息','我的博客']],
     huaweidev:[/^\/consumer\//,['我的博客','我的文章','我的主页','我的收藏','我的消息','我的评论']],
     microsoft:[/^\//,['My Settings','My Profile','My Messages','My Subscriptions','My Notifications']],
@@ -165,7 +179,8 @@ export function visibleAccount(origin,platform,details=false){
     feishu:[/^\/drive\/home/,['我的文件夹','我的空间','共享空间','最近访问','云盘','上传']]
   }
   const panel=panels[platform]
-  const personalPanel=panel&&panel[0].test(location.pathname)&&panel[1].filter(label=>labels.has(label)).length>=2
+  const personalPanel=panel&&(platform!=='csdn'||origin==='https://mp.csdn.net')&&
+    panel[0].test(location.pathname)&&panel[1].filter(label=>labels.has(label)).length>=2
   // Tencent Cloud also shows author links throughout the feed. Only the
   // personal dashboard has both the creator entry and "个人中心".
   const tencentPanel=platform==='tencent'&&
@@ -185,8 +200,15 @@ export function visibleAccount(origin,platform,details=false){
     return [...bar.querySelectorAll('button img[alt],[role=button] img[alt]')].some(img=>
       visible(img)&&img.alt.trim()&&!/^(avatar|logo|头像|登录|注册)$/i.test(img.alt.trim()))
   })
-  const xSidebar=platform==='x'&&any('a#sidebar-compose-post[href$="/compose/post"]')&&
-    any('a[href="/notifications"],a[href="https://x.com/notifications"]')
+  // X also renders an icon-only rail with no profile test id. Require a
+  // combination of private destinations in the same navigation region.
+  const xSidebar=platform==='x'&&origin==='https://x.com'&&(
+    any('a#sidebar-compose-post[href$="/compose/post"]')&&any('a[href="/notifications"],a[href="https://x.com/notifications"]')||
+    [...document.querySelectorAll('nav,[role=navigation],header,[role=banner]')].some(nav=>{
+      const paths=new Set([...nav.querySelectorAll('a[href]')].filter(a=>a.origin===origin&&visible(a)).map(a=>a.pathname))
+      return paths.has('/notifications')&&paths.has('/home')&&
+        ['/messages','/i/bookmarks','/compose/post','/i/chat'].some(path=>paths.has(path))
+    }))
   const weiboMenu=platform==='weibo'&&origin==='https://weibo.com'&&
     any('a[href="/at/weibo"],a[href="https://weibo.com/at/weibo"]')&&
     any('a img[alt="profile" i]')&&any('button[title="发微博"],[aria-label="发微博"],[title="设置"],[aria-label="设置"]')
@@ -246,9 +268,21 @@ export function visibleAccount(origin,platform,details=false){
   const douyinPanel=platform==='douyin'&&/^\/creator-micro\/home\/?$/.test(location.pathname)&&(
     ['content','data-center','cash'].every(key=>any('#douyin-creator-master-menu-nav-'+key))&&
       hasTexts('内容管理','数据中心','收入变现')||
-    hasTexts('作品管理','互动管理','数据中心'))
+    hasTexts('作品管理','互动管理','数据中心')||hasTexts('内容管理','互动管理','数据中心'))
   const sohuGuest=platform==='sohu'&&location.pathname==='/'&&hasTexts('登录','登录/注册','平台公告')
-  const yes=toolbar||personalPanel||tencentPanel||wechatPanel||cloudMenu||xSidebar||weiboMenu||driveHome||baijiahaoPanel||douyinPanel||oscMenu()||matches(/^(退出登录|退出账号|注销登录|log out|sign out|草稿箱|我的草稿|我的账号|账号设置|我的消息|个人设置|我的私信)$/i)||
+  const csdnMenu=platform==='csdn'&&any('#csdn-toolbar .toolbar-btn-user')&&
+    any('#csdn-toolbar a[href*="msg.csdn.net"],#csdn-toolbar .toolbar-btn-msg')&&
+    any('#csdn-toolbar .toolbar-btn-user img[src],#csdn-toolbar .toolbar-btn-user a[href^="https://blog.csdn.net/"]')
+  // The Weibo article editor already carries the same signed-in config
+  // used by columnPage. Read it only if the author has this page open.
+  const weiboEditor=platform==='weibo'&&origin==='https://card.weibo.com'&&location.pathname==='/article/v5/editor'&&
+    [...document.scripts].some(script=>{
+      if(script.src||script.closest('article,[contenteditable=true]'))return false
+      const config=script.textContent.match(/config\s*:\s*JSON\.parse\('((?:\\.|[^'\\])*)'\)/)?.[1]
+      if(!config)return false
+      try{return /^[1-9]\d{0,23}$/.test(JSON.parse(config.replace(/\\"/g,'"')).uid)}catch{return false}
+    })
+  const yes=csdnMenu||toolbar||personalPanel||tencentPanel||wechatPanel||cloudMenu||xSidebar||weiboMenu||weiboEditor||driveHome||baijiahaoPanel||douyinPanel||oscMenu()||matches(/^(退出登录|退出账号|注销登录|log out|sign out|草稿箱|我的草稿|我的账号|账号设置|我的消息|个人设置|我的私信)$/i)||
     any('header a[href*="/logout"],nav a[href*="/logout"],header .user-avatar img,header .user-info .avatar')||
     !!(markers[platform]&&any(markers[platform]))||
     platform==='feishu'&&location.pathname.startsWith('/drive/home')&&any('[class*="avatar" i] img')&&
@@ -287,7 +321,8 @@ export function visibleAccount(origin,platform,details=false){
 function siteOrigins(platform){
   const [host]=sites[platform]
   const origins=['https://'+host]
-  const alternate={tencent:'developer.cloud.tencent.com',csdn:'editor.csdn.net',zhihu:'zhuanlan.zhihu.com',weibo:'card.weibo.com'}
+  if(platform==='csdn')return [...origins,'https://www.csdn.net','https://blog.csdn.net','https://editor.csdn.net']
+  const alternate={tencent:'developer.cloud.tencent.com',zhihu:'zhuanlan.zhihu.com',weibo:'card.weibo.com'}
   if(alternate[platform])origins.push('https://'+alternate[platform])
   return origins
 }
@@ -298,21 +333,29 @@ async function tabStatus(platform,openTabs){
   const current=tabs.filter(t=>!t.discarded&&['complete','loading'].includes(t.status)&&t.id!=null&&!t.pendingUrl&&
     !(platform==='csdn'&&/^https:\/\/editor\.csdn\.net\/?(?:[?#]|$)/.test(t.url)))
     .sort((a,b)=>(b.lastAccessed||0)-(a.lastAccessed||0)).slice(0,3)
-  const states=await Promise.all(current.map(async tab=>{
-    try{
-      const origin=new URL(tab.url).origin
-      if(!origins.includes(origin))return 'unknown'
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},injectImmediately:true,func:visibleAccount,args:[origin,platform,platform==='csdn']})
-      // An initial login splash can still be replaced by a signed-in menu.
-      return tab.status==='loading'&&frame?.result==='out'?'unknown':frame?.result
-    }catch{return 'unknown'}
-  }))
-  const known=new Set(states.filter(s=>['in','out','expired'].includes(s)))
-  // An inconclusive open page may be a challenge or a partially hydrated
-  // app. Don't override it with a generic, signed-out landing page.
   if(!current.length)return
-  if(!known.size&&states.includes('verification'))return 'verification'
-  return known.size===1?[...known][0]:'unknown'
+  // A frozen tab must not consume the entire scan budget for its siblings.
+  const inspect=async tab=>{
+    const origin=origins.find(o=>tab.url?.startsWith(o+'/'))
+    if(!origin)return
+    const state=await probeTab(tab.id,visibleAccount,[origin,platform,true],performance.now()+600)
+    return tab.status==='loading'&&state==='out'?'loading':state
+  }
+  const states=await Promise.all(current.map(inspect))
+  const settling=state=>state==='loading'||state==='unknown'||state==='out'&&['csdn','infoq','x'].includes(platform)
+  if(states.some(settling)&&!states.some(s=>s==='verification'||s==='blocked')){
+    // Give the site one render pass. Never navigate or reload the user's page.
+    await wait(states.includes('out')?500:350)
+    await Promise.all(current.map(async(tab,i)=>{
+      if(settling(states[i]))states[i]=await inspect(tab)
+    }))
+  }
+  const known=new Set(states.filter(s=>['in','out','expired'].includes(s)))
+  if(known.size>1||states.includes('conflict'))return 'conflict'
+  if(known.size)return [...known][0]
+  if(states.includes('verification'))return 'verification'
+  if(states.includes('blocked'))return 'blocked'
+  return states.includes('unknown')?'unrecognized':'unknown'
 }
 
 // When the user switched directly to an existing site, re-read visible UI
@@ -334,15 +377,15 @@ export async function openAccountStates(ids){
 // For sites without a dedicated JSON route, a server-rendered sign-in
 // panel or account menu can still be inspected without creating a tab.
 // A JS shell, challenge, redirect or a plain HTTP 200 proves nothing.
-const dashboard={tencent:'/developer',feishu:'/drive/home/',
+const dashboard={tencent:'/developer',feishu:'/drive/home/',infoq:'/draftbox',
   bilibili:'/platform/home',netease:'/subscribe_v4/index.html'}
 
 // A separate user action, never part of a quick scan or a delivery. These
 // landing pages load the account menu client-side. No composer or sign-in URL.
 const reviewPaths={
   csdn:'/', infoq:'/draftbox', douyin:'/creator-micro/home', baijiahao:'/builder/rc/content',
-  wechat:'/', '51cto':'/', x:'/', weibo:'/', huawei:'/', huaweidev:'/',
-  microsoft:'/', sohu:'/', netease:dashboard.netease,
+  wechat:'/', '51cto':'/', x:'/home', weibo:'/', huawei:'/', huaweidev:'/', yuque:'/dashboard',
+  microsoft:'/', sohu:'/mpfe/v4/contentManagement/news', netease:dashboard.netease,volcengine:'/',
   oschina:'/', feishu:dashboard.feishu, tencent:dashboard.tencent
 }
 export const reviewPlatforms=Object.keys(reviewPaths)
@@ -387,6 +430,53 @@ async function baijiahaoAccount(){
   return 'unknown'
 }
 
+// Some services only attach their session in the first-party dashboard.
+// This runs in an isolated world and returns a state, never a profile. A
+// guest response during site initialization is not a confirmed logout.
+async function dashboardIdentity(platform){
+  let path
+  const headers={Accept:'application/json'}
+  if(platform==='volcengine'&&location.origin==='https://developer.volcengine.com'&&location.pathname==='/'){
+    path='/api/fe/v1/user'
+  }else if(platform==='douyin'&&location.origin==='https://creator.douyin.com'&&/^\/creator-micro\/home\/?$/.test(location.pathname)){
+    path='/aweme/v1/creator/pc/user/info/'
+  }else if(platform==='yuque'&&location.origin==='https://www.yuque.com'&&/^\/dashboard(?:\/|$)/.test(location.pathname)){
+    path='/api/mine'
+  }else if(platform==='sohu'&&location.origin==='https://mp.sohu.com'&&location.pathname.startsWith('/mpfe/')){
+    path='/mpbp/bp/account/list?_='+Date.now()
+    headers['X-Requested-With']='XMLHttpRequest'
+  }else return 'unknown'
+  try{
+    const res=await fetch(location.origin+path,{credentials:'same-origin',redirect:'error',cache:'no-store',
+      headers,signal:AbortSignal.timeout(3000)})
+    if([403,429,451].includes(res.status)||res.headers.has('retry-after'))return 'blocked'
+    if(platform==='volcengine'&&res.status===401)return 'out'
+    if(!res.ok)return 'unknown'
+    const body=await res.json()
+    const message=[body.msg,body.message,body.errmsg,body.status_msg,body.data?.message].join(' ')
+    if([body.code,body.status_code,body.errno].some(code=>[403,429,451].includes(Number(code)))||
+      /人机验证|安全验证|访问受限|操作频繁|请求过于频繁|captcha|too many requests/i.test(message))return 'blocked'
+    if(/登录过期|登录失效|请重新登录|session expired/i.test(message))return 'expired'
+    if(platform==='volcengine'&&(Number(body.code)===401||Number(body.err_no)===401))return 'out'
+    if(body.error||body.success===false||Number(body.errno)||Number(body.code)>=400&&Number(body.code)<=599||
+      /未登录|请先登录|登录后|login required/i.test(message))return 'unknown'
+    const valid=id=>/^[1-9]\d{0,23}$/.test(id)
+    const d=body.data
+    if(platform==='volcengine'&&[0,'0'].includes(body.err_no)){
+      if(String(d?.user_id)==='0')return 'out'
+      if(/^[1-9]\d{0,24}$/.test(d?.user_id))return 'in'
+    }
+    if(platform==='douyin'&&[0,'0'].includes(body.status_code)){
+      const user=body.user_info??body.user??d?.user_info??d?.user??d??body
+      if([user?.uid,user?.user_id,user?.uid_str].some(valid))return 'in'
+    }
+    if(platform==='yuque'&&valid(d?.id))return 'in'
+    if(platform==='sohu'&&Array.isArray(d?.data)&&d.data.some(group=>
+      Array.isArray(group?.accounts)&&group.accounts.some(account=>valid(account?.id))))return 'in'
+  }catch{/* The dashboard can still finish mounting its account menu. */}
+  return 'unknown'
+}
+
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 async function probeTab(tabId,func,args,deadline){
   let timer
@@ -412,6 +502,7 @@ async function inspectDashboard(platform,windowId){
   const deadline=performance.now()+15000
   let previous,previousDocument,firstSeen,loaded=false,attempted=false
   let oscReads=0,oscRetryAt=0
+  let guestSince
   try{
     while(owned&&performance.now()<deadline){
       const current=await chrome.tabs.get(tab.id)
@@ -426,6 +517,7 @@ async function inspectDashboard(platform,windowId){
         if(current.url!==previousDocument){
           previousDocument=current.url
           previous=undefined
+          guestSince=undefined
           loaded=false
         }
         const state=await probeTab(tab.id,visibleAccount,[origin,platform,true],deadline)
@@ -433,11 +525,29 @@ async function inspectDashboard(platform,windowId){
         if(state!==undefined)loaded=true
         if(state==='blocked')return {status:'unknown',reason:'blocked'}
         if(state==='verification')return {status:'unknown',reason:'verification'}
-        if(platform==='baijiahao'&&state==='unknown'&&!attempted&&
+        if(platform==='volcengine'&&!attempted&&new URL(current.url).pathname==='/'&&
+          (current.status==='complete'||performance.now()>deadline-11000)){
+          // The public header can show a login button during an SSO handoff.
+          // Confirm a guest twice in the community's own session.
+          if(guestSince!==undefined&&performance.now()-guestSince<2400){await wait(450);continue}
+          const account=await probeTab(tab.id,dashboardIdentity,[platform],deadline)
+          if(!owned)return {status:'unknown'}
+          if(account==='blocked')return {status:'unknown',reason:'blocked'}
+          if(account==='in'||account==='expired')return {status:account}
+          if(account==='out'){
+            if(guestSince!==undefined)return state==='in'?{status:'unknown',reason:'conflict'}:{status:'out'}
+            guestSince=performance.now()
+            continue
+          }
+          attempted=true
+        }
+        if(['baijiahao','douyin','sohu','yuque'].includes(platform)&&state==='unknown'&&!attempted&&
           (current.status==='complete'||performance.now()>deadline-11000)){
           attempted=true
-          const account=await probeTab(tab.id,baijiahaoAccount,[],deadline)
+          const account=platform==='baijiahao'?await probeTab(tab.id,baijiahaoAccount,[],deadline):
+            await probeTab(tab.id,dashboardIdentity,[platform],deadline)
           if(!owned)return {status:'unknown'}
+          if(account==='blocked')return {status:'unknown',reason:'blocked'}
           if(['in','out','expired'].includes(account))return {status:account}
         }
         if(platform==='oschina'&&state&&state!=='expired'&&oscReads<2&&performance.now()>=oscRetryAt&&
@@ -482,16 +592,50 @@ export async function reviewAccount(platform,windowId){
   reviewing.set(key,pending)
   return pending
 }
-export function headerStatus(platform,source){
-  const page=source.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|template|noscript|article)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,'')
+// Read only a platform's own session block, never authors in feeds. Server
+// templates can contain both versions of a menu; no site script is evaluated.
+function sessionBlock(platform,source){
+  if(platform==='51cto'){
+    const session=source.match(/<script>\s*var userId="(\d*)";\s*var uid="(\d*)";\s*var user_id="(\d*)";\s*var isLogin=([01]);/)
+    if(!session)return
+    const ids=session.slice(1,4).filter(id=>/^[1-9]\d*$/.test(id))
+    if(session[4]==='1'&&ids.length)return 'in'
+    if(session[4]==='0'&&!ids.length)return 'out'
+    return 'unknown'
+  }
+  const key={tencent:'__NEXT_DATA__',primebot:'qyUserData'}[platform]
+  if(!key)return
+  for(const [,attrs,json] of source.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)){
+    if(attrs.match(/\sid=["']([^"']+)["']/i)?.[1]!==key||!/\stype=["']application\/json["']/i.test(attrs))continue
+    try{
+      const data=JSON.parse(json)
+      if(platform==='primebot')return valid(data?.userId)?'in':data===null?'out':'unknown'
+      const session=data?.props?.pageProps?.session
+      if(session?.isQCommunityLogined===true&&session.isLogined!==false)return 'in'
+      if(session?.isQCommunityLogined===false&&session.isLogined===false&&session.isQCloudLogined===false)return 'out'
+    }catch{/* Ignore partial or changed payloads. */}
+  }
+}
+
+export function headerStatus(platform,source,details=false){
+  const html=source.replace(/<!--[\s\S]*?(?:-->|$)|<(style|template|noscript|article)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,'')
+  const page=html.replace(/<script\b[^>]*>[\s\S]*?(?:<\/script\s*>|$)/gi,'')
   const title=page.match(/<title\b[^>]*>([^<]*)/i)?.[1]||''
-  if(blocked.test(title)||/just a moment|确认您是真人/i.test(title)||/id=["']challenge-running["']/i.test(page))return 'unknown'
+  if(platform==='csdn'&&/请进行安全验证|Security Verification/i.test(title))return details?'verification':'unknown'
+  if(blocked.test(title)||/just a moment|确认您是真人|403 forbidden/i.test(title)||/id=["']challenge-running["']/i.test(page))return details?'blocked':'unknown'
   const headers=(page.match(/<(?:header|nav)\b[^>]*>[\s\S]*?<\/(?:header|nav)\s*>/gi)||[]).join(' ')
-  const yes=/<(?:a|button)\b[^>]*>\s*(?:退出登录|退出账号|log out|sign out)\s*<\//i.test(headers)||
+  const session=sessionBlock(platform,html)
+  const yes=session==='in'||/<(?:a|button)\b[^>]*>\s*(?:退出登录|退出账号|log out|sign out)\s*<\//i.test(headers)||
     platform==='wechat'&&/class=["'][^"']*weui-desktop-account__nickname\b/.test(page)
-  const no=/<(?:a|button)\b[^>]*>\s*(?:登录|立即登录|登录\s*\/\s*注册|sign in|log in)\s*<\//i.test(headers)||
+  const no=session==='out'||/<(?:a|button)\b[^>]*>\s*(?:登录|立即登录|登录\s*\/\s*注册|sign in|log in)\s*<\//i.test(headers)||
     platform==='wechat'&&/(?:class=["'][^"']*login__(?:qrcode|panel|type__container)\b|id=["']loginForm["'])/.test(page)
-  return yes===no?'unknown':yes?'in':'out'
+  if(yes&&no)return details?'conflict':'unknown'
+  if(yes||no)return yes?'in':'out'
+  // These shells render the account menu only after the site starts. A
+  // successful response by itself never means the user is signed in.
+  const mount={csdn:'appMain',infoq:'app',x:'react-root'}[platform]
+  if(details&&mount&&[...page.matchAll(/<div\b[^>]*\sid=["']([^"']+)["']/gi)].some(match=>match[1]===mount))return 'dynamic'
+  return 'unknown'
 }
 
 async function readDashboard(platform,response){
@@ -501,32 +645,46 @@ async function readDashboard(platform,response){
     if(!/^text\/html\b/i.test(response.headers.get('content-type')||''))return 'unknown'
     const decoder=new TextDecoder()
     let source=''
-    while(source.length<262144){
+    // 51CTO puts its account flags after the feed, beyond the first 256 KiB.
+    const limit=platform==='51cto'||platform==='tencent'?524288:262144
+    while(source.length<limit){
       const {done,value}=await reader.read()
       if(done)break
-      source+=decoder.decode(value.subarray(0,262144-source.length),{stream:true})
+      source+=decoder.decode(value.subarray(0,limit-source.length),{stream:true})
     }
-    return headerStatus(platform,source)
+    return headerStatus(platform,source,true)
   }finally{reader.cancel().catch(()=>{})}
 }
 
 const checking=new Map()
-export async function accountStatus(platform){
+async function inspectAccount(platform){
   if(platform==='notion')return notionStatus()
   if(typeof platform!=='string'||!Object.hasOwn(sites,platform))return 'unknown'
   if(checking.has(platform))return checking.get(platform)
   const pending=checkIdentity(platform,true).then(async state=>{
-    if(state!=='unknown')return state
+    if(['in','out','expired'].includes(state)&&!(platform==='volcengine'&&state==='out'))return state
     let timer
     try{
       const [host,path]=sites[platform]
       const tab=await Promise.race([tabStatus(platform),new Promise(resolve=>{
         timer=setTimeout(()=>resolve('unknown'),1800)
       })])
-      if(tab||path)return tab||'unknown'
-      return await readAccount('https://'+host+(dashboard[platform]||'/'),{},response=>readDashboard(platform,response),true)
+      if(tab&&tab!=='unrecognized'&&tab!=='unknown')return tab
+      if(platform==='volcengine'&&state==='out')return 'unknown'
+      if(path)return state
+      if(tab==='unknown')return 'unknown'
+      const timeout=platform==='51cto'||platform==='tencent'?5000:3500
+      const dashboardState=await readAccount('https://'+host+(dashboard[platform]||'/'),{},response=>readDashboard(platform,response),true,timeout)
+      // An open app with an incomplete menu can show a public welcome page.
+      return tab&&dashboardState==='out'?'unknown':dashboardState
     }catch{return 'unknown'}finally{clearTimeout(timer)}
   }).finally(()=>checking.delete(platform))
   checking.set(platform,pending)
   return pending
+}
+
+export async function accountStatus(platform,details=false){
+  const state=await inspectAccount(platform)
+  if(['in','out','expired','verification'].includes(state))return state
+  return details&&['dynamic','blocked','conflict','timeout'].includes(state)?state:'unknown'
 }

@@ -96,9 +96,9 @@ test('public platform list, home links and studio match actual extension capabil
   const doc=catalog(t)
   const home=new JSDOM(site('index.html'),{url:'https://example.org/'})
   t.after(()=>home.window.close())
-  assert.deepEqual(capabilities.loginChecks.sort(),['aliyun','juejin','volcengine','xiaohongshu'])
+  assert.deepEqual(capabilities.loginChecks.sort(),['aliyun','juejin','xiaohongshu'])
   const sender={origin:'http://127.0.0.1:5176',frameId:0}
-  const responses=[new Response(null,{status:401}),new Response(null,{status:403}),Response.json({code:'40001'}),Response.json({data:{user_id:'0'}})]
+  const responses=[new Response(null,{status:401}),new Response(null,{status:403}),Response.json({code:'40001'})]
   const reads=[]
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     reads.push(url)
@@ -106,13 +106,13 @@ test('public platform list, home links and studio match actual extension capabil
     return responses.shift()
   })
   const check=platform=>new Promise(resolve=>receive({type:'checkLogin',platform},sender,resolve))
-  for(const [id,required] of [['juejin',true],['xiaohongshu',false],['aliyun',true],['volcengine',true],['unknown',false]]){
+  for(const [id,required] of [['juejin',true],['xiaohongshu',false],['aliyun',true],['volcengine',false],['unknown',false]]){
     assert.deepEqual(await check(id),{loginRequired:required})
   }
   for(const other of [{...sender,frameId:1},{...sender,origin:'http://127.0.0.1:5173'}]){
     assert.equal(receive({type:'checkLogin',platform:'juejin'},other,()=>assert.fail('wrong origin')),undefined)
   }
-  assert.equal(reads.length,4)
+  assert.equal(reads.length,3)
   assert.deepEqual(capabilities.accountPlatforms.slice().sort(),Object.keys(targets).filter(id=>id!=='obsidian').sort())
   responses.push(Response.json({data:{user_id:'889988',name:'private'}}))
   const probe={type:'accountStatus',platform:'juejin'}
@@ -120,7 +120,7 @@ test('public platform list, home links and studio match actual extension capabil
   for(const other of [{...sender,frameId:1},{...sender,origin:'http://127.0.0.1:5173'}]){
     assert.equal(receive(probe,other,()=>assert.fail('wrong origin')),undefined)
   }
-  assert.equal(reads.length,5)
+  assert.equal(reads.length,4)
   const active=[...doc.querySelectorAll('[data-kind=draft],[data-kind=document],[data-kind=local]')].map(el=>el.id).sort()
   assert.deepEqual(active,Object.keys(targets).sort())
   assert.deepEqual(active.filter(id=>id!=='obsidian'),[...capabilities.platforms].sort())

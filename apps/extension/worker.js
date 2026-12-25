@@ -152,8 +152,8 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
     return true
   }
   if(message.type==='accountStatus'){
-    accountStatus(message.platform).then(status=>reply(status==='verification'
-      ?{status:'unknown',reason:'verification'}:{status}),()=>reply({status:'unknown'}))
+    accountStatus(message.platform,true).then(status=>reply(['verification','dynamic','blocked','conflict','timeout'].includes(status)
+      ?{status:'unknown',reason:status}:{status}),()=>reply({status:'unknown'}))
     return true
   }
   if(message.type==='reviewAccount'){

@@ -7,6 +7,8 @@ import {targets} from '../../studio/src/deliveryTargets.ts'
 
 test('identity checks require platform-specific evidence, not a successful response',()=>{
   const samples={
+    douyin:{status_code:0,user_info:{uid:'1799000012345678901'}},
+    oschina:{success:true,result:{userId:327}},
     juejin:{data:{user_id:'123'}},aliyun:{data:{uccId:'abc'}},volcengine:{data:{user_id:7}},
     xiaohongshu:{data:{userId:'123abc'}},baijiahao:{data:{user:{userid:123}}},
     toutiao:{data:{media:{id:2}}},yuque:{data:{id:7}},googledev:{current_user:{id:55}},
@@ -20,6 +22,20 @@ test('identity checks require platform-specific evidence, not a successful respo
     assert.equal(identityStatus(id,{...data,errmsg:'登录已过期'}),'expired')
     assert.equal(identityStatus(id,{message:'请求被拒绝'}),'unknown')
   }
+})
+
+test('guest, challenge and failed account responses cannot confirm a session',()=>{
+  assert.equal(identityStatus('douyin',{status_code:8,status_msg:'用户未登录'}),'out')
+  assert.equal(identityStatus('douyin',{status_code:0,data:{user:{uid:'345'}}}),'in')
+  assert.equal(identityStatus('douyin',{status_code:0,user_info:{uid:0,uid_str:'345'}}),'in')
+  assert.equal(identityStatus('douyin',{status_code:0,uid:'345'}),'in')
+  assert.equal(identityStatus('douyin',{status_code:0,user_info:{uid:'0'}}),'unknown')
+  assert.equal(identityStatus('douyin',{status_code:429,status_msg:'请先登录',user_info:{uid:'5'}}),'unknown')
+  assert.equal(identityStatus('douyin',{status_code:11,user_info:{uid:'5'}}),'unknown')
+  assert.equal(identityStatus('oschina',{code:40001,success:false,message:'用户未登录，请先登录'}),'out')
+  assert.equal(identityStatus('oschina',{success:false,result:{userId:4}}),'unknown')
+  assert.equal(identityStatus('weibo',{login:true,uid:'789'}),'in')
+  assert.equal(identityStatus('weibo',{login:false,uid:'789'}),'out')
 })
 
 test('checks cover every target using allowed sites without navigation or arbitrary requests',async t=>{
@@ -36,7 +52,9 @@ test('checks cover every target using allowed sites without navigation or arbitr
   assert.equal(calls.length,0)
   for(const id of accountPlatforms)assert.equal(await accountStatus(id),'unknown')
   assert.equal(calls.length,26)
-  assert.ok(calls.some(({url})=>url==='https://www.csdn.net/'))
+  assert.ok(calls.some(({url})=>url==='https://mp.csdn.net/'))
+  assert.ok(calls.some(({url})=>url==='https://creator.douyin.com/aweme/v1/creator/pc/user/info/'))
+  assert.ok(calls.some(({url})=>url==='https://apiv1.oschina.net/oschinapi/user/myDetails'))
   assert.ok(!calls.some(({url})=>url.startsWith('https://editor.csdn.net')))
   for(const {url,options} of calls){
     assert.ok(manifest.host_permissions.includes(new URL(url).origin+'/*'),url)
@@ -75,7 +93,7 @@ test('sign-in can land on a different host from the writer, even alongside an ol
   assert.deepEqual(await openAccountStates(['csdn']),{})
   chrome.tabs.query=async()=>[{id:1,url:'https://editor.csdn.net/',status:'complete'}]
   t.mock.method(globalThis,'fetch',async url=>{
-    assert.equal(url,'https://www.csdn.net/')
+    assert.equal(url,'https://mp.csdn.net/')
     return new Response('<nav><a>登录</a></nav>',{headers:{'Content-Type':'text/html'}})
   })
   assert.equal(await accountStatus('csdn'),'out')
@@ -86,6 +104,81 @@ test('sign-in can land on a different host from the writer, even alongside an ol
   assert.equal(identityStatus('weibo',{data:{login:false}}),'out')
   assert.equal(identityStatus('zhihu',{id:'abc123'}),'in')
   assert.equal(identityStatus('zhihu',{error:{code:403}}),'unknown')
+})
+
+test('CSDN blog and creator tabs can hydrate after the first read without opening a new tab',async t=>{
+  let probes=0
+  globalThis.chrome={tabs:{query:async({url})=>{
+    assert.ok(url.includes('https://blog.csdn.net/*')&&url.includes('https://mp.csdn.net/*'))
+    return [{id:5,url:'https://blog.csdn.net/example/article/details/1',status:'complete'}]
+  }},scripting:{executeScript:async({target,args})=>{
+    assert.equal(target.tabId,5)
+    assert.deepEqual(args,['https://blog.csdn.net','csdn',true])
+    return [{result:++probes===1?'unknown':'in'}]
+  }}}
+  t.after(()=>{delete globalThis.chrome})
+  const reads=t.mock.method(globalThis,'fetch',()=>{throw Error('unexpected network request')})
+  assert.equal(await accountStatus('csdn'),'in')
+  assert.equal(probes,2)
+  assert.equal(reads.mock.callCount(),0)
+})
+
+test('only recognized app shells suggest a live review, never a login or a challenge',async t=>{
+  const shell='<div id="appMain"></div><script src="/app.js"></script>'
+  globalThis.chrome={tabs:{query:async()=>[]}}
+  t.after(()=>{delete globalThis.chrome})
+  const pages=[shell,shell,'<title>请进行安全验证</title>'+shell,'<header><button>登录</button></header>'+shell,
+    '<article>'+shell+'</article>','<div id="app"></div>','<div id="react-root"></div>']
+  t.mock.method(globalThis,'fetch',async()=>new Response(pages.shift(),{headers:{'Content-Type':'text/html'}}))
+  assert.equal(await accountStatus('csdn'),'unknown')
+  assert.equal(await accountStatus('csdn',true),'dynamic')
+  assert.equal(await accountStatus('csdn',true),'verification')
+  assert.equal(await accountStatus('csdn',true),'out')
+  assert.equal(await accountStatus('csdn',true),'unknown')
+  assert.equal(await accountStatus('infoq',true),'dynamic')
+  assert.equal(await accountStatus('x',true),'dynamic')
+  assert.equal(pages.length,0)
+})
+
+test('inspection reports blocked pages and network timeouts separately from signed-out accounts',async t=>{
+  globalThis.chrome={tabs:{query:async()=>[]}}
+  t.after(()=>{delete globalThis.chrome})
+  const replies=[403,451,429,0,0,401,Response.json({status_code:429}),new Response(null,{status:503,headers:{'Retry-After':'30'}})]
+  t.mock.method(globalThis,'fetch',async()=>{
+    const status=replies.shift()
+    if(status instanceof Response)return status
+    if(!status)throw new DOMException('timeout','TimeoutError')
+    return new Response(null,{status})
+  })
+  for(const platform of ['weibo','infoq','x'])assert.equal(await accountStatus(platform,true),'blocked')
+  assert.equal(await accountStatus('51cto',true),'timeout')
+  assert.equal(await accountStatus('douyin',true),'out')
+  assert.equal(await accountStatus('douyin',true),'blocked')
+  assert.equal(await accountStatus('x',true),'blocked')
+  assert.equal(replies.length,0)
+})
+
+test('dashboard data checks current accounts only and includes the 51CTO footer',async t=>{
+  const tc=session=>'<script id="__NEXT_DATA__" type="application/json">'+JSON.stringify({
+    props:{pageProps:{session,ssrArticleData:[{uid:7,session:{isQCommunityLogined:true}}]}}
+  })+'</script>'
+  const yes=tc({isQCommunityLogined:true,isLogined:true})
+  assert.equal(headerStatus('tencent',yes),'in')
+  assert.equal(headerStatus('tencent',tc({isQCommunityLogined:false,isLogined:false,isQCloudLogined:false})),'out')
+  assert.equal(headerStatus('tencent',tc({isQCommunityLogined:false,isQCloudLogined:true})),'unknown')
+  assert.equal(headerStatus('tencent',tc({})),'unknown')
+  assert.equal(headerStatus('tencent','<article>'+yes+'</article>'),'unknown')
+  assert.equal(headerStatus('tencent',yes+'<nav><a>登录</a></nav>'),'unknown')
+  assert.equal(headerStatus('primebot','<script type="application/json" id="qyUserData">{"userId":78}</script>'),'in')
+  assert.equal(headerStatus('primebot','<script type="application/json" id="qyUserData">null</script>'),'out')
+  const cto=(id,flag)=>'<script>var userId="'+id+'"; var uid="'+id+'"; var user_id="'+id+'"; var isLogin='+flag+';</script>'
+  assert.equal(headerStatus('51cto',cto('',0)),'out')
+  assert.equal(headerStatus('51cto',cto('',1)),'unknown')
+  assert.equal(headerStatus('51cto','<title>访问受限</title>'+cto('7',1)),'unknown')
+  globalThis.chrome={tabs:{query:async()=>[]}}
+  t.after(()=>{delete globalThis.chrome})
+  t.mock.method(globalThis,'fetch',async()=>new Response(' '.repeat(310000)+cto('7',1),{headers:{'Content-Type':'text/html'}}))
+  assert.equal(await accountStatus('51cto'),'in')
 })
 
 test('account indicators work with hydrated menus and non-button dashboard controls',async t=>{
@@ -103,7 +196,10 @@ test('account indicators work with hydrated menus and non-button dashboard contr
     ['huawei','huaweicloud.atomgit.com/','<header><a href="/creator">创作</a><div><button><img alt="测试用户"></button></div></header>'],
     ['x','x.com/home','<div><button aria-label="Account menu"></button></div>'],
     ['x','x.com/home','<a href="/notifications">Notifications</a><a id="sidebar-compose-post" href="/compose/post">Post</a>'],
+    ['x','x.com/home','<nav><a href="/home"></a><a href="/notifications"></a><a href="/i/bookmarks"></a></nav>'],
+    ['yuque','www.yuque.com/dashboard','<aside><span>我的知识库</span><span>我的收藏</span></aside>'],
     ['weibo','weibo.com/','<nav><a>我的关注</a><a>我的赞</a></nav>'],
+    ['weibo','card.weibo.com/article/v5/editor',`<script>const editor={config:JSON.parse('{"uid":"1234"}')}</script>`],
     ['weibo','weibo.com/','<div><a href="/at/weibo">消息</a><a><img alt="profile"></a><button aria-label="发微博"></button></div>'],
     ['feishu','my.feishu.cn/drive/home/','<button>我的文档库</button><div>上传<div>上传本地文件</div></div><div>新建<div>新建文档开始协作</div></div>'],
     ['microsoft','techcommunity.microsoft.com/','<header><button aria-label="User menu"></button></header>'],
@@ -114,6 +210,8 @@ test('account indicators work with hydrated menus and non-button dashboard contr
     ['netease','mp.163.com/subscribe_v4/index.html','<nav><a>数据统计</a><a>发文管理</a></nav>'],
     ['feishu','my.feishu.cn/drive/home/','<aside><div>我的文件夹</div><div>最近访问</div></aside>'],
     ['csdn','www.csdn.net/','<div id="csdn-toolbar"><div class="toolbar-btn-user"><img src="https://avatar.csdnimg.cn/photo.jpg"></div><span>消息</span></div>'],
+    ['csdn','blog.csdn.net/me/article/details/123','<div id="csdn-toolbar"><div class="toolbar-btn-user"><img src="/face.jpg"></div><a class="toolbar-btn-msg">消息</a></div>'],
+    ['csdn','mp.csdn.net/mp_blog/manage/article','<aside><span>数据中心</span><span>内容管理</span></aside>'],
     ['wechat','mp.weixin.qq.com/cgi-bin/home','<div class="weui-desktop-menu"><a>内容管理</a><a>草稿箱</a></div>'],
     ['douyin','creator.douyin.com/creator-micro/home','<aside><div>作品管理</div><div>数据中心</div></aside>'],
     ['douyin','creator.douyin.com/creator-micro/home','<div>作品管理<span>互动管理</span><span>数据中心</span></div>'],
@@ -260,14 +358,14 @@ test('review is opt-in and only uses approved landing pages, even when a challen
   for(const platform of reviewPlatforms){
     assert.deepEqual(await reviewAccount(platform,7),{status:'unknown',reason:'blocked'})
   }
-  assert.equal(created.length,16)
+  assert.equal(created.length,18)
   assert.deepEqual(removed,created.map(tab=>tab.id))
 })
 
 test('review recognizes creator sites with no pre-existing tabs and never opens a writer',async t=>{
   const routes={
-    tencent:'https://cloud.tencent.com/developer',
-    csdn:'https://www.csdn.net/',infoq:'https://xie.infoq.cn/draftbox',
+    tencent:'https://cloud.tencent.com/developer',x:'https://x.com/home',yuque:'https://www.yuque.com/dashboard',
+    csdn:'https://mp.csdn.net/',infoq:'https://xie.infoq.cn/draftbox',
     douyin:'https://creator.douyin.com/creator-micro/home',baijiahao:'https://baijiahao.baidu.com/builder/rc/content'
   }
   const probes=[]
@@ -282,6 +380,63 @@ test('review recognizes creator sites with no pre-existing tabs and never opens 
     assert.deepEqual(probes.splice(0),[read,read])
   }
   assert.deepEqual(removed,created.map(tab=>tab.id))
+})
+
+test('unrecognized creator menus use only fixed read-only first-party checks and keep identifiers in the tab',async t=>{
+  const probes=[]
+  const {created,removed}=mockReview(t,(tab,options)=>{
+    tab.status='complete'
+    if(options.func===visibleAccount)return 'unknown'
+    assert.equal(options.world,'ISOLATED')
+    probes.push(options)
+    return 'in'
+  })
+  const replies=[]
+  let expected
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.ok(url.startsWith(expected))
+    assert.equal(options.credentials,'same-origin')
+    assert.equal(options.redirect,'error')
+    assert.equal(options.method??'GET','GET')
+    assert.equal(options.body,undefined)
+    return Response.json(replies.shift())
+  })
+  t.after(()=>{delete globalThis.location})
+  for(const [id,path,valid] of [
+    ['douyin','/aweme/v1/creator/pc/user/info/',{status_code:0,data:{user_info:{uid_str:'1346'}}}],
+    ['yuque','/api/mine',{data:{id:56}}],
+    ['volcengine','/api/fe/v1/user',{err_no:0,data:{user_id:'12345'}}],
+    ['sohu','/mpbp/bp/account/list?_=',{data:{data:[{accounts:[{id:23}]}]}}]
+  ]){
+    assert.deepEqual(await reviewAccount(id,7),{status:'in'})
+    const probe=probes.at(-1)
+    assert.deepEqual(probe.args,[id])
+    globalThis.location=new URL(created.at(-1).url)
+    expected=location.origin+path
+    replies.push(valid,{...valid,success:false},{...valid,message:'安全验证'},{...valid,msg:'请重新登录'})
+    for(const state of ['in','unknown','blocked','expired'])assert.equal(await probe.func(id),state)
+    location.pathname='/login'
+    assert.equal(await probe.func(id),'unknown')
+    globalThis.location=new URL('https://example.org/')
+    assert.equal(await probe.func(id),'unknown')
+  }
+  assert.equal(fetch.mock.callCount(),16)
+  assert.equal(probes.length,4)
+  assert.deepEqual(removed,[100,101,102,103])
+})
+
+test('Volcengine checks a provisional guest in its own origin before asking for login',async t=>{
+  let reads=0
+  const {created,removed}=mockReview(t,(tab,options)=>{
+    if(options.func===visibleAccount){tab.status='complete';return 'out'}
+    assert.equal(options.world,'ISOLATED')
+    assert.deepEqual(options.args,['volcengine'])
+    return ++reads===1?'out':'in'
+  })
+  assert.deepEqual(await reviewAccount('volcengine',7),{status:'in'})
+  assert.equal(reads,2)
+  assert.deepEqual(created.map(tab=>tab.url),['https://developer.volcengine.com/'])
+  assert.deepEqual(removed,[100])
 })
 
 test('Baijiahao dashboard checks its own session once without sharing account data or opening a writer',async t=>{
@@ -467,7 +622,8 @@ test('one bounded retry recovers slow identity and dashboard requests but respec
     if(result instanceof Response)return result
     throw result
   })
-  assert.equal(await accountStatus('volcengine'),'out')
+  // A guest response from the extension alone must not trigger login.
+  assert.equal(await accountStatus('volcengine'),'unknown')
   assert.equal(await accountStatus('primebot'),'in')
   assert.equal(await accountStatus('primebot'),'unknown')
   assert.deepEqual(calls,['developer.volcengine.com','developer.volcengine.com','dev.primebot.com','dev.primebot.com','dev.primebot.com'])
