@@ -1,64 +1,90 @@
-# LinkGo 1.0 Beta
+<p align="center">
+  <img src="apps/website/assets/linkgo-mark.svg" width="90" alt="LinkGo">
+</p>
 
-LinkGo 是在本机运行的 Markdown 文章编辑器。写好一篇文章，按平台调整标题、简介和封面，再将图文保存为草稿、云文档或本地笔记。公开发布由你在目标平台完成。
+<h1 align="center">LinkGo</h1>
 
-[下载浏览器扩展](https://github.com/IvanCodesDev/Linkgo/releases) · [功能与平台清单](releases/1.0-beta.md) · [反馈问题](https://github.com/IvanCodesDev/Linkgo/issues/new/choose)
+<p align="center"><strong>把创作留给自己，把搬图和适配交给 LinkGo</strong></p>
+<p align="center">内置 Markdown 编辑器的浏览器扩展，无需启动本地服务。<br>直接写稿或导入文章，按平台微调标题、简介与封面，一键同步至 35 个平台的草稿箱、云文档或本地笔记。</p>
 
-## 首次使用
+<p align="center">
+  <a href="https://github.com/IvanCodesDev/Linkgo/releases"><img src="https://img.shields.io/badge/LinkGo-1.1%20Beta-FF6146?style=flat-square" alt="LinkGo 1.1 Beta"></a>
+  <a href="https://ivancodesdev.github.io/Linkgo/install/"><img src="https://img.shields.io/badge/Browser-Chrome%20%7C%20Edge-2684C7?style=flat-square" alt="Chrome 和 Edge"></a>
+  <a href="https://ivancodesdev.github.io/Linkgo/docs/editor/"><img src="https://img.shields.io/badge/Editor-Markdown-287E72?style=flat-square&amp;logo=markdown&amp;logoColor=white" alt="Markdown 编辑器"></a>
+</p>
 
-1. 下载[浏览器扩展](https://ivancodesdev.github.io/Linkgo/downloads/linkgo-extension.zip)，将 ZIP 完整解压到固定目录。
-2. 在桌面版 Chrome 打开 `chrome://extensions/`，Edge 打开 `edge://extensions/`。开启开发者模式，加载含 `manifest.json` 的解压目录。
-3. 点工具栏的 LinkGo 图标，选择「打开文章编辑器」。编辑器随扩展安装，无需 Node.js。官网和[使用文档](https://ivancodesdev.github.io/Linkgo/docs/)在线访问。
+<p align="center">
+  <a href="https://github.com/IvanCodesDev/Linkgo/raw/refs/heads/main/apps/website/downloads/linkgo-extension.zip"><strong>下载浏览器扩展</strong></a> ·
+  <a href="https://ivancodesdev.github.io/Linkgo/">项目官网</a> ·
+  <a href="https://ivancodesdev.github.io/Linkgo/docs/"><strong>使用手册</strong></a> ·
+  <a href="https://ivancodesdev.github.io/Linkgo/platforms/">支持平台</a> ·
+  <a href="https://github.com/IvanCodesDev/Linkgo/issues/new/choose">反馈问题</a>
+</p>
 
-原本机版与扩展版分别保存文章。切换前请备份文章库，再在新编辑器恢复为副本。卸载扩展前也请先备份。
+<p align="center">
+  <a href=".github/readme/workspace.jpg"><img src=".github/readme/workspace.jpg" width="100%" alt="LinkGo 文章编辑器中预览《我做了一个软著 Skill，可以一键生成申请材料》，右侧已选微信公众号、稀土掘金和知乎"></a><br>
+  <sub>示例文章 · <a href="https://blog.csdn.net/2401_83830408/article/details/163854815">我做了一个软著 Skill，可以一键生成申请材料</a> · <a href=".github/readme/skill-article.zip?raw=1">下载示例节选（含配图）</a></sub>
+</p>
 
-## 可选的本机服务版
+## 快速开始
 
-从 Obsidian 桌面插件直接发送笔记或使用自建飞书授权服务时，选择以下方式。
+1. **安装扩展**　[下载扩展](https://github.com/IvanCodesDev/Linkgo/raw/refs/heads/main/apps/website/downloads/linkgo-extension.zip)并解压，在 Chrome 或 Edge 中开启开发者模式，加载包含 `manifest.json` 的目录。
+2. **导入文章**　点击工具栏的 LinkGo 打开编辑器，直接写稿，或点击「导入」后拖入上方示例 ZIP（无需解压）。也可以在 CSDN 原文页点击 LinkGo，选择「导入到文章编辑器」。
+3. **检查并分发**　核对配图、勾选目标平台，点击「分发前检查」预览各平台的标题与格式。仅试用示例时，点「返回编辑」即可。
 
-1. 准备桌面版 Chrome 或 Edge，以及 [Node.js](https://nodejs.org/) 24.13 或更高版本。
-2. 按下方「从源码运行」启动项目。若已有本机服务版内测包，可解压后在 Windows 双击 `start.cmd`，或在解压目录运行 `npm start`。保持终端开启。
-3. 在 Chrome 地址栏输入 `chrome://extensions/`，Edge 使用 `edge://extensions/`。打开开发者模式，选择「加载已解压的扩展程序」，选中项目里的 `apps/extension`。
-4. 用同一浏览器打开[本地文章编辑器](http://127.0.0.1:5176/)，在「目标平台」旁点「设置」检查扩展连接。按[首次使用教程](https://ivancodesdev.github.io/Linkgo/docs/quick-start/)新建或导入自己的文章，选一个已登录的平台保存草稿。
+> 分发自己的文章时，确认无误后再发送。**最终公开发布由你在目标平台完成**。云文档会直接写入所选位置，请提前核对访问权限。
 
-本地链接在服务启动后可用。浏览器扩展和本机服务版使用相同的扩展标识，请选择一种安装方式。
+## 核心功能
 
-## 分发前请留意
+<table width="100%" align="center">
+  <tr>
+    <td width="460" align="center" valign="top">
+      <a href="apps/website/assets/guide/article-files.png"><img src="apps/website/assets/guide/article-files.png" width="100%" alt="文章文件窗口按正文行号列出配图，可定位和替换图片"></a><br>
+      <a href="https://ivancodesdev.github.io/Linkgo/docs/editor/#check-images"><strong>检查与替换配图</strong></a><br>
+      <sub>按行号找到缺图，一次替换文中所有相同的图片。</sub>
+    </td>
+    <td width="460" align="center" valign="top">
+      <a href="apps/website/assets/guide/dispatch-review.png"><img src="apps/website/assets/guide/dispatch-review.png" width="100%" alt="分发前检查中展开微信公众号，单独调整本次分发的标题和简介"></a><br>
+      <a href="https://ivancodesdev.github.io/Linkgo/docs/distribution/#preflight"><strong>按平台调整稿件</strong></a><br>
+      <sub>只为公众号修改标题和简介，其他平台沿用原稿。</sub>
+    </td>
+  </tr>
+</table>
 
-- 目前接入 24 个文章或讨论目标，另有飞书、语雀、Notion 和 Obsidian。账号权限、登录状态和编辑器变化都会影响实际保存效果。详见[使用文档](https://ivancodesdev.github.io/Linkgo/docs/)。
-- 云文档会写入所选位置，请先核对访问范围。Obsidian 仅选择你希望写入的仓库，笔记和素材会保存在仓库的 `LinkGo` 目录。
-- 显示「保存待确认」时，先点「核对分发结果」并检查平台草稿箱。确认没有同一份稿件后再重试，避免重复建稿。
-- 浏览器按站点保存文章。请固定使用上面的编辑器地址。换电脑、浏览器配置或清除站点数据前，在「我的文章 → 备份与恢复」选择「备份全部」，另行保留外链图片原件。
+## 使用手册
 
-## 更新、恢复与卸载
+当前版本支持 **35 个分发目标**，覆盖内容平台（微信公众号、CSDN、稀土掘金、知乎等）、云文档（飞书、Notion 等）与本地笔记（Obsidian）。各平台的保存方式、格式限制与常见问题详见[官网使用手册 →](https://ivancodesdev.github.io/Linkgo/docs/)
 
-确认分发结束，导出备份并保留旧版目录，若正在使用本机服务版，在终端按 Ctrl+C 停止服务。将新版完整解压，沿用原扩展路径时请完整替换扩展文件并点「重新加载」。启动后刷新编辑器，核对文章、配图和扩展版本。
+[安装扩展](https://ivancodesdev.github.io/Linkgo/install/) · [首次分发](https://ivancodesdev.github.io/Linkgo/docs/quick-start/) · [编辑与配图](https://ivancodesdev.github.io/Linkgo/docs/editor/) · [平台与分发方式](https://ivancodesdev.github.io/Linkgo/docs/distribution/) · [备份与恢复](https://ivancodesdev.github.io/Linkgo/docs/editor/#backup)
 
-需要恢复时，在「备份与恢复」点「从备份恢复」，选择整库 ZIP，核对数量后点「恢复为副本」。同名文章会分别保留。登录状态和分发历史不随文章库迁移。
+## 本地开发
 
-卸载时停止服务，在浏览器扩展管理页移除 LinkGo，再移走解压目录。**核对备份前请保留原浏览器的站点数据。**
-
-## 从源码运行
-
-在项目根目录执行以下命令。校验和打包还需要 Git 和 Python 3.12。
+需要 Git 和 [Node.js](https://nodejs.org/) 24.13+，测试与打包另需 Python 3.12。
 
 ```sh
+git clone https://github.com/IvanCodesDev/Linkgo.git
+cd Linkgo
 npm run setup
-npm run setup:tests
 npm start
 ```
 
-扩展仍从 `apps/extension` 加载。在另一个终端运行 `npm run verify` 进行本地测试和构建，或运行 `npm run pack:beta` 完成完整检查并在 `dist/` 生成内测包和 SHA-256 校验文件。这些命令不会向真实账号分发。
+在浏览器扩展管理页加载 `apps/extension`，打开[本地文章编辑器](http://127.0.0.1:5176/)。扩展版与本机服务版使用同一扩展标识，文章库各自独立。请二选一安装，切换或卸载前先[备份文章库](https://ivancodesdev.github.io/Linkgo/docs/editor/#backup)。
 
-## 官网静态托管
+<details>
+<summary>测试、打包与官网发布</summary>
 
-[官网发布工作流](.github/workflows/pages.yml)只发布 `apps/website/dist`，包括使用文档、插图、视频和浏览器扩展下载包。浏览器扩展包含内置编辑器，官网与文档通过线上链接访问。
+首次测试前运行 `npm run setup:tests` 安装测试依赖。修改扩展或编辑器后，请先运行 `npm run pack:extension`，再核对下载包。模拟分发无需登录，不会写入真实账号。
 
-1. 发布前检查 `git status --short -- apps/website`，确保新增页面、截图和删除的旧文件都随代码提交。构建只收录 Git 跟踪的文件。站内链接使用相对路径，确保在 `/Linkgo/` 下也能打开。
-2. 安装上面的依赖后，运行 `node --test apps/extension-tests/dom/website.test.mjs` 和 `npm run build:website`。扩展或编辑器更新后，先运行 `npm run pack:extension`，核对 `dist/linkgo-extension.zip` 并提交两份相同的站点下载包。
-3. 首次上线时，将审核过的改动推送到 `main`，在 [Settings → Pages](https://github.com/IvanCodesDev/Linkgo/settings/pages) 的 **Source** 中选择 **GitHub Actions**。
-4. 每次发布都需在 [Actions](https://github.com/IvanCodesDev/Linkgo/actions) 选择 **Publish LinkGo website → Run workflow**，选择 `main`。普通推送不会触发发布。成功后从部署记录打开官网，检查首页、文档搜索和扩展下载。
+| 命令 | 用途 |
+| --- | --- |
+| `npm run verify` | 运行本地测试，构建编辑器和官网，校验扩展包 |
+| `npm run test:clipboard -- --matrix` | 轮换 35 种剪贴板来源，检查混合图文两次 ZIP 导出、恢复后的内容与图片位置 |
+| `npm run test:tech -- 0 --packed` | 用下载包中的扩展模块模拟博客园、魔搭和飞桨的多图中断恢复与草稿核对 |
+| `npm run test:packaged` | 从下载包加载扩展模块，运行整套测试 |
+| `npm run pack:extension` | 生成 `dist/linkgo-extension.zip` 并更新站点下载包 |
+| `npm run pack:beta` | 完成校验，在 `dist/` 生成内测包和 SHA-256 校验文件 |
+| `npm run build:website` | 构建官网到 `apps/website/dist` |
 
-## 反馈内测问题
+[持续集成](.github/workflows/verify.yml)会在推送和拉取请求时运行。官网需在 [GitHub Actions](https://github.com/IvanCodesDev/Linkgo/actions/workflows/pages.yml) 中手动选择 `main` 分支运行[发布工作流](.github/workflows/pages.yml)。
 
-请使用[问题模板](https://github.com/IvanCodesDev/Linkgo/issues/new/choose)，提供复现步骤、浏览器和扩展版本、目标平台及实际结果。请用不含敏感信息的短文复现，不要提交私密原稿、账号、令牌、Cookie 或带有私密链接的截图。
+</details>
