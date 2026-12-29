@@ -16,6 +16,7 @@ import {syntaxHighlighting, defaultHighlightStyle,ensureSyntaxTree} from '@codem
 import {Bold,Italic,List,ListOrdered,Quote,Undo2,Redo2,Link as LinkIcon,Type,Underline,Strikethrough,Highlighter,Superscript,Subscript,SquareCheck,Code,FileCode,Table2,Minus,Image as Picture,Video,Music2,Paperclip,FolderOpen,Download,Columns2,Eye,SquarePen,IndentIncrease,IndentDecrease,ImagePlus,Braces} from 'lucide-react'
 import {Choice} from './Choice'
 import {openMarkdown,createEditorRenderer,markdownParser} from './markdown'
+import {hiddenCandidates} from './visibleContent'
 import {clipboardSelection} from './clipboardSelection'
 import type {Draft} from './data'
 
@@ -28,7 +29,7 @@ import {ToolGroup} from './ToolGroup'
 import {lineFormat,inlineFormat,headingLevel} from './editorCommands'
 import {Resources,type PictureRepair} from './Resources'
 import {renameResource,replaceResource,saveLinkedPictures,type Resource} from './editorResources'
-import {storeFile,kindOf,fileMarkup,type FileKind} from './articleFiles'
+import {incomingFile,pictureInput,storeFile,kindOf,fileMarkup,type FileKind} from './articleFiles'
 
 type Mode='编辑'|'分栏'|'预览'
 const tick=String.fromCharCode(96)
@@ -191,7 +192,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
   }
   function addFiles(files:File[],view:EditorView,item?:Resource,group?:Resource[]){
     if(!files.length)return
-    if(item&&(files.length!==1||kindOf(files[0])!==item.kind)){
+    if(item&&(files.length!==1||kindOf(files[0])!==item.kind&&!(item.kind==='image'&&pictureInput(files[0])))){
       setFileMessage('请选一个与原文件类型相同的文件。')
       return
     }
@@ -202,9 +203,10 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
         signal.throwIfAborted()
         progress('正在保存 '+(files.length>1?(index+1)+'/'+files.length+' · ':'')+file.name)
         try{
-          const url=await storeFile(file,signal)
+          const original=item?.kind==='file'?file:await incomingFile(file)
+          const url=await storeFile(original,signal)
           if(group)return url
-          snippets.push(item?replaceResource(item,url):fileMarkup(file.name,url,kindOf(file)))
+          snippets.push(item?replaceResource(item,url):fileMarkup(original.name,url,kindOf(original)))
         }catch(error){
           if(item&&!signal.aborted){
             setFileMessage(error instanceof Error?error.message:'文件保存失败，请重试。')
@@ -267,11 +269,11 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
         }
         const files=Array.from(event.clipboardData?.files||[])
         const html=event.clipboardData?.getData('text/html')
-        if(html||plain.includes('![')||markdown||hasPasteDefinitions(plain)||clipboardPictureTag.test(plain)||files.length&&plain.includes('\ufffc')){
+        if(html||plain.includes('![')||plain.includes('[[')||markdown||plain.includes('|')&&/[\r\n]/.test(plain)||hasPasteDefinitions(plain)||clipboardPictureTag.test(plain)||files.length&&plain.includes('\ufffc')){
           const fragment=clipboardSelection(html||'')
           // Desktop screenshot tools may supply both a real file and a
           // temporary image URL that cannot survive a refresh.
-          if(files.length===1&&files[0].type.startsWith('image/')){
+          if(files.length===1&&pictureInput(files[0])&&!fragment.content.querySelector(hiddenCandidates)){
             const images=Array.from(fragment.content.querySelectorAll('img'))
             if(!plain.includes('![')&&!fragment.content.textContent?.trim()&&!fragment.content.querySelector('[data-formula],[data-latex],[data-tex],.ztext-math,.ql-formula')&&images.length===files.length&&
               images.every(img=>/^(file:|blob:|cid:|data:image\/|$)/i.test(img.getAttribute('src')||''))){

@@ -1,22 +1,38 @@
 import {fileLabel,fileMarkup,filePath,storeFile,type FileKind} from './articleFiles'
 import {readRemote} from './clipboardImages'
-import {importImages} from './importImages'
+import {imageBatchReader,importImages} from './importImages'
+import {referenceKey,tableCoordinates} from './tablePipes'
 import {linkDestination,markdownParser} from './markdown'
-import {blockPictures,pictureTag} from './htmlPictures'
+import {blockLinks,blockPictures,pictureTag} from './htmlPictures'
 
 export type Resource={
-  from:number,to:number,markup:string,kind:FileKind,label:string,url:string,
+  from:number,to:number,markup:string,kind:FileKind,label:string,url:string,image?:Resource,
   suffix:string,line:number,labelEnd:number,address?:{from:number,to:number},missing?:boolean,html?:boolean
 }
 
-const referenceKey=(text:string)=>text.trim().replace(/\s+/g,' ').toLowerCase()
 export const unescapeText=(text:string)=>text.replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
 const imageLabel=(raw:string)=>raw.replace(/\\([!-/:-@[-\x60{-~])|&#(91|93);/g,
   (_,escaped,n)=>escaped??String.fromCharCode(Number(n)))
 
 // Use the editor's syntax tree so offsets exclude code, surrounding links,
 // optional titles and any closing parentheses that belong to a URL.
-export function articleResources(source:string,tree=markdownParser.parse(source)){
+export function articleResources(source:string,tree?:ReturnType<typeof markdownParser.parse>,options:{expandLinks?:boolean}={}){
+  const table=tree?undefined:tableCoordinates(source,markdownParser)
+  if(!table)return collectResources(source,tree??markdownParser.parse(source),options)
+  const {original,text}=table
+  function restore(item:Resource):Resource{
+    const from=original(item.from),to=original(item.to)
+    const relative=(offset:number)=>original(item.from+offset)-from
+    const address=item.address&&{from:relative(item.address.from),to:relative(item.address.to)}
+    const labelEnd=relative(item.labelEnd)
+    const markup=source.slice(from,to)
+    const suffix=item.suffix===item.markup.slice(item.labelEnd)?markup.slice(labelEnd):item.suffix
+    return {...item,from,to,markup,labelEnd,address,suffix,...(item.image?{image:restore(item.image)}:{})}
+  }
+  return collectResources(text,markdownParser.parse(text),options).map(restore)
+}
+
+function collectResources(source:string,tree:ReturnType<typeof markdownParser.parse>,options:{expandLinks?:boolean}){
   const definitions=new Map<string,string>()
   tree.iterate({enter(node){
     if(node.name!=='LinkReference')return
@@ -39,9 +55,24 @@ export function articleResources(source:string,tree=markdownParser.parse(source)
   }
   tree.iterate({enter(node){
     if(node.name==='HTMLBlock'){
-      for(const {from,to,url,label,address} of blockPictures(source,node)){
-        items.push({from,to,markup:source.slice(from,to),kind:'image',label,url,html:true,
-          line:lineAt(from),labelEnd:0,suffix:'',address:{from:address.from-from,to:address.to-from}})
+      const pictures=blockPictures(source,node)
+      const wrappers=new Map<number,ReturnType<typeof blockLinks>[number]>()
+      if(!options.expandLinks&&pictures.some(p=>p.url.startsWith('/_linkgo/files/image/'))){
+        for(const link of blockLinks(source,node)){
+          let i=link.open.to
+          while(i<node.to&&/\s/.test(source[i]))i++
+          if(link.href.startsWith('/_linkgo/files/image/'))wrappers.set(i,link)
+        }
+      }
+      for(const {from,to,url,label,address} of pictures){
+        const image:Resource={from,to,markup:source.slice(from,to),kind:'image',label,url,html:true,
+          line:lineAt(from),labelEnd:0,suffix:'',address:{from:address.from-from,to:address.to-from}}
+        const link=wrappers.get(from)
+        if(link?.close&&link.href===url&&link.close.from>=to&&!source.slice(to,link.close.from).trim()){
+          const start=link.open.from,end=link.close.to
+          items.push({...image,image,from:start,to:end,markup:source.slice(start,end),
+            address:{from:link.from-start,to:link.to-start}})
+        }else items.push(image)
       }
       return false
     }
@@ -53,16 +84,25 @@ export function articleResources(source:string,tree=markdownParser.parse(source)
     const reference=node.node.getChild('LinkLabel')
     const ref=reference&&source.slice(reference.from+1,reference.to-1)
     const address=linkDestination(node.node)
-    const target=address?source.slice(address.from,address.to):definitions.get(referenceKey(ref||raw))
+    const target=address?source.slice(address.from,address.to):definitions.get(referenceKey(ref||raw,node.node))
     if(!target)return
     const url=unescapeText(target.replace(/^<(.+)>$/,'$1'))
     const local=filePath(url)
     if(!image&&!local)return
     // Expand shorthand when renaming so the old reference still resolves.
     const suffix=address||ref?source.slice(end.to,node.to):'['+raw+']'
-    items.push({from:node.from,to:node.to,markup:source.slice(node.from,node.to),
+    const item:Resource={from:node.from,to:node.to,markup:source.slice(node.from,node.to),
       line:lineAt(node.from),labelEnd:end.to-node.from,address:address?{from:address.from-node.from,to:address.to-node.from}:undefined,
-      label:image?imageLabel(raw):unescapeText(raw),url,kind:image?'image':local!.split('/')[3] as FileKind,suffix})
+      label:image?imageLabel(raw):unescapeText(raw),url,kind:image?'image':local!.split('/')[3] as FileKind,suffix}
+    // Replacing an outer file link and its own thumbnail in the same
+    // editor transaction would submit overlapping changes. Present one
+    // image to the author. Export still needs both physical addresses.
+    const outer=items.at(-1)
+    if(!options.expandLinks&&image&&local&&outer?.kind==='image'&&outer.url===url&&
+      outer.from===node.node.parent?.from&&node.node.parent?.name==='Link'&&
+      !source.slice(outer.from+1,item.from).trim()&&!source.slice(item.to,outer.from+outer.labelEnd-1).trim())
+      items[items.length-1]={...outer,label:item.label,image:item}
+    else items.push(item)
     if(!image&&node.node.getChild('Image'))return
     return false
   }})
@@ -88,16 +128,30 @@ export function articleResources(source:string,tree=markdownParser.parse(source)
   return items
 }
 
-export function renameResource(item:Resource,name:string){
+export function renameResource(item:Resource,name:string):string{
   if(name===item.label)return item.markup
+  if(item.image)return insideLink(item,item.image,renameResource(item.image,name))
   if(item.html)return pictureTag(item.url,name.replace(/[\r\n]/g,' ').trim())
   return (item.kind==='image'&&item.markup.startsWith('!')?'!':'')+
     '['+fileLabel(name,item.kind)+']'+item.suffix
 }
 
+function insideLink(item:Resource,image:Resource,markup:string,url?:string){
+  const start=image.from-item.from,end=image.to-item.from
+  const {address}=item
+  if(url&&!address)return '['+markup+']('+url+')'
+  let before=item.markup.slice(0,start),after=item.markup.slice(end)
+  if(address&&url){
+    if(address.to<=start)before=before.slice(0,address.from)+url+before.slice(address.to)
+    else after=after.slice(0,address.from-end)+url+after.slice(address.to-end)
+  }
+  return before+markup+after
+}
+
 // Keep the existing caption, optional title and enclosing link. A replacement
 // of a reference is local to this occurrence, not the shared definition.
-export function replaceResource(item:Resource,url:string){
+export function replaceResource(item:Resource,url:string):string{
+  if(item.image)return insideLink(item,item.image,replaceResource(item.image,url),url)
   if(item.html)return pictureTag(url,item.label)
   if(item.missing)return fileMarkup(item.label,url,'image')
   const {markup,address,labelEnd}=item
@@ -119,8 +173,9 @@ export async function saveLinkedPictures(items:Resource[],signal:AbortSignal,
   progress:(done:number,total:number)=>void,read=readRemote,save=storeFile){
   const pictures=items.filter(isRemotePicture)
   const paths=new Map<string,string>()
+  const fetchPicture=imageBatchReader(read)
   await importImages([...new Set(pictures.map(item=>item.url))],signal,async(url,inner)=>{
-    const file=await read(url,inner).catch(()=>{inner.throwIfAborted();return undefined})
+    const file=await fetchPicture(url,inner).catch(()=>{inner.throwIfAborted();return undefined})
     inner.throwIfAborted()
     if(file?.size)paths.set(url,await save(file,inner))
   },progress)

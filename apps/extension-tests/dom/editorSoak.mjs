@@ -108,7 +108,8 @@ async function exercise(){
     assert.ok(pasted.source.includes('$x_i$'))
     assert.match(pasted.source,/\[x\] 甲.*7\. +核对.*本项完成.*\[ \] 等待复核/s)
     const inline='开头\n\n<figure><a href="https://example.org/plot"><picture><source srcset="https://img.test/'+a+'.png?token=expired 2x">'+
-      '<img alt="测量 [A]" src="loading.gif"></picture></a>中间<img src="file:///private/'+b+'.png" alt="本地">'+
+      '<img alt="测量 [A]" src="loading.gif"></picture></a><figcaption>中间 \x60<img src="sample.png">\x60</figcaption></figure>'+
+      '<figure><img src="file:///private/'+b+'.png" alt="本地">'+
       '<figcaption>校对图组 · <a href="https://example.org/notes">数据说明</a></figcaption></figure>\n\n图注[^数据]与对照[^数据]\n\n'+
       '[^数据]: 数据来源\n    结尾![重复](https://img.test/'+a+'.png?token=expired)'
     const paste=platformPaste(document.createElement('template'),inline,clipboardFiles)
@@ -122,6 +123,8 @@ async function exercise(){
     assert.deepEqual(stored.sort(),[local(a),local(b)].sort())
     assert.doesNotMatch(mixed.source,/linkgoasset|file:|expired|loading\.gif/)
     assert.match(mixed.source,/校对图组 · \[数据说明\]\(https:\/\/example\.org\/notes\)/)
+    assert.match(mixed.source,/中间 \x60<img src="sample\.png">\x60\n\n!\[本地\]/)
+    const conditional='| 计算 | 命令 | 结尾 |\n| --- | --- | --- |\n| $P(A\\|B)$ | \x60cat a \\| sort\x60 | 保留<br>下一行 |'
     const table=document.createElement('template')
     table.innerHTML='<table><thead><tr><th colspan="3">分组明细</th></tr></thead><tbody>'+
       Array.from({length:100},(_,i)=>'<tr>'+(i?'':'<td rowspan="0">测量组</td>')+
@@ -136,7 +139,7 @@ async function exercise(){
     assert.match(grid.source,/rowspan="100"/)
     assert.ok(grid.source.includes('<td>上限<br>下限</td><td></td><td>复核</td>'))
     assert.match(grid.source,/last\(\)&#10;&#10;    finish\(\)/)
-    const original=source+'\n\n'+pasted.source+'\n\n'+mixed.source+'\n\n'+grid.source+'\n\n[甲][ref]\n\n[ref]: https://example.org/a'
+    const original=source+'\n\n'+conditional+'\n\n'+pasted.source+'\n\n'+mixed.source+'\n\n'+grid.source+'\n\n[甲][ref]\n\n[ref]: https://example.org/a'
     const doc=Text.of(original.split('\n'))
     const addition=prepareEditorPaste(doc,{from:doc.length,to:doc.length},'补充[^数据] [乙][ref]\n\n[^数据]: 复核\n\n[ref]: https://example.org/b')
     const change=order=>{
@@ -157,6 +160,8 @@ async function exercise(){
     assert.equal(saved.excerpt,latest.excerpt)
     assert.equal(saved.markdown,latest.markdown)
     assert.equal(saved.body,latest.body)
+    assert.ok(saved.body.includes('保留<br>下一行'))
+    assert.ok(saved.body.includes('cat a | sort'))
     assert.equal(saved.body.match(/href="#lg-note-1"/g)?.length,2)
     assert.ok(saved.body.includes('href="#lg-note-1-2"'))
     assert.ok(saved.body.includes('href="#lg-note-2"'))

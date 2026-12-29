@@ -1,10 +1,11 @@
 import {useDeferredValue,useLayoutEffect,useMemo,useRef,useState} from 'react'
-import {AlignCenter,AlignLeft,AlignRight,Plus,Minus,X,Undo2} from 'lucide-react'
+import {X} from 'lucide-react'
 import {ArticleBody,useFormulaPreview} from './ArticleBody'
 import {renderMarkdown} from './markdown'
 import {formulaPattern,isDisplay} from './formulaSyntax'
 import {Choice} from './Choice'
-import {blockMarkdown,pasteGrid,type Alignment,type Block,type Grid} from './editorBlocks'
+import {blockMarkdown,indentCode,type Block} from './editorBlocks'
+import {TableEditor} from './TableEditor'
 import './blockDialog.css'
 
 const templates=[
@@ -28,91 +29,12 @@ function FormulaPreview({source}:{source:string}){
   </div>
 }
 
-function TableEditor({grid,change}:{grid:Grid,change:(g:Grid)=>void}){
-  const {cells,align}=grid
-  const [row,setRow]=useState(0),[col,setCol]=useState(0)
-  const [undo,setUndo]=useState<Grid[]>([])
-  const [error,setError]=useState('')
-  const wrap=useRef<HTMLDivElement>(null)
-  const focus=useRef<[number,number]|null>([0,0])
-  useLayoutEffect(()=>{
-    if(!focus.current)return
-    const [i,j]=focus.current
-    focus.current=null
-    wrap.current?.querySelector<HTMLInputElement>('[data-cell="'+i+'-'+j+'"]')?.focus()
-  },[grid])
-  function replace(next:Grid,i=row,j=col){
-    if(next.cells.length*next.align.length>5000){setError('单张表格最多 5000 个单元格，请拆成多张表格。');return}
-    setError('')
-    focus.current=[i,j]
-    setRow(i);setCol(j)
-    setUndo(list=>[...list.slice(-19),grid])
-    change(next)
-  }
-  function resize(axis:'row'|'col',add:boolean){
-    const index=(axis==='row'?row:col)+Number(add)
-    const next={cells:cells.map(r=>r.slice()),align:align.slice()}
-    if(axis==='row'){
-      next.cells.splice(index,add?0:1,...(add?[align.map(()=>'')]:[]))
-      replace(next,Math.min(index,next.cells.length-1),col)
-    }else{
-      next.align.splice(index,add?0:1,...(add?['' as Alignment]:[]))
-      for(const r of next.cells)r.splice(index,add?0:1,...(add?['']:[]))
-      replace(next,row,Math.min(index,next.align.length-1))
-    }
-  }
-  return <>
-    <div className="block-bar grid-actions">
-      <div>
-        <button aria-label="在下方插入行" onClick={()=>resize('row',true)}><Plus/>行</button>
-        <button aria-label="删除当前行" disabled={!row} onClick={()=>resize('row',false)}><Minus/>行</button>
-        <button aria-label="在右侧插入列" onClick={()=>resize('col',true)}><Plus/>列</button>
-        <button aria-label="删除当前列" disabled={align.length===1} onClick={()=>resize('col',false)}><Minus/>列</button>
-      </div>
-      <div>{([['left','左对齐',AlignLeft],['center','居中',AlignCenter],['right','右对齐',AlignRight]] as const).map(([key,label,Icon])=>
-        <button key={key} aria-label={label} aria-pressed={align[col]===key} onClick={()=>replace({cells,align:align.map((a,j)=>j!==col?a:a===key?'':key)})}><Icon/></button>)}</div>
-      <button aria-label="撤销表格操作" disabled={!undo.length} onClick={()=>{
-        const prev=undo.at(-1)!
-        setUndo(undo.slice(0,-1));focus.current=[0,0];change(prev);setRow(0);setCol(0);setError('')
-      }}><Undo2/></button>
-    </div>
-    <div className="block-grid" ref={wrap}><table><tbody>{cells.map((line,i)=>
-      <tr key={i}>{line.map((value,j)=><td key={j}>
-        <input aria-label={(i?'第 '+i+' 行':'表头')+'第 '+(j+1)+' 列'} data-cell={i+'-'+j} value={value}
-          style={{textAlign:align[j]||'left'}} placeholder={i?'':'列名 '+(j+1)}
-          onFocus={()=>{setRow(i);setCol(j)}}
-          onChange={e=>{
-            const next=cells.slice()
-            next[i]=line.slice();next[i][j]=e.target.value
-            change({cells:next,align})
-          }}
-          onKeyDown={e=>{
-            if(e.nativeEvent.isComposing||e.shiftKey||e.ctrlKey||e.metaKey)return
-            const enter=e.key==='Enter'
-            if(!enter&&!(e.key==='Tab'&&i===cells.length-1&&j===line.length-1))return
-            e.preventDefault()
-            const column=enter?j:0
-            if(i===cells.length-1)replace({cells:[...cells,align.map(()=>'')],align},i+1,column)
-            else wrap.current?.querySelector<HTMLInputElement>('[data-cell="'+(i+1)+'-'+column+'"]')?.focus()
-          }}
-          onPaste={e=>{
-            const text=e.clipboardData.getData('text/plain')
-            if(!/[\t\n\r]/.test(text))return
-            e.preventDefault()
-            const blank=i===0&&j===0&&cells.every(line=>line.every(value=>!value))&&!align.some(Boolean)
-            try{replace(pasteGrid(blank?{cells:[],align:[]}:grid,i,j,text),i,j)}catch(err){setError((err as Error).message)}
-          }}/>
-      </td>)}</tr>)}</tbody></table></div>
-    <p className="block-hint" role="status">{error||'首行为表头，可直接粘贴电子表格。选中单元格后向下加行或向右加列。'}</p>
-  </>
-}
-
 export function BlockDialog({initial,close,save}:{initial:Block,close:()=>void,save:(block:Block)=>void}){
   const [block,set]=useState(initial)
   const [preview,setPreview]=useState(false)
   const dialog=useRef<HTMLDialogElement>(null)
   const field=useRef<HTMLTextAreaElement>(null)
-  const range=useRef<[number,number]|null>(null)
+  const range=useRef<[number,number,('forward'|'backward'|'none')?]|null>(null)
   useLayoutEffect(()=>{
     dialog.current?.showModal()
     const target=field.current??dialog.current?.querySelector('input')
@@ -137,11 +59,10 @@ export function BlockDialog({initial,close,save}:{initial:Block,close:()=>void,s
   const empty=block.kind!=='table'&&!block.value.trim()
   const invalid=block.kind!=='formula'?''
     :!block.display&&block.value.trim().includes('\n')?'多行内容请选择独立公式。'
-    :block.inCell&&block.value.includes('|')?'表格内请用 \\vert 表示竖线。'
     :/\n\s*\n/.test(block.value.trim())?'请删除公式中间的空行。'
     :''
-  const deferred=useDeferredValue(block)
-  const source=useMemo(()=>deferred.kind==='table'&&!preview?'':blockMarkdown(deferred),[deferred,preview])
+  const deferred=useDeferredValue(block.kind==='table'&&!preview?null:block)
+  const source=useMemo(()=>deferred?blockMarkdown(deferred):'',[deferred])
   const title=(initial.editing?'编辑':'插入')+names[block.kind]
   return <dialog ref={dialog} className="block-dialog" aria-label={title} onCancel={e=>{e.preventDefault();close()}}
     onKeyDown={e=>{
@@ -184,10 +105,18 @@ export function BlockDialog({initial,close,save}:{initial:Block,close:()=>void,s
     {block.kind==='code'&&<>
       <div className="block-bar"><Choice label="代码语言" value={block.language} onChange={language=>set({...block,language})}
         options={languages.some(([key])=>key===block.language)?languages:[[block.language,block.language],...languages]}/>
-        <span>Tab 插入缩进</span></div>
+        <span>Tab 缩进，Shift + Tab 取消缩进</span></div>
       <textarea className="block-code" ref={field} aria-label="代码内容" spellCheck={false} placeholder="输入或粘贴代码" value={block.value}
         onChange={e=>set({...block,value:e.target.value})}
-        onKeyDown={e=>{if(e.key==='Tab'&&!e.shiftKey&&e.currentTarget.selectionStart===e.currentTarget.selectionEnd){e.preventDefault();snippet('    ')}}}/>
+        onKeyDown={e=>{
+          if(e.key!=='Tab'||e.nativeEvent.isComposing||e.ctrlKey||e.metaKey||e.altKey)return
+          const {value,selectionStart,selectionEnd,selectionDirection}=e.currentTarget
+          const edit=indentCode(value,selectionStart,selectionEnd,e.shiftKey)
+          if(!edit)return
+          e.preventDefault()
+          range.current=[edit.start,edit.end,selectionDirection]
+          set({...block,value:edit.value})
+        }}/>
       {!empty&&<ArticleBody className="block-preview" label="代码预览" body={renderMarkdown(source,emptyImages)}/>}
     </>}
     <footer><span>Ctrl / ⌘ + Enter</span><button onClick={close}>取消</button>
