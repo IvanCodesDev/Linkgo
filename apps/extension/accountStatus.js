@@ -1,9 +1,12 @@
 import {notionStatus} from './notionDraft.js'
+import {techSites} from './techSites.mjs'
+import {readTechAccount,techAccount} from './techAccount.js'
 import {editTab} from './draftTabs.js'
 
 // Only fixed, read-only routes. Never accept a caller-provided URL, open an
 // editor, or send an account identifier or response body back to Studio.
 const sites={
+  ...Object.fromEntries(Object.entries(techSites).map(([key,site])=>[key,[new URL(site.origin).hostname,site.account]])),
   juejin:['juejin.cn','https://api.juejin.cn/user_api/v1/user/get'],
   aliyun:['developer.aliyun.com','/developer/api/my/user/getUser'],
   volcengine:['developer.volcengine.com','/api/fe/v1/user'],
@@ -17,6 +20,8 @@ const sites={
   '51cto':['blog.51cto.com'],infoq:['xie.infoq.cn'],zhihu:['www.zhihu.com','/api/v4/me'],
   douyin:['creator.douyin.com','/aweme/v1/creator/pc/user/info/'],x:['x.com'],weibo:['weibo.com','/ajax/config'],
   huawei:['huaweicloud.atomgit.com'],huaweidev:['developer.huawei.com'],
+  reddit:['www.reddit.com'],stackoverflow:['stackoverflow.com'],
+  dingtalk:['alidocs.dingtalk.com'],tencentdocs:['docs.qq.com'],
   microsoft:['techcommunity.microsoft.com'],primebot:['dev.primebot.com'],
   bilibili:['member.bilibili.com','https://api.bilibili.com/x/web-interface/nav?build=0&mobi_app=web'],
   netease:['mp.163.com'],oschina:['my.oschina.net','https://apiv1.oschina.net/oschinapi/user/myDetails'],
@@ -31,12 +36,16 @@ const valid=id=>typeof id==='number'?id>0:typeof id==='string'&&/^[a-z0-9_-]+$/i
 const blocked=/访问受限|请求已被拦截|请求过于频繁|操作频繁|请稍后再试|人机验证|安全验证|验证码错误|too many requests|access denied|captcha/i
 export function identityStatus(platform,result,details=false){
   if(!result||typeof result!=='object')return 'unknown'
-  const message=[result.err_msg,result.message,result.msg,result.errmsg,result.status_msg].filter(v=>typeof v==='string').join(' ')
+  const message=[result.Message,result.errorMsg,result.err_msg,result.message,result.msg,result.errmsg,result.status_msg].filter(v=>typeof v==='string').join(' ')
   if(blocked.test(message)||[result.code,result.err_no,result.errno,result.status_code].some(code=>[403,429,451].includes(Number(code))))return details?'blocked':'unknown'
   if(/(?:登录|会话|授权).{0,5}(?:过期|失效)|请重新登录|(?:session|login) (?:has )?expired/i.test(message))return 'expired'
   if(/not logged in|login required|未登[录陆]|请先登[录陆]/i.test(message)||
      platform==='aliyun'&&String(result.code)==='40001'||
      platform==='volcengine'&&[result.code,result.err_no].includes(401))return 'out'
+  if(Object.hasOwn(techSites,platform)){
+    const state=techAccount(platform,result).state
+    return state==='blocked'&&!details?'unknown':state
+  }
   const d=result.data
   if(platform==='bilibili'&&(Number(result.code)===-101||d?.isLogin===false))return 'out'
   if(platform==='weibo'&&[false,0,'0'].includes(d?.login??result.login))return 'out'
@@ -76,7 +85,15 @@ async function readAccount(url,headers,read,retry,timeout=3500){
       const response=await fetch(url,{headers,credentials:'include',cache:'no-store',redirect:'error',
         signal:AbortSignal.timeout(attempt?timeout/2:timeout)})
       if(response.status===401)return 'out'
-      if(response.ok)return await read(response)
+      if(response.ok){
+        // A partial profile can still be valid JSON. It cannot establish
+        // account identity. Respect a wait header even on an HTML gateway.
+        if(response.status===206||response.headers?.has?.('content-range')||response.headers?.has?.('retry-after')){
+          await response.body?.cancel().catch(()=>{})
+          return response.headers?.has?.('retry-after')?'blocked':'unknown'
+        }
+        return await read(response)
+      }
       await response.body?.cancel().catch(()=>{})
       if([403,429,451].includes(response.status)||response.status===567&&new URL(url).hostname==='blog.51cto.com')return 'blocked'
       if(response.headers.has('retry-after'))return 'blocked'
@@ -104,10 +121,18 @@ export async function checkIdentity(platform,retry=false){
     return await readAccount(url.href,headers,async response=>{
       // The Baijiahao writer also receives this fixed callback wrapper.
       // Strip only that wrapper and parse the payload strictly as JSON.
-      const result=platform==='baijiahao'
-        ?JSON.parse((await response.text()).trim().replace(/^bjhdraft\(([\s\S]*)\);?$/,'$1'))
-        :await response.json()
-      return identityStatus(platform,result,true)
+      if(platform==='baijiahao'){
+        const raw=(await response.text()).trim().replace(/^bjhdraft\(([\s\S]*)\);?$/,'$1')
+        return identityStatus(platform,JSON.parse(raw),true)
+      }
+      if(Object.hasOwn(techSites,platform)&&typeof response.text==='function'){
+        // Match the isolated tab's exact numeric IDs in readTechAccount.
+        const profile=JSON.parse(await response.text(),(key,value,context)=>
+          typeof value==='number'&&/^(?:id|Id|userId|UserId|blogId)$/.test(key)&&context?.source?
+            (/^[1-9]\d{0,23}$/.test(context.source)?context.source:null):value)
+        return identityStatus(platform,profile,true)
+      }
+      return identityStatus(platform,await response.json(),true)
     },retry)
   }catch{return 'unknown'}
 }
@@ -127,7 +152,23 @@ export function visibleAccount(origin,platform,details=false){
     [...document.querySelectorAll('[role=alert],[role=dialog]')].some(el=>visible(el)&&
       /访问受限|安全验证|人机验证|确认您是真人|请求过于频繁/.test(el.textContent)))return details?'blocked':'unknown'
   if(document.readyState==='loading')return 'unknown'
+  if(['reddit','stackoverflow','dingtalk','tencentdocs'].includes(platform)){
+    const control=re=>[...document.querySelectorAll('button,a,[role=button]')].some(el=>visible(el)&&re.test(el.textContent.trim()))
+    const logged={
+      reddit:()=>any('header a[href^="/user/"],#expand-user-drawer-button,shreddit-user-drawer,reddit-user-drawer')&&!control(/^(Log in|登录)$/i)||any('button#inner-save-draft-button,shreddit-post-composer'),
+      stackoverflow:()=>any('#ask-question-container #post-title-input')||
+        [...document.querySelectorAll('header a.my-profile,.s-topbar a[href*="/users/"],[aria-label="Topbar" i] a[href*="/users/"]')]
+          .some(link=>visible(link)&&link.origin===origin&&/^\/users\/[1-9]\d*(?:\/|$)/.test(link.pathname)),
+      dingtalk:()=>location.pathname.startsWith('/i/desktop')&&control(/^上传$/)&&/我的文档/.test(document.body.innerText||''),
+      tencentdocs:()=>location.pathname.startsWith('/desktop')&&any('a[href*="/desktop/mydoc"]')&&control(/^上传$/)
+    }[platform]()
+    const out=control(/^(Log in|Sign in|立即登录|登录|登录腾讯文档|登录钉钉)$/i)||/^\/(?:users\/)?login(?:\/|$)/.test(location.pathname)
+    return logged&&out?'unknown':logged?'in':out?'out':'unknown'
+  }
   const markers={
+    cnblogs:'cnb-md-editor,.navbar a[href*="signout"],a[href*="/logout"],cnb-post-list',
+    modelscope:'header a[href*="/my/"],[class*="header" i] [class*="userAvatar" i],a[href="/my/learn"]',
+    aistudio:'.a-s-blog-edit-toolbar-content,.a-s-blog-edit-wrap,[class*="header" i] a[href*="/usercenter"]',
     x:'[data-testid="SideNav_AccountSwitcher_Button"],[data-testid="AppTabBar_Profile_Link"],[data-testid="SideNav_NewTweet_Button"],button[aria-label="Account menu" i],button[aria-label="账号菜单"],button[aria-label="账户菜单"]',
     wechat:'.weui-desktop-account,.weui-desktop-account__info,.weui-desktop-account__nickname',
     csdn:'.toolbar-btn-user .hasAvatar,#csdn-toolbar .hasAvatar,.toolbar-btn-user a[href*="blog.csdn.net/"] img,#csdn-toolbar img[src*="avatar.csdnimg.cn/"],.toolbar-btn-user img[src*="avatar.csdnimg.cn/"],#csdn-toolbar .toolbar-btn-user .toolbar-btn-user-avatar,#csdn-toolbar .toolbar-btn-user img[data-src*="avatar.csdnimg.cn/"]',
@@ -383,6 +424,8 @@ const dashboard={tencent:'/developer',feishu:'/drive/home/',infoq:'/draftbox',
 // A separate user action, never part of a quick scan or a delivery. These
 // landing pages load the account menu client-side. No composer or sign-in URL.
 const reviewPaths={
+  ...Object.fromEntries(Object.entries(techSites).map(([key,site])=>[key,site.home])),
+  reddit:'/',stackoverflow:'/',dingtalk:'/i/desktop/my-space',tencentdocs:'/desktop/',
   csdn:'/', infoq:'/draftbox', douyin:'/creator-micro/home', baijiahao:'/builder/rc/content',
   wechat:'/', '51cto':'/', x:'/home', weibo:'/', huawei:'/', huaweidev:'/', yuque:'/dashboard',
   microsoft:'/', sohu:'/mpfe/v4/contentManagement/news', netease:dashboard.netease,volcengine:'/',
@@ -525,6 +568,16 @@ async function inspectDashboard(platform,windowId){
         if(state!==undefined)loaded=true
         if(state==='blocked')return {status:'unknown',reason:'blocked'}
         if(state==='verification')return {status:'unknown',reason:'verification'}
+        if(Object.hasOwn(techSites,platform)&&!attempted&&state!=='in'&&
+          (current.status==='complete'||performance.now()>deadline-11000)){
+          attempted=true
+          const reply=await probeTab(tab.id,readTechAccount,[techSites[platform]],deadline)
+          if(!owned)return {status:'unknown'}
+          if([403,429,451].includes(reply?.status))return {status:'unknown',reason:'blocked'}
+          const checked=reply?.expired?'expired':reply?.status===401?'out':identityStatus(platform,reply?.account,true)
+          if(checked==='in'||checked==='expired')return {status:checked}
+          if(checked==='out'&&state==='unknown')return {status:'out'}
+        }
         if(platform==='volcengine'&&!attempted&&new URL(current.url).pathname==='/'&&
           (current.status==='complete'||performance.now()>deadline-11000)){
           // The public header can show a login button during an SSO handoff.
@@ -625,7 +678,10 @@ export function headerStatus(platform,source,details=false){
   if(blocked.test(title)||/just a moment|确认您是真人|403 forbidden/i.test(title)||/id=["']challenge-running["']/i.test(page))return details?'blocked':'unknown'
   const headers=(page.match(/<(?:header|nav)\b[^>]*>[\s\S]*?<\/(?:header|nav)\s*>/gi)||[]).join(' ')
   const session=sessionBlock(platform,html)
-  const yes=session==='in'||/<(?:a|button)\b[^>]*>\s*(?:退出登录|退出账号|log out|sign out)\s*<\//i.test(headers)||
+  const stackUser=platform==='stackoverflow'&&/<nav\b[^>]*aria-label=["']Topbar["']/i.test(headers)&&
+    /<a\b[^>]*\shref=["'](?:https:\/\/stackoverflow\.com)?\/users\/[1-9]\d*(?:\/|["'])/i.test(headers)&&
+    /<a\b[^>]*\shref=["']https:\/\/stackexchange\.com\/users\/inbox\b/i.test(headers)
+  const yes=stackUser||session==='in'||/<(?:a|button)\b[^>]*>\s*(?:退出登录|退出账号|log out|sign out)\s*<\//i.test(headers)||
     platform==='wechat'&&/class=["'][^"']*weui-desktop-account__nickname\b/.test(page)
   const no=session==='out'||/<(?:a|button)\b[^>]*>\s*(?:登录|立即登录|登录\s*\/\s*注册|sign in|log in)\s*<\//i.test(headers)||
     platform==='wechat'&&/(?:class=["'][^"']*login__(?:qrcode|panel|type__container)\b|id=["']loginForm["'])/.test(page)
@@ -662,7 +718,7 @@ async function inspectAccount(platform){
   if(typeof platform!=='string'||!Object.hasOwn(sites,platform))return 'unknown'
   if(checking.has(platform))return checking.get(platform)
   const pending=checkIdentity(platform,true).then(async state=>{
-    if(['in','out','expired'].includes(state)&&!(platform==='volcengine'&&state==='out'))return state
+    if(['in','out','expired'].includes(state)&&!(state==='out'&&(platform==='volcengine'||Object.hasOwn(techSites,platform))))return state
     let timer
     try{
       const [host,path]=sites[platform]
