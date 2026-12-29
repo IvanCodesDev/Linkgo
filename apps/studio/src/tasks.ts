@@ -1,15 +1,16 @@
+import {techSites,preparationInterrupted} from '../../extension/techSites.mjs'
+import {browserErrorPage,numberedReceipt,readIntegrity,type IntegrityChecks} from '../../extension/deliveryIntegrity.mjs'
 import type { Draft } from './data'
 import {forTarget} from './variants.ts'
-import {isTarget} from './deliveryTargets.ts'
+import {isTarget,targets} from './deliveryTargets.ts'
 import type { DeliveryProgress } from './deliveryProgress'
-import {browserErrorPage,numberedReceipt} from '../../extension/draftLinks.mjs'
 
-export type Target='obsidian'|'yuque'|'feishu'|'notion'|'weibo'|'bilibili'|'oschina'|'douyin'|'x'|'juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'|'aliyun'|'huawei'|'huaweidev'|'netease'|'sohu'|'googledev'|'microsoft'|'volcengine'|'primebot'|'toutiao'|'baijiahao'
-export type DeliveryOptions={mode?:'send',confirmedNoDraft?:boolean,xBlankId?:string}|{mode:'verify',openOnly?:boolean,waitForCandidate?:boolean,requireDraftId?:boolean,candidateId?:string}|{mode:'repair',imagesOnly?:true,resumeYuque?:true}
+export type Target='cnblogs'|'modelscope'|'aistudio'|'dingtalk'|'tencentdocs'|'reddit'|'stackoverflow'|'obsidian'|'yuque'|'feishu'|'notion'|'weibo'|'bilibili'|'oschina'|'douyin'|'x'|'juejin'|'wechat'|'csdn'|'tencent'|'51cto'|'infoq'|'xiaohongshu'|'zhihu'|'aliyun'|'huawei'|'huaweidev'|'netease'|'sohu'|'googledev'|'microsoft'|'volcengine'|'primebot'|'toutiao'|'baijiahao'
+export type DeliveryOptions={mode?:'send',confirmedNoDraft?:boolean,xBlankId?:string}|{mode:'verify',openOnly?:boolean,waitForCandidate?:boolean,requireDraftId?:boolean,candidateId?:string}|{mode:'repair',imagesOnly?:true,resumeYuque?:true,resumeReddit?:true,redditCommunity?:string}
 export type Sending={state:'sending',checkFirst?:true,candidateId?:string,attempt?:string,receiptAttempt?:string,preparing?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
 type Failure={state:'error',checkFirst?:true,canResumeYuque?:boolean,candidateId?:string,message:string,reason?:'extension'|'receipt'|'draftId',receiptAttempt?:string,stalled?:DeliveryProgress,failureId?:string,resume?:DeliveryOptions,notSubmitted?:boolean,requireDraftId?:boolean}
 type WaitingEditor={state:'waitingEditor',message:string,lookupOnly?:boolean,attempt?:string}
-export type DeliveryResult={state:'cancelled'}|Sending|WaitingEditor|Failure|{state:'created',url?:string,mediaId?:string,cataloged?:boolean,editorError?:string,excerptMismatch?:boolean,verificationWarning?:string,coverPlacement?:'native'|'firstImage'}
+export type DeliveryResult={state:'cancelled'}|Sending|WaitingEditor|Failure|{state:'created',integrity?:IntegrityChecks,contentReviewed?:true,url?:string,mediaId?:string,cataloged?:boolean,editorError?:string,excerptMismatch?:boolean,verificationWarning?:string,coverPlacement?:'native'|'firstImage'}
 // The receipt of a check may be lost even after the original draft ID
 // is known. Track that constraint independently of the latest error.
 export function requiresDraftId(result?:DeliveryResult){
@@ -21,7 +22,7 @@ export function resumableYuque(result?:DeliveryResult){
     (result.canResumeYuque===true||result.message==='语雀未确认保存，请核对知识库。语雀转换后正文或配图位置不符')
 }
 export function preparingDelivery(options:DeliveryOptions={},previous?:DeliveryResult):Sending{
-  if(options.mode==='repair'&&options.resumeYuque&&resumableYuque(previous))
+  if(options.mode==='repair'&&(options.resumeYuque&&resumableYuque(previous)||options.resumeReddit&&requiresDraftId(previous)))
     return {state:'sending',attempt:crypto.randomUUID(),preparing:options,requireDraftId:true,notSubmitted:false}
   if(requiresDraftId(previous)||options.mode==='verify'&&options.requireDraftId){
     return {state:'sending',attempt:crypto.randomUUID(),preparing:{mode:'verify',requireDraftId:true},
@@ -47,6 +48,7 @@ export type LocalTask = {
   contentSnapshot?: string
   excerptHashes?: Record<string,string>
   pipeTables?:Partial<Record<Target,true>>
+  notionOutline?:true
   variantKeys?:string[]
   cancelledAt?: number
 } & Partial<Record<Target, DeliveryResult>>
@@ -159,6 +161,7 @@ function matchesResult(current:DeliveryResult|undefined,expected?:ExpectedResult
     !!current.lookupOnly===!!expected.lookupOnly
   if(expected.state==='created')return current?.state==='created'&&current.url===expected.url&&current.mediaId===expected.mediaId&&
     current.coverPlacement===expected.coverPlacement&&current.cataloged===expected.cataloged&&
+    current.contentReviewed===expected.contentReviewed&&JSON.stringify(current.integrity)===JSON.stringify(expected.integrity)&&
     current.excerptMismatch===expected.excerptMismatch&&current.verificationWarning===expected.verificationWarning&&current.editorError===expected.editorError
   return current?.state==='sending'&&current.attempt===expected.attempt&&!!current.preparing===!!expected.preparing
 }
@@ -169,6 +172,16 @@ function matchesResult(current:DeliveryResult|undefined,expected?:ExpectedResult
 function concurrentDecision(platform:Target,current:DeliveryResult|undefined,next:DeliveryResult|undefined,expected?:ExpectedResult){
   if(current?.state!=='created'||next?.state!=='created'||!expected||typeof expected!=='object'||expected.state!=='created'||
     !(current.url||current.mediaId)||current.url!==expected.url||current.mediaId!==expected.mediaId)return
+  // Author decisions are independent of opening the editor or marking
+  // the excerpt. A different receipt or changed evidence needs a new review.
+  if(current.contentReviewed===expected.contentReviewed&&next.contentReviewed!==expected.contentReviewed&&
+    current.verificationWarning===expected.verificationWarning&&JSON.stringify(current.integrity)===JSON.stringify(expected.integrity)&&
+    matchesResult(next,{...expected,contentReviewed:next.contentReviewed})){
+    const merged={...current}
+    if(next.contentReviewed)merged.contentReviewed=true
+    else delete merged.contentReviewed
+    return merged
+  }
   if(expected.excerptMismatch===true&&current.excerptMismatch!==false&&matchesResult(next,{...expected,excerptMismatch:false}))
     return {...current,excerptMismatch:false}
   if(platform==='yuque'&&!expected.cataloged&&!current.cataloged&&matchesResult(next,{...expected,cataloged:true}))
@@ -189,7 +202,7 @@ function acceptsLateLink(current:DeliveryResult|undefined,expected?:ExpectedResu
   return retry&&expected.state==='error'&&expected.receiptAttempt===current.receiptAttempt
 }
 
-export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,expected?:ExpectedResult){
+export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,expected?:ExpectedResult,beforeSaveAttempt?:string){
   const db=await openTasks()
   let displayResult=task[platform]
   if(displayResult?.state==='error')displayResult={...displayResult,failureId:crypto.randomUUID()}
@@ -250,7 +263,13 @@ export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,
           !displayResult.preparing&&current?.state==='sending'&&checkFirst)){
           displayResult={...displayResult,checkFirst:true}
         }
-        if(displayResult?.state==='error'&&checkFirst&&!displayResult.resume&&!requiresDraftId(displayResult)&&
+        // A transport timeout may precede a conclusive pre-save failure.
+        // The worker must identify this same attempt. A previous check,
+        // a known draft or plain error text alone can never authorize retry.
+        const stoppedBeforeSave=beforeSaveAttempt&&Object.hasOwn(techSites,platform)&&
+          current?.state==='error'&&current.reason==='receipt'&&current.receiptAttempt===beforeSaveAttempt&&
+          !requiresDraftId(current)&&!current.checkFirst&&!current.resume
+        if(displayResult?.state==='error'&&checkFirst&&!stoppedBeforeSave&&!displayResult.resume&&!requiresDraftId(displayResult)&&
            !displayResult.candidateId&&!uncertainSave(platform,displayResult)){
           displayResult={...displayResult,checkFirst:true}
         }
@@ -259,6 +278,8 @@ export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,
         const next={...get.result,[platform]:displayResult}
         if(displayResult?.state==='sending'&&!displayResult.preparing&&task.pipeTables?.[platform])
           next.pipeTables={...next.pipeTables,[platform]:true}
+        if(platform==='notion'&&displayResult?.state==='sending'&&!displayResult.preparing&&task.notionOutline)
+          next.notionOutline=true
         applied=true
         trackDesktopCommit(tx,next)
         store.put(next)
@@ -380,6 +401,11 @@ export function extensionIssue(result:DeliveryResult|undefined){
 // These writers fail in the image upload phase, before their first save.
 // A timeout in any other phase is not proof that a remote write failed.
 export function uploadBeforeSave(platform:Target,message:string){
+  if(platform==='cnblogs'||platform==='modelscope'||platform==='aistudio'){
+    const name=targets[platform].name
+    return message===name+preparationInterrupted||message.startsWith(name)&&
+      /^(?:第 \d+\/\d+ 张图片上传失败。|图片上传失败（[^（）]{1,120}）。)/.test(message.slice(name.length).trimStart())
+  }
   return platform==='juejin'?/^掘金第 \d+\/\d+ 张图片：未分配图片上传地址/.test(message):
     platform==='tencent'&&/^腾讯云第 \d+\/\d+ 张图片(?:上传失败：|链接已过期)/.test(message)
 }
@@ -411,9 +437,28 @@ export function historyAction(platform:Target,result?:DeliveryResult){
   return undefined
 }
 
+// A confirmed save can still need a correction in that same draft.
+// Missing evidence alone should never make every old task actionable.
+export function contentDifferences(result?:DeliveryResult,platform?:Target){
+  const issues:string[]=[]
+  if(result?.state!=='created'||result.verificationWarning||!result.integrity)return issues
+  const id=platform??result.integrity.platform
+  if(!isTarget(id))return issues
+  const proof=readIntegrity(result.integrity,id)
+  if(proof?.headings==='changed')issues.push('小标题')
+  if(proof?.wordSpacing==='changed')issues.push('正文空格')
+  if(proof?.listNumbering==='changed')issues.push('列表编号')
+  if(proof?.imagePositions==='changed'||proof?.picturePlan&&/[pt]/.test(proof.picturePlan))issues.push('配图')
+  if(proof?.links==='changed')issues.push('链接')
+  if(proof?.tables==='changed')issues.push('表格')
+  if(proof?.code==='changed')issues.push('代码')
+  return issues
+}
+
 export function needsAttention(result?:DeliveryResult){
   return result?.state==='error'||result?.state==='waitingEditor'||
-    (result?.state==='created'&&!!(result.editorError||result.verificationWarning||result.excerptMismatch))
+    (result?.state==='created'&&!!(result.editorError||result.verificationWarning||result.excerptMismatch||
+      !result.contentReviewed&&contentDifferences(result).length))
 }
 
 export function confirmedDraft(result?:DeliveryResult){
@@ -457,6 +502,7 @@ export type HistoryFilter={query?:string,target?:string,status?:string,page?:num
 // Use the same platform scope for the query, badges and progress label.
 export function historyTargets(task:TaskSummary,target:string,status:string){
   const ids=(target==='all'?task.article.targets:[target]) as Target[]
+  if(status==='attention')return ids.filter(id=>needsAttention(task[id]))
   return status==='verify'||status==='login'||status==='resume'
     ?ids.filter(id=>historyAction(id,task[id])===status):ids
 }
@@ -473,10 +519,9 @@ export function historyMatcher({query='',target='all',status='all',notionPage,ob
     if(task.cancelledAt)return status==='cancelled'
     // A successful destination must not match a failure on a different one.
     const ids=historyTargets(task,target,status)
-    if(status==='verify'||status==='login'||status==='resume')return ids.length>0
+    if(status==='verify'||status==='login'||status==='resume'||status==='attention')return ids.length>0
     const results=ids.map(id=>task[id])
     if(status==='cancelled')return results.some(result=>result?.state==='cancelled')
-    if(status==='attention')return results.some(needsAttention)
     if(status==='unfinished')return results.some(result=>result?.state!=='cancelled'&&!confirmedDraft(result))
     return results.length>0&&results.every(confirmedDraft)
   }

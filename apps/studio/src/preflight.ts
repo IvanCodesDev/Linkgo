@@ -1,4 +1,6 @@
-import {animatedImage,headerLimit} from '../../extension/imageMetadata.mjs'
+import {techSites} from '../../extension/techSites.mjs'
+import {pictureAnimation,imageType} from '../../extension/imageMetadata.mjs'
+import type {Compatibility} from './deliveryCompatibility'
 import {articleExcerpt} from './articleExcerpt'
 import {articleLines} from './articleLines'
 import {forTarget} from './variants'
@@ -6,10 +8,11 @@ import type {Draft} from './data'
 import type {Target} from './tasks'
 import {canRestoreImage,checkedLocalImage,filePath,isLocalImage,openFileCache} from './articleFiles'
 import {assetMarker,compactDeliveryTables,coverMarkdown,distributionMarkdown,renderDraftBody,startsWithCover} from './markdown'
+import {unwrapLocalPictures,unwrapMarkedPictures} from './deliveryPictureLinks'
 import {hasFormula} from './formulaSyntax'
 
-type Issue={platform?:Target,message:string}
-export type Preflight={blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>,restoreImages?:string[]}
+type Issue={platform?:Target,message:string,provisional?:true}
+export type Preflight={compatibility?:Compatibility,blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>,restoreImages?:string[]}
 
 export function distributionCover(cover:string|undefined,targets:readonly string[]=[]){
   return targets.length&&targets.every(id=>id==='baijiahao')?undefined:cover
@@ -18,11 +21,13 @@ export function distributionCover(cover:string|undefined,targets:readonly string
 // Mirror only limits enforced by our writers. Account-dependent constraints
 // are still checked in the destination editor at the time of the write.
 const titleRules:Partial<Record<Target,[number,number,'字'|'字符']>>={
+  modelscope:[1,techSites.modelscope.titleMax,'字符'],aistudio:[1,techSites.aistudio.titleMax,'字符'],
+  dingtalk:[1,150,'字符'],tencentdocs:[1,150,'字符'],reddit:[1,300,'字符'],stackoverflow:[15,150,'字符'],
   notion:[1,2000,'字符'],douyin:[1,30,'字'],toutiao:[2,30,'字'],primebot:[1,80,'字'],volcengine:[1,50,'字符'],huawei:[1,60,'字符'],huaweidev:[1,120,'字符']
 }
 
-export function titleMeasure(platform:Target,title:string){
-  const rule=titleRules[platform]
+export function titleMeasure(platform:Target,title:string,personal=false){
+  const rule=platform==='feishu'&&personal?[1,160,'字符'] as const:titleRules[platform]
   if(!rule)return
   const [min,max,unit]=rule
   const text=title.trim()
@@ -54,6 +59,7 @@ export function inspectBody(body:string){
   const doc=template.content
   const images=Array.from(doc.querySelectorAll('img'),img=>({src:img.getAttribute('src')||'',alt:img.alt}))
   const pictures=images.map(image=>image.src)
+  unwrapLocalPictures(doc)
   const files=doc.querySelectorAll('video,audio,a[download],a[href^="/_linkgo/files/"]').length
   const text=doc.textContent??''
   return {images,pictures,files,count:pictures.length,hasText:visibleText(text),hasTable:!!doc.querySelector('table'),...missingImageMarkers(doc,text)}
@@ -66,10 +72,11 @@ function volcengineLength(article:Draft,render:()=>string){
   if(article.markdown!==undefined&&!article.cover&&!article.markdown.includes('!')&&!article.markdown.includes('<'))return article.markdown.length
   const fragment=document.createElement('template')
   fragment.innerHTML=render()
+  const originals=unwrapLocalPictures(fragment.content)
   const prepend=article.cover&&!startsWithCover(fragment.content,article.cover)
   const marker=assetMarker('0'.repeat(32))
   for(const image of fragment.content.querySelectorAll('img'))image.setAttribute('src',marker)
-  return compactDeliveryTables(distributionMarkdown(article.markdown,fragment)).length+(prepend?coverMarkdown(marker).length:0)
+  return compactDeliveryTables(unwrapMarkedPictures(distributionMarkdown(article.markdown,fragment),originals)).length+(prepend?coverMarkdown(marker).length:0)
 }
 
 function checkDouyinLength(render:()=>string,blocked:Issue[],changes:Issue[]){
@@ -107,13 +114,46 @@ export function inspectArticle(article:Draft,selected:Target[],info?:BodyInfo,re
     const outgoing=forTarget(article,platform)
     const title=outgoing.title.trim()
     if(!visibleText(title)&&hasTitle)blocked.push({platform,message:'请填写平台标题或使用原文标题'})
-    const rule=titleMeasure(platform,title)
+    const personal=platform==='feishu'&&outgoing.destinations?.feishu?.id==='personal-drive'
+    const rule=titleMeasure(platform,title,personal)
+    if(personal&&/[\x00-\x1f\\/:*?"<>|]/.test(title))
+      blocked.push({platform,message:'飞书个人云盘使用标题作为文件名，请移除换行或以下符号　\\ / : * ? " < > |'})
     if(title&&rule?.invalid){
       const {min,max,unit,size}=rule
       blocked.push({platform,message:'标题需为 '+min+' 至 '+max+' 个'+unit+'，当前 '+size+' 个'+unit})
     }
     const {value:excerpt,truncated}=articleExcerpt(platform,outgoing.excerpt)
     if(truncated)changes.push({platform,message:excerpt?'简介将保留前 '+Array.from(excerpt).length+' 个字':'首个字符超过平台限制，将不发送简介'})
+    if(platform==='tencentdocs'||platform==='dingtalk'){
+      const filename=outgoing.title.trim().replace(/[\\/:*?"<>|\u0000-\u001f]/g,'_').replace(/\s+/g,' ').replace(/[. ]+$/,'')
+      if(!filename)blocked.push({platform,message:'请填写有效的文档标题'})
+      else if(filename!==outgoing.title.trim())changes.push({platform,message:'将使用文件名「'+filename+'」导入'})
+      changes.push({platform,message:'将图文作为 Word 文档导入个人目录，请打开文档核对排版和配图'})
+    }
+    if(platform==='reddit'||platform==='stackoverflow'){
+      if(!hasText)blocked.push({platform,message:'请填写正文文字'})
+      if(hasText){
+        const fragment=document.createElement('template')
+        fragment.innerHTML=render()
+        const text=(fragment.content.textContent||'').trim().replace(/\s+/g,' ')
+        if(platform==='reddit'&&text.length>40000)blocked.push({platform,message:'帖子正文最多 40000 个字符'})
+        if(platform==='stackoverflow'){
+          // Image links are substituted later. Only block when the final
+          // Markdown length is known, so media don't exclude a valid post.
+          if(!pictures.length&&!outgoing.cover){
+            try{
+              const size=compactDeliveryTables(distributionMarkdown(outgoing.markdown,fragment)).trim().length
+              if(size<220||size>30000)blocked.push({platform,message:'提问正文需为 220 至 30000 个字符，当前 '+size+' 个字符'})
+            }catch{
+              blocked.push({platform,message:'无法完整转换提问正文，请检查代码、公式或表格'})
+            }
+          }else if(text.length<220)changes.push({platform,provisional:true,message:'提问正文至少需要 220 个字符，请补充复现步骤、预期和实际结果'})
+        }
+        if(hasFormula(render()))changes.push({platform,provisional:true,message:'公式保留为 LaTeX 源码，请在草稿中核对显示效果'})
+      }
+      changes.push({platform,message:platform==='reddit'?'需选择社区或个人资料，只存帖子草稿，发布前请核对版规':'仅保存提问草稿，请使用本人撰写的英文编程问题，勿提交 AI 生成内容'})
+      if(pictures.length||outgoing.cover)changes.push({platform,provisional:true,message:'普通 HTTPS 配图保留为链接，本地或带参数的图片用图号标出，请在草稿中补图。不会上传到公共图床'})
+    }
     if(platform==='notion'){
       const fragment=document.createElement('template')
       fragment.innerHTML=render()
@@ -123,7 +163,9 @@ export function inspectArticle(article:Draft,selected:Target[],info?:BodyInfo,re
     if(platform==='volcengine'){
       try{
         const length=volcengineLength(outgoing,render)
-        if(length>100000)blocked.push({platform,message:'Markdown 正文最多 100000 个字符，当前 '+length+' 个字符'})
+        // A protected display equation becomes an image. Its final marked
+        // size is known only after the formula pass.
+        if(length>100000&&!hasFormula(render(),true))blocked.push({platform,message:'Markdown 正文最多 100000 个字符，当前 '+length+' 个字符'})
       }catch{
         blocked.push({platform,message:'无法完整转换为 Markdown，请检查原稿中的公式和排版'})
       }
@@ -157,6 +199,7 @@ export function imageProblems(pictures:string[],cover:string|undefined,failed:st
 type PictureInfo={type:string,bytes?:number,width:number,height:number,animated?:boolean}
 const animationContainer=/^image\/(?:webp|a?png|avif)$/i
 const limitsMB:Partial<Record<Target,number>>={
+  cnblogs:techSites.cnblogs.imageMB,modelscope:techSites.modelscope.imageMB,aistudio:techSites.aistudio.imageMB,
   tencent:3,googledev:4,microsoft:4,oschina:5,volcengine:5,huaweidev:5,x:5,douyin:5,sohu:5,notion:5,
   weibo:8,bilibili:8,yuque:8
 }
@@ -199,9 +242,9 @@ function pictureLoader(metadata?:Map<string,PictureInfo>){
     const stored=await cache.match(path)
     if(!stored?.ok)return
     const blob=await checkedLocalImage(stored,path,signal)
-    const type=blob.type.split(';')[0]
-    const animated=!!metadata&&animationContainer.test(type)&&
-      animatedImage(new Uint8Array(await blob.slice(0,headerLimit).arrayBuffer()))
+    const head=metadata?new Uint8Array(await blob.slice(0,256).arrayBuffer()):undefined
+    const type=imageType(blob.type,head)
+    const animated=!!head&&animationContainer.test(type)&&await pictureAnimation(blob,head)
     return {type,bytes:blob.size,animated}
   }
   return async (src:string,signal:AbortSignal)=>{
@@ -218,16 +261,20 @@ function pictureLoader(metadata?:Map<string,PictureInfo>){
         animated=info.animated
       }catch{return false}
     }else if(metadata){
-      const prefix=/^data:(image\/[\w.+-]+);base64,/i.exec(src)
+      const prefix=/^data:(image\/[\w.+-]+)(?:;[^,]{1,512})?;base64,/i.exec(src)
       if(prefix){
-        type=prefix[1]
-        if(animationContainer.test(type)){
-          try{
-            const head=src.slice(prefix[0].length,prefix[0].length+Math.ceil(headerLimit/3)*4)
-            animated=animatedImage(Uint8Array.from(atob(head),char=>char.charCodeAt(0)))
-          }catch{/* The decoder below reports invalid image data. */}
-        }
-        bytes=Math.floor((src.length-prefix[0].length)*3/4)-(src.endsWith('==')?2:src.endsWith('=')?1:0)
+        type=imageType(prefix[1])
+        // The data URL decoder ignores ASCII whitespace. Count and sample
+        // the same payload, including images wrapped across several lines.
+        const raw=src.slice(prefix[0].length)
+        const payload=/[\t\n\f\r ]/.test(raw)?raw.replace(/[\t\n\f\r ]/g,''):raw
+        try{
+          const head=(length:number)=>Uint8Array.from(atob(payload.slice(0,Math.ceil(length/3)*4)),char=>char.charCodeAt(0))
+          const sample=head(256)
+          type=imageType(type,sample)
+          if(animationContainer.test(type))animated=await pictureAnimation(payload,sample)
+        }catch{/* The decoder below reports invalid image data. */}
+        bytes=Math.floor(payload.length*3/4)-(payload.endsWith('==')?2:payload.endsWith('=')?1:0)
       }
     }
     return loadImage(src,signal,ifLoaded=>{
@@ -267,6 +314,7 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
         continue
       }
       const gif=type==='image/gif'
+      if(platform==='aistudio'&&isCover&&gif)note('为 GIF，飞桨封面只支持 JPG 或 PNG',true,true)
       if(platform==='huaweidev'&&gif){
         if(isCover)note('为 GIF，华为开发者社区封面只支持 JPG 或 PNG',true,true)
         if(body.length&&bytes&&bytes>=5*1024*1024)note('为 GIF，请更换为小于 5 MB 的图片以保留动画',true)
@@ -279,6 +327,10 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
       if(tooLarge){
         if(!gif)note('超过 '+limit+' MB，将压缩为 JPEG，透明区域会变白',false,coverOnly)
         else if(coverOnly)note('为 GIF，超过 3 MB，请更换封面',true,true)
+        else if(Object.hasOwn(techSites,platform)){
+          // A rejected AI Studio cover already has a more specific warning.
+          if(platform!=='aistudio'||!isCover||body.length)note('为 GIF，超过 '+limit+' MB，请更换图片以保留动画',true)
+        }
         else if(platform==='notion')note('为 GIF，超过 5 MB，请更换图片以保留动画',true)
         else if(platform==='bilibili')note('为 GIF，超过 8 MB，请更换图片以保留动画',true)
       }
@@ -302,7 +354,7 @@ export async function checkDistributionPictures(plan:Preflight,cover:string|unde
   // An already previewed remote image needs no additional download. Douyin
   // requires the dimensions even for remote images.
   const required=previewed&&!plan.allowed.includes('douyin')
-    ?sources.filter(src=>isLocalImage(src)||src.startsWith('data:')):sources
+    ?sources.filter(src=>isLocalImage(src)||/^data:/i.test(src)):sources
   const failed=await checkPictures(required,signal,pictureLoader(metadata),progress)
   const report=inspectPictureChanges(plan,cover,metadata)
   // Cover failures can be scoped to one target below. Keep the exact local

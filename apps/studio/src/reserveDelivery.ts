@@ -195,7 +195,7 @@ export async function reserveDelivery(storeApi:ReservationStore,article:Draft,ta
                 if(prior!==hashes[group])return false
               }
             }
-            if(platform!=='obsidian'&&platform!=='notion'&&platform!=='feishu'&&platform!=='yuque'&&platform!=='microsoft')return true
+            if(platform!=='dingtalk'&&platform!=='tencentdocs'&&platform!=='obsidian'&&platform!=='notion'&&platform!=='feishu'&&platform!=='yuque'&&platform!=='microsoft'&&platform!=='reddit')return true
             const old=row.article.destinations?.[platform],current=article.destinations?.[platform]
             return old?.account===current?.account&&old?.id===current?.id&&old?.parent===current?.parent
           })

@@ -1,4 +1,7 @@
+import {techSites} from '../../extension/techSites.mjs'
 import {baijiahaoEditor,draftLink,tracksDraftId} from '../../extension/draftLinks.mjs'
+import {readIntegrity} from '../../extension/deliveryIntegrity.mjs'
+import {usesNativeCover} from './deliveryFormats'
 import {checkedObsidianLink} from './obsidianLink'
 import {checkedDocumentLink} from '../../extension/documentLinks.mjs'
 import {columnId,columnLink} from '../../extension/columnLinks.mjs'
@@ -38,6 +41,8 @@ export async function readJobStatus(taskId:string,platform:Target,signal?:AbortS
     if(result.waitForEditor!==undefined&&(typeof result.waitForEditor!=='boolean'||result.waitForEditor&&platform!=='51cto')||
       result.lookupOnly!==undefined&&(typeof result.lookupOnly!=='boolean'||!result.waitForEditor)||
       result.error!==undefined&&(typeof result.error!=='string'||!result.error.trim())||
+      result.beforeSaveAttempt!==undefined&&(!Object.hasOwn(techSites,platform)||!result.error||
+        !status.attempt||result.beforeSaveAttempt!==status.attempt||result.hasDraftId||result.candidateId)||
       result.hasDraftId!==undefined&&(result.hasDraftId!==true||!result.error||!tracksDraftId(platform))||
       result.canResumeYuque!==undefined&&(platform!=='yuque'||result.canResumeYuque!==true||!result.hasDraftId)||
       result.candidateId!==undefined&&(platform!=='baijiahao'||!result.error||result.hasDraftId||!baijiahaoEditor(result.candidateId))||
@@ -59,10 +64,18 @@ export async function readJobStatus(taskId:string,platform:Target,signal?:AbortS
 }
 
 export function fallbackCover(platform:Target){
-  return ['obsidian','notion','weibo','wechat','juejin','primebot','huawei','huaweidev','toutiao','douyin','x'].includes(platform)?'native':'firstImage'
+  return usesNativeCover(platform)?'native':'firstImage'
 }
 
 export function savedDraft(reply:Reply,platform:Target,taskId:string):Extract<DeliveryResult,{state:'created'}>{
+  const result=savedLink(reply,platform,taskId)
+  // A malformed or older optional report must never invalidate a saved ID.
+  const integrity=readIntegrity(reply.integrity,platform)
+  if(integrity&&!result.verificationWarning)result.integrity=integrity
+  return result
+}
+
+function savedLink(reply:Reply,platform:Target,taskId:string):Extract<DeliveryResult,{state:'created'}>{
   const intro=reply.excerptMismatch===true?{excerptMismatch:true}:{}
   if(platform==='douyin'||platform==='x'||platform==='wechat'||platform==='xiaohongshu'){
     const id=reply.mediaId
@@ -78,7 +91,7 @@ export function savedDraft(reply:Reply,platform:Target,taskId:string):Extract<De
   }
   if(reply.url){
     if(platform==='obsidian')return {state:'created',url:checkedObsidianLink(reply.url)}
-    if(platform==='yuque'||platform==='feishu'||platform==='notion')return {state:'created',url:checkedDocumentLink(platform,reply.url),...(platform==='yuque'&&reply.cataloged===true?{cataloged:true}:{})}
+    if(platform==='dingtalk'||platform==='tencentdocs'||platform==='yuque'||platform==='feishu'||platform==='notion')return {state:'created',url:checkedDocumentLink(platform,reply.url),...(platform==='yuque'&&reply.cataloged===true?{cataloged:true}:{})}
     if(platform==='weibo'||platform==='bilibili'){
       return {state:'created',url:columnLink(platform,columnId(platform,reply.url)),...intro}
     }
@@ -167,7 +180,7 @@ export async function saveDetachedResult(task:LocalTask|TaskSummary,platform:Tar
     result=savedDraft(receipt,platform,task.id)
     if(platform!=='baijiahao'&&('hasCover' in task?task.coverTargets?.includes(platform)??task.hasCover:task.article.variants?.[platform]?.cover??task.article.cover))result.coverPlacement=receipt.coverPlacement??fallbackCover(platform)
   }
-  if(await saveTaskResult({...task,[platform]:result},platform,pending))return result
+  if(await saveTaskResult({...task,[platform]:result},platform,pending,receipt.beforeSaveAttempt))return result
 }
 
 export async function syncWaitingCto(task:LocalTask|TaskSummary,signal?:AbortSignal){
