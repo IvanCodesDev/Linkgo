@@ -416,18 +416,18 @@ test('leaving a task discards a delayed status reply and reconnecting never subm
   assert.equal(saved.wechat.state,'created')
 })
 
-function mockDeliveryWindow(t){
+function mockDeliveryWindow(t,{notionOutline=true}={}){
   const original=globalThis.CustomEvent
   Object.assign(globalThis,{location:window.location,indexedDB:new IDBFactory(),CustomEvent:window.CustomEvent})
   t.after(()=>{delete window.chrome;delete globalThis.location;delete globalThis.indexedDB;globalThis.CustomEvent=original})
   const messages=[]
   window.chrome={runtime:{sendMessage(id,message,reply){
-    if(message.type==='capabilities')return reply({platforms:['juejin','csdn','wechat','infoq','xiaohongshu'],redReadback:true,deliveryJobs:true,quietDelivery:true,infoqReadback:true,socialRepair:true,wechatJobs:true,wechatPageSave:true,wechatEditor:true})
+    if(message.type==='capabilities')return reply({platforms:['juejin','csdn','wechat','infoq','xiaohongshu','notion'],notionOutline,redReadback:true,deliveryJobs:true,quietDelivery:true,infoqReadback:true,socialRepair:true,wechatJobs:true,wechatPageSave:true,wechatEditor:true})
     messages.push(message)
     if(message.type==='wechatStatus')return reply({unknown:true})
     if(message.type==='deliveryStatus'){
       if(message.platform==='xiaohongshu')return reply({result:{mediaId:'local-'+message.taskId}})
-      const url={csdn:'https://editor.csdn.net/md/?articleId=11',juejin:'https://juejin.cn/editor/drafts/22',infoq:'https://xie.infoq.cn/draft/33'}[message.platform]
+      const url={notion:'https://www.notion.so/0123456789abcdef0123456789abcdef',csdn:'https://editor.csdn.net/md/?articleId=11',juejin:'https://juejin.cn/editor/drafts/22',infoq:'https://xie.infoq.cn/draft/33'}[message.platform]
       return reply({result:{url}})
     }
     reply({accepted:true})
@@ -803,7 +803,7 @@ test('linked editor readback flags only the right platform and clears only on de
   for(let i=0;i<4;i++){
     await openSavedDraft(task,'juejin')
     const saved=await current()
-    assert.deepEqual(saved.juejin,i===3?task.juejin:{...task.juejin,excerptMismatch:true})
+    assert.deepEqual(saved.juejin,i===3?{...task.juejin,integrity:{version:1,platform:'juejin',excerpt:'match'}}:{...task.juejin,excerptMismatch:true})
     assert.deepEqual(saved.tencent,task.tencent)
     assert.deepEqual(saved.article,article)
   }
@@ -835,7 +835,7 @@ test('a cached receipt cannot reinstate an excerpt warning cleared by opening th
   for(const id of article.targets){
     await openSavedDraft(await current(),id)
     const checked=await current()
-    assert.deepEqual(checked[id],{state:'created',...receipts[id]})
+    assert.deepEqual(checked[id],{state:'created',...receipts[id],integrity:{version:1,platform:id,excerpt:'match'}})
     await recoverDelivery(checked,id)
     assert.deepEqual((await current())[id],checked[id])
   }
@@ -914,7 +914,7 @@ test('manual WeChat recovery keeps summary evidence, uses the snapshot on open, 
   assert.equal(messages[1].excerpt,'表'.repeat(119)+'🌿')
   match=true
   await openSavedDraft(initial,'wechat')
-  assert.deepEqual((await current()).wechat,saved)
+  assert.deepEqual((await current()).wechat,{...saved,integrity:{version:1,platform:'wechat',excerpt:'match'}})
   match=false
   await openSavedDraft(await current(),'wechat')
   assert.deepEqual((await current()).wechat,initial.wechat)
@@ -1979,7 +1979,8 @@ test('rejects invalid Markdown files and unsafe, ambiguous or unparseable local 
     await assert.rejects(inspectMarkdown(selected('root/sub/a.md','正文\n![图]('+dest+')'),[]),/相对图片路径/)
   }
   await assert.rejects(inspectMarkdown(selected('a.md','![示例](a b.jpg)'),[]),/空格/)
-  await assert.rejects(inspectMarkdown(selected('a.md','<img src="example.png">'),[]),/HTML/)
+  await assert.rejects(inspectMarkdown(selected('a.md','<img alt="没有路径">'),[]),/HTML/)
+  assert.deepEqual((await inspectMarkdown(selected('a.md','<img src="example.png">'),[])).missing,['example.png'])
   await assert.rejects(inspectMarkdown(selected('a.md',new Uint8Array([255,254,252])),[]),/UTF-8/)
   await assert.rejects(inspectMarkdown(selected('a.md','  \n '),[]),/为空/)
   await assert.rejects(inspectMarkdown(selected('a.md','![图](a.png)'),[selected('a.png'),selected('a.png')]),/同名/)
@@ -2087,6 +2088,24 @@ test('live capture retains accessible fractions, original TeX, display mode and 
   assert.equal(doc.querySelector('img').getAttribute('src'),local)
   assert.match(doc.textContent,/\\\)2/)
   assert.match(doc.textContent,/\\\)3/)
+})
+
+test('live article math drops duplicate descriptions and retains the visible equation, spacing and accent',async()=>{
+  const original=capture(csdn,'<h1 id="articleContentId">学习笔记</h1><div id="content_views">'+
+    '<p>正文<mjx-container><img src="https://i-blog.csdnimg.cn/direct/preview.png">'+
+    '<math><semantics><mrow><mover accent="true"><mi>x</mi><mo>^</mo></mover>'+
+    '<mspace width="0.2em" onclick="bad()"/><mo>=</mo><mn>2</mn></mrow>'+
+    '<annotation encoding="text/plain">替代说明</annotation>'+
+    '<annotation-xml><img src="https://i-blog.csdnimg.cn/direct/private.png"></annotation-xml>'+
+    '</semantics></math></mjx-container>3处</p>'+
+    '<p><span data-tex=" " data-latex="y_i">重复显示</span></p></div>')
+  assert.equal(original.error,undefined)
+  assert.equal(original.count,0)
+  assert.doesNotMatch(original.html,/bad\(|onclick|替代说明|private\.png|preview\.png|重复显示/)
+  const article=await prepare(original,async()=>assert.fail('no images'))
+  const body=template(article.body)
+  assert.deepEqual([...body.querySelectorAll('.article-formula')].map(el=>el.textContent),['\\(\\hat{x}\\hspace{0.2em}=2\\)','$y_i$'])
+  assert.match(body.textContent,/\\\)3处/)
 })
 
 test('capture does not collapse grouped math into its first expression',async()=>{
@@ -2269,6 +2288,37 @@ test('CSDN saves compact native Markdown for legacy Notion tables, keeping code 
   const [saved]=await readTasks(task.id)
   assert.equal(saved.article.markdown,markdown)
   assert.deepEqual(saved.pipeTables,{csdn:true,juejin:true})
+})
+
+for(const current of [true,false])test('Notion keeps the submitted outline across a restart with '+(current?'new':'old')+' extension capabilities',async t=>{
+  const messages=mockDeliveryWindow(t,{notionOutline:current})
+  const markdown='4. 第四节\n   - 补充\n5. 第五节'
+  const article={id:'notion-outline',title:'目录',targets:['notion'],body:renderMarkdown(markdown,new Map()),markdown,
+    destinations:{notion:{account:'local',id:'private',label:'私人页面'}}}
+  const first={id:'accepted',created:1,article}
+  await saveTask(first)
+  const result=await deliver(first,'notion')
+  assert.equal(result?.state,'created',result?.message)
+  const [stored]=await readTasks(first.id)
+  assert.equal(!!stored.notionOutline,current)
+  const job=messages.find(m=>m.type==='deliveryStart')
+  assert.equal(job.blocks.length,current?2:3)
+  if(current){
+    assert.equal(job.blocks[0].paragraph.children[0].type,'bulleted_list_item')
+    assert.equal(job.blocks[0].paragraph.rich_text[0].text.content,'4. ')
+  }
+  for(const layout of current?[true,false]:[false]){
+    const task={id:'verify-layout-'+layout,created:1,article,notion:{state:'error',reason:'receipt',message:'待核对',requireDraftId:true},
+      ...(layout?{notionOutline:true}:{})}
+    await saveTask(task)
+    const [old]=await readTasks(task.id)
+    const verified=await deliver(old,'notion',{mode:'verify',requireDraftId:true})
+    assert.equal(verified?.state,'created',verified?.message)
+    const check=messages.find(m=>m.type==='deliveryStart'&&m.taskId===task.id)
+    assert.equal(check.verifyOnly,true)
+    assert.equal(check.blocks.length,layout?2:3)
+    if(layout===current)assert.deepEqual(check.blocks,job.blocks)
+  }
 })
 
 test('read-only checks reproduce the actual submitted table syntax for both old and new receipts',async t=>{
@@ -2794,6 +2844,48 @@ test('Notion clipboard pairs repeated filenames with their own bytes, preserving
   assert.deepEqual(await paste([a,c,a],[third,first]),[one,three,one])
   assert.deepEqual(await paste(['blob:unknown',c],[third,second]),[two,three])
   assert.equal(entries.size,3)
+  const selection=html=>notionPaste({types:['text/html','text/plain'],getData:key=>key==='text/html'?'<div class="notion-page">'+html+'</div>':key==='text/plain'?'不可导入隐藏文字':'',files:[first,second]})
+  const selected=selection('<div hidden>隐藏文字<img src="'+a+'"></div><p>可见<a href="https://example.org/article"><img src="'+b+'" alt="可见图"></a></p>')
+  const visible=await selected(new AbortController().signal,()=>{})
+  const shown=template(renderMarkdown(visible.source,new Map()))
+  assert.deepEqual([...shown.querySelectorAll('img')].map(img=>img.getAttribute('src')),[two])
+  assert.equal(shown.querySelector('a')?.getAttribute('href'),'https://example.org/article')
+  assert.doesNotMatch(visible.source,/隐藏/)
+  const hidden=selection('<p style="display:none">隐藏文字<img src="'+a+'"><img src="'+b+'"></p>')
+  await assert.rejects(hidden(new AbortController().signal,()=>{}),/隐藏/)
+  assert.equal(entries.size,3)
+  const preview='<mjx-container><img src="blob:preview"><math><mi>x</mi></math></mjx-container>'
+  for(const keep of [true,false]){
+    const html='<div class="notion-page"><p>公式'+preview+'后'+(keep?'<img src="blob:real" alt="配图">':'')+'结尾</p></div>'
+    const files=[new File(['preview'],'image.png',{type:'image/png'}),...keep?[second]:[]]
+    const work=notionPaste({types:['text/html'],getData:key=>key==='text/html'?html:'',files})
+    const {source,failed}=await work(new AbortController().signal,()=>{})
+    assert.equal(failed,0)
+    const body=template(renderMarkdown(source,new Map()))
+    assert.equal(body.textContent.trim(),'公式$x$后结尾')
+    assert.deepEqual([...body.querySelectorAll('img')].map(img=>img.getAttribute('src')),keep?[two]:[])
+    assert.equal(entries.size,3)
+  }
+  const type='web text/_notion-blocks-v3-local'
+  const image=(id,title)=>({value:{id,type:'image',properties:{caption:[[title]]}}})
+  const block={b:image('b','图注乙'),a:image('a','图注甲'),math:{value:{type:'equation',id:'math',properties:{title:[['x_i']]}}}}
+  for(const math of [false,true]){
+    const blocks=(math?['a','math','b']:['a','b']).map((blockId,i)=>i?{blockId}:{blockId,blockSubtree:{block}})
+    // HTML thumbnails and the clipboard file list follow their own original order.
+    const html='<figure data-block-id="b"><a href="'+b+'"><img src="'+b+'"></a></figure>'+(math?preview:'')+
+      '<figure data-block-id="a"><a href="https://example.org/read"><img src="'+a+'"></a></figure>'
+    const files=[second,...math?[file('preview')]:[],first]
+    const values={[type]:JSON.stringify({blocks}),'text/html':html}
+    const work=notionPaste({types:Object.keys(values),getData:key=>values[key]||'',files})
+    const {source,failed}=await work(new AbortController().signal,()=>{})
+    assert.equal(failed,0,source)
+    const body=template(renderMarkdown(source,new Map()))
+    assert.deepEqual([...body.querySelectorAll('img')].map(img=>img.getAttribute('src')),[one,two],source)
+    assert.deepEqual([...body.querySelectorAll('a')].map(el=>el.getAttribute('href')),['https://example.org/read'])
+    for(const img of body.querySelectorAll('img'))img.replaceWith('['+img.alt+']')
+    assert.equal(body.textContent.replace(/\s/g,''),'[图注甲]图注甲'+(math?'$$x_i$$':'')+'[图注乙]图注乙')
+    assert.equal(entries.size,3)
+  }
   cache.put=async()=>{throw new DOMException('full','QuotaExceededError')}
   await assert.rejects(paste([a],[file('new')]),{name:'QuotaExceededError'})
 })
@@ -5507,7 +5599,7 @@ test('HTML data images never impersonate missing relative pictures or collide wi
   }
 })
 
-test('Word imports packaged images, inline formatting and headings and rejects native equations',async()=>{
+test('Word imports packaged images, inline formatting and headings and rejects empty equations',async()=>{
   const {inspectDocument}=await import('../../studio/src/documentImport.ts')
   const {zipSync,strToU8}=createRequire(new URL('../../studio/package.json',import.meta.url))('fflate')
   const doc=(fragment)=>new File([zipSync({
@@ -5672,4 +5764,241 @@ test('long-tail editing matches a full render across formatting, links, referenc
   check(prefix.replace('中间段落','另一段落')+'丙')
   check(prefix+'末尾')
   check(prefix+'结束')
+})
+
+test('Obsidian code and URL delimiters cannot turn a hidden comment into a displayed paragraph',async()=>{
+  const marker=selected('库/.obsidian/app.json','{}')
+  for(const [before,formula] of [
+    ['~~~md\n$$\n~~~','$$z$$'],['\x60\\[\x60','\\[x\\]'],['[示例](https://example.org/a$$b)','$$z$$'],
+    ['[示例](https://example.org "%%")','$$z$$'],['示例 \\$\\$','$$x$$']
+  ]){
+    const hidden='%%个人批注 ![[隐图.png]] [链接](内部记录.pdf)%%'
+    const kept=before+'\n\n前后\n\n'+formula
+    const file=selected('库/笔记.md',before+'\n\n前'+hidden+'后\n\n'+formula)
+    for(const selection of [[file],[file,marker]]){
+      const plan=await inspectFolderMarkdown(file,selection)
+      assert.equal(plan.source,kept)
+      assert.deepEqual(plan.missing,[])
+      assert.equal(plan.obsidian.links,0)
+      const draft=await importMarkdown(plan,controller.signal,()=>{})
+      assert.doesNotMatch(draft.body+draft.markdown,/个人批注|内部记录|隐图/)
+    }
+    const incomplete=selected('库/笔记.md',before+'\n\n前%%个人批注\n\n'+formula)
+    await assert.rejects(inspectFolderMarkdown(incomplete,[incomplete,marker]),/未闭合/)
+  }
+})
+
+test('Obsidian pairs both highlight marks outside literal code, formulas, links and equals signs',async()=>{
+  const source='==示例 \x60==\x60 $x==y$ 和 [链接](https://example.org/?a==b) 与 x=y=='
+  const tail='，正文 a===b=== 和 a == b == c，\\==字面量\\=='
+  const note=selected('库/文档.md',source+tail)
+  const plan=await inspectFolderMarkdown(note,[note])
+  assert.equal(plan.source,'<mark>'+source.slice(2,-2)+'</mark>'+tail)
+  const draft=await importMarkdown(plan,controller.signal,()=>{})
+  const mark=template(draft.body).querySelector('mark')
+  assert.equal(mark.querySelector('code').textContent,'==')
+  assert.equal(mark.querySelector('a').getAttribute('href'),'https://example.org/?a==b')
+})
+
+test('Obsidian respects even backslash runs before comments and wiki links',async()=>{
+  const marker=selected('库/.obsidian/app.json','{}')
+  const note=selected('库/笔记.md','\\\\%%隐藏%%保留\\\\[[笔记|标题]]，\\%%保留\\%%，\\[[示例]]')
+  const plan=await inspectFolderMarkdown(note,[note,marker])
+  assert.equal(plan.source,'\\\\保留\\\\标题，\\%%保留\\%%，\\[[示例]]')
+})
+
+test('Obsidian vault folders and ZIPs hide later comments even when the note began as a LinkGo export',async()=>{
+  const header='---\nlinkgo: 1\ndescription: "保留简介 %% 示例"\n---\n\n'
+  const source=header+'# 标题\n\n\x60$$\x60\n\n甲%%内部备注 ![藏图](藏图.png)%%乙\n\n$$v$$\n\n原样 [[链接示例]]'
+  const files={'笔记.md':source,'藏图.png':'private','图.png':'unused','.obsidian/app.json':'{}'}
+  const folder=Object.entries(files).map(([path,value])=>selected('库/'+path,value))
+  const zip=new File([zipSync(Object.fromEntries(Object.entries(files).map(([path,value])=>[path,strToU8(value)])))],'笔记.zip')
+  for(const plan of [await inspectFolderMarkdown(folder[0],folder),(await openArticleZip(zip,controller.signal)).plan]){
+    assert.equal(plan.source,'\x60$$\x60\n\n甲乙\n\n$$v$$\n\n原样 [[链接示例]]')
+    assert.equal(plan.excerpt,'保留简介 %% 示例')
+    assert.deepEqual(plan.files,[])
+    assert.deepEqual(plan.missing,[])
+  }
+  // A regular LinkGo export outside a vault still uses literal Markdown.
+  assert.ok((await inspectFolderMarkdown(folder[0],folder.slice(0,2))).source.includes('%%内部备注'))
+})
+
+test('source image proxy respects backoff, malformed bodies and true raster type on both routes',async t=>{
+  const routes={}
+  sourceImages.configureServer({middlewares:{use:(name,handler)=>{routes[name]=handler}}})
+  const id='11111111-2222-3333-4444-555555555555'
+  const headers={'Content-Type':'image/png'}
+  const images=[]
+  t.mock.method(globalThis,'fetch',async()=>images.shift())
+  for(const notion of [true,false]){
+    const args=notion?{address:'attachment:'+id+':photo.png',blockId:id,spaceId:id}:{address:'https://mmbiz.qpic.cn/photo'}
+    const req={headers:{'content-type':'application/json',host:'127.0.0.1:5176',origin:'http://127.0.0.1:5176'},method:'POST',
+      async *[Symbol.asyncIterator](){yield JSON.stringify(args)}}
+    async function read(){
+      const res={statusCode:200,setHeader(name,value){this[name]=value},end(bytes){this.bytes=bytes}}
+      await routes['/_linkgo/'+(notion?'notion':'article')+'-image'](req,res)
+      return res
+    }
+    images.push(new Response(null,{status:503,headers:{'retry-after':'30'}}),
+      new Response('ab',{headers:{...headers,'Content-Range':'bytes 0-1/3'}}),
+      new Response('ab',{headers:{...headers,'Content-Length':'3'}}),
+      new Response('<html>sign in</html>',{headers}),
+      new Response('GIF89a\u0002\u0000\u0003\u0000',{headers}),
+      new Response('photo',{headers:{'content-type':'image/jfif'}}))
+    assert.equal((await read()).statusCode,429)
+    assert.equal(images.length,5)
+    assert.equal((await read()).statusCode,502)
+    assert.equal((await read()).statusCode,502)
+    assert.equal((await read()).statusCode,404)
+    assert.equal((await read())['Content-Type'],'image/gif')
+    assert.equal((await read())['Content-Type'],'image/jpeg')
+    assert.equal(images.length,0)
+  }
+})
+
+test('image and attachment fragments do not split Markdown tables or decode character references twice',async()=>{
+  const doc='/_linkgo/files/file/1234'
+  const values=[
+    ['left\\|right','left%7Cright'],['a&#124;b','a%7Cb'],['a&#91;b&#93;','a%5Bb%5D'],
+    ['a&amp;copy;','a%26copy;'],['a&copy;','a%C2%A9'],['&#x4E2D;','%E4%B8%AD'],
+    ['阅读位置','%E9%98%85%E8%AF%BB%E4%BD%8D%E7%BD%AE'],['x%7Cy','x%7Cy'],
+    ['page=3&amp;view=Fit','page=3&view=Fit'],['xywh=1,2,30,40','xywh=1,2,30,40']
+  ]
+  const source=['|预览|文件|','|---|---|',...values.map(([value])=>
+    '|![图]('+local+'#'+value+')|[报告.pdf]('+doc+'#'+value+')|')].join('\n')
+  const reads=[]
+  const {blob,filename}=await exportMarkdown(snapshot(source),controller.signal,()=>{},async path=>{
+    reads.push(path)
+    return path===local?png():new Blob([path],{type:'application/pdf'})
+  })
+  assert.equal(reads.length,2)
+  const plan=await inspectArchive(new File([blob],filename),controller.signal)
+  const restored=await importMarkdown(plan,controller.signal,()=>{},async()=>local,async file=>file.text())
+  const rows=Array.from(template(restored.body).querySelectorAll('tbody tr'))
+  assert.equal(rows.length,values.length)
+  for(const [i,row] of rows.entries()){
+    assert.equal(row.cells.length,2)
+    assert.equal(row.querySelector('img').getAttribute('src'),local+'#'+values[i][1])
+    assert.equal(row.querySelector('a').getAttribute('href'),doc+'#'+values[i][1])
+  }
+})
+
+test('a shared picture definition and the HTML copy of it retain independent fragments',async()=>{
+  const root='资料/'
+  const source=['[![放大][pic]](image.png#left&#124;right)',
+    '<table><tr><td><a href="image.png#A&amp;copy;"><img src="image.png#A&#124;B" alt="图"></a></td></tr></table>',
+    '[pic]: image.png#A&amp;copy; "图"'].join('\n\n')
+  const file=selected(root+'文档.md',source),image=selected(root+'image.png','图片')
+  const plan=await inspectMarkdown(file,[file,image])
+  const draft=await importMarkdown(plan,controller.signal,()=>{},async()=>local)
+  const attrs=(body,selector,field)=>Array.from(template(body).querySelectorAll(selector),x=>x.getAttribute(field))
+  const compare=body=>{
+    assert.deepEqual(attrs(body,'img','src'),[local+'#A%26copy;',local+'#A%7CB'])
+    assert.deepEqual(attrs(body,'a','href'),[local+'#left%7Cright',local+'#A%26copy;'])
+  }
+  compare(draft.body)
+  const {blob,filename}=await exportMarkdown(snapshot(draft.markdown),controller.signal,()=>{},async()=>png())
+  const again=await inspectArchive(new File([blob],filename),controller.signal)
+  const next=await importMarkdown(again,controller.signal,()=>{},async()=>local)
+  compare(next.body)
+})
+
+test('Obsidian export only normalizes Markdown fragments on new reservations',async()=>{
+  const original='![图片]('+local+'#A&amp;copy;)'
+  for(const previous of [true,false]){
+    const files=new Map()
+    const {blob}=await exportMarkdown(snapshot(original),controller.signal,()=>{},async()=>png(),
+      {folder:'assets/run',files,originalImageNames:previous,picture:async()=>png()})
+    const path=Array.from(files.keys())[0]
+    assert.ok((await blob.text()).endsWith('![图片]('+path+(previous?'#A&amp;copy;':'#A%26copy;')+')'))
+  }
+})
+
+test('a shared CDN failure has only one retry budget, even across three pending platforms',async t=>{
+  mockRemoteReader(t)
+  const src='https://developer.qcloudimg.com/http-save/demo.png'
+  const attempts=[]
+  t.mock.method(globalThis,'fetch',async (url,{signal})=>{
+    attempts.push(signal)
+    throw new TypeError('Failed to fetch')
+  })
+  const read=taskImages()
+  const results=await Promise.allSettled(['cnblogs','modelscope','aistudio'].map(id=>read(src,id,false)))
+  assert.deepEqual(results.map(r=>r.status),['rejected','rejected','rejected'])
+  assert.equal(attempts.length,2)
+  assert.equal(attempts[0],attempts[1])
+  // An explicit retry may read the recovered source. Never cache the failure.
+  t.mock.method(globalThis,'fetch',async()=>new Response('png',{headers:{'content-type':'image/png'}}))
+  assert.equal(await read(src,'cnblogs',false),'data:image/png;base64,cG5n')
+})
+
+test('both a relative studio asset and the SVG converter reject incomplete files before handoff',async t=>{
+  mockRemoteReader(t)
+  const {imageFile}=await import('../../studio/src/sendWechat.ts')
+  const read=taskImages()
+  const source='/assets/placeholder.png'
+  const headers={'content-type':'image/png'}
+  let response
+  t.mock.method(globalThis,'fetch',async()=>response)
+  for(const load of [()=>read(source,'wechat',false),()=>imageFile(source)]){
+    for(const extra of [{'content-range':'bytes 0-2/9'},{'content-length':'9'}]){
+      response=new Response('png',{headers:{...headers,...extra}})
+      await assert.rejects(load(),/未传输完整|无法读取/)
+    }
+    response=new Response('png',{headers})
+    assert.ok(await load())
+  }
+})
+
+test('a shared CDN timeout cannot start a second read window',async t=>{
+  mockRemoteReader(t)
+  const src='https://developer.qcloudimg.com/http-save/sample.png'
+  let attempts=0
+  t.mock.method(globalThis,'fetch',async()=>{
+    attempts++
+    throw new DOMException(src,'TimeoutError')
+  })
+  await assert.rejects(taskImages()(src,'tencent',false),/^Error: 原图读取超时，请稍后重试$/)
+  assert.equal(attempts,1)
+})
+
+test('source imports pause queued originals during a rate limit and retry only missing positions',async()=>{
+  const {ImageBackoff}=await import('../../extension/imageMetadata.mjs')
+  const article=capture(wechat,'<h1 id="activity-name">图集</h1><div id="js_content">'+
+    Array.from({length:8},(_,i)=>'<img data-src="https://mmbiz.qpic.cn/s/'+i+'">').join('')+'<p>尾声</p></div>')
+  const completed=new Map(),reads=[],next=[]
+  await assert.rejects(prepare(article,async src=>{
+    reads.push(src.split('/').at(-1))
+    if(src.endsWith('/0'))throw new ImageBackoff()
+    return local
+  },completed),/第 1、5、6、7、8 张图片.*请求受限/)
+  assert.deepEqual(reads,['0','1','2','3'])
+  assert.equal(completed.size,3)
+  const recovered=await prepare(article,async src=>{next.push(src.split('/').at(-1));return local},completed)
+  assert.deepEqual(next,['0','4','5','6','7'])
+  assert.equal(completed.size,8)
+  assert.equal(template(recovered.body).querySelectorAll('img').length,8)
+  assert.match(recovered.markdown,/尾声/)
+})
+
+test('preflight recognizes a padded APNG after a long image comment in cache and wrapped data URLs',async t=>{
+  const {annotatedPng}=await import('../fixturePng.mjs')
+  const bytes=annotatedPng(150001)
+  const cache={match:async()=>new Response(bytes,{headers:{'Content-Type':'image/png'}})}
+  const service={controller:{scriptURL:window.location.origin+'/article-files.js'}}
+  class Picture{naturalWidth=1;naturalHeight=1;set src(value){queueMicrotask(()=>this.onload())}}
+  for(const [obj,key,value] of [[navigator,'serviceWorker',service],[globalThis,'location',window.location],
+    [globalThis,'caches',{open:async()=>cache}],[globalThis,'Image',Picture]]){
+    const old=Object.getOwnPropertyDescriptor(obj,key)
+    Object.defineProperty(obj,key,{value,configurable:true})
+    t.after(()=>old?Object.defineProperty(obj,key,old):Reflect.deleteProperty(obj,key))
+  }
+  for(const src of [local,'data:image/png;base64,'+bytes.toString('base64').replace(/.{76}/g,'$&\r\n')]){
+    const plan={blocked:[],changes:[],pictures:[src,src],allowed:['douyin','cnblogs','modelscope','aistudio']}
+    const {report,failed}=await checkDistributionPictures(plan,undefined,true,new AbortController().signal)
+    assert.equal(failed.length,0)
+    assert.deepEqual(report.allowed,['cnblogs','modelscope','aistudio'])
+    assert.equal(report.blocked.length,1)
+    assert.match(report.blocked[0].message,/1、2 张图片.*丢失动画/)
+  }
 })
