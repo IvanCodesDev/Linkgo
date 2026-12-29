@@ -12,7 +12,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>平台与分发方式</h1>
-    <p>LinkGo <span data-extension-version>1.0 Beta</span> 支持将文章保存为草稿或文档。分发前请确认账号有写作权限，保存后请打开稿件检查。公开发布由你在目标平台完成。</p>
+    <p>LinkGo <span data-extension-version>1.1 Beta</span> 支持将文章保存为草稿或文档。分发前请确认账号有写作权限，保存后请打开稿件检查。公开发布由你在目标平台完成。</p>
     <section id="filters" hidden aria-label="筛选平台">
       <input type="search" aria-label="搜索平台" placeholder="搜索平台名称" autocomplete="off">
       <div class="choices" role="group" aria-label="平台用途">
@@ -106,6 +106,16 @@
         <div><strong>微软开发者社区</strong><span>选择有发帖权限的 Microsoft Tech Community 讨论版块，使用版块的自动草稿。已有内容时停止写入。封面用作正文首图。</span></div>
         <small>讨论草稿 · 测试中</small>
       </li>
+      <li id="reddit" data-kind="draft" data-keywords="Reddit 文本帖 社区 草稿">
+        <img src="../assets/platforms/reddit.svg" width="32" height="32" alt="">
+        <div><strong>Reddit</strong><span>选择社区或个人资料后保存文字帖草稿。发布前请核对版规并补齐配图。<a href="../docs/distribution/#posts">查看草稿说明</a></span></div>
+        <small>帖子草稿 · 测试中</small>
+      </li>
+      <li id="stackoverflow" data-kind="draft" data-keywords="Stack Overflow 问答 编程 提问">
+        <img src="../assets/platforms/stackoverflow.ico" width="32" height="32" alt="">
+        <div><strong>Stack Overflow</strong><span>使用提问页的自动草稿。有旧稿时停止。仅适合本人撰写的英文编程问题，请自行检查内容和标签。<a href="../docs/distribution/#posts">查看草稿说明</a></span></div>
+        <small>提问草稿 · 测试中</small>
+      </li>
       <li id="volcengine" data-kind="draft" data-keywords="">
         <img src="../assets/platforms/volcengine.png" width="32" height="32" alt="">
         <div><strong>火山引擎开发者社区</strong><span>标题最多 50 个字符，Markdown 正文最多 10 万个字符。</span></div>
@@ -131,6 +141,21 @@
         <div><strong>百家号</strong><span>仅分发标题和图文正文。请在百家号编辑页自行设置封面。</span></div>
         <small>图文草稿</small>
       </li>
+      <li id="cnblogs" data-kind="draft" data-keywords="cnblogs Markdown 博文">
+        <img src="../assets/platforms/cnblogs.svg" width="32" height="32" alt="">
+        <div><strong>博客园</strong><span>博客园以 Markdown 保存博文草稿，支持自填摘要。封面放在正文开头。<a href="../docs/distribution/#tech-blogs">查看教程</a></span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="modelscope" data-kind="draft" data-keywords="ModelScope 阿里魔搭 AI">
+        <img src="../assets/platforms/modelscope.ico" width="32" height="32" alt="">
+        <div><strong>魔搭社区</strong><span>保存为富文本文章草稿，可填写简介和封面。复杂公式会转为图片。<a href="../docs/distribution/#tech-blogs">查看教程</a></span></div>
+        <small>图文草稿</small>
+      </li>
+      <li id="aistudio" data-kind="draft" data-keywords="PaddlePaddle 百度 飞浆 AIStudio">
+        <img src="../assets/platforms/aistudio.png" width="32" height="32" alt="">
+        <div><strong>飞桨 AI Studio</strong><span>保存为 Markdown 博客草稿，可设置封面。账号需要博客创作权限。<a href="../docs/distribution/#tech-blogs">查看教程</a></span></div>
+        <small>图文草稿</small>
+      </li>
       <li id="oschina" data-kind="draft" data-keywords="">
         <img src="../assets/platforms/oschina.svg" width="32" height="32" alt="">
         <div><strong>开源中国</strong><span>保存为 Markdown 博客草稿，封面作为正文首图。</span></div>
@@ -151,15 +176,15 @@
         <div><strong>Notion</strong><span>网页端可导入笔记。连接后可新建私人页面，或指定父页面保存图文和封面。<a href="../docs/notion/#notion-delivery">Notion 分发教程</a></span></div>
         <small>云文档</small>
       </li>
-      <li id="dingtalk-docs" data-kind="paste" data-keywords="钉钉 DingTalk AliDocs 粘贴导入 复制粘贴">
+      <li id="dingtalk" data-kind="document" data-paste data-alias="dingtalk-docs" data-keywords="钉钉 DingTalk AliDocs 粘贴导入 复制粘贴">
         <img src="../assets/platforms/dingtalk-docs.png" width="32" height="32" alt="">
-        <div><strong>钉钉文档</strong><span>在钉钉文档中选中并复制图文，直接粘贴到 LinkGo 文章编辑器的正文区。分发功能敬请期待。</span></div>
-        <small>仅支持粘贴导入</small>
+        <div><strong>钉钉文档</strong><span>保存到个人「我的文档」。也可复制图文，粘贴到 LinkGo 文章编辑器。<a href="../docs/distribution/#drives">查看保存步骤</a></span></div>
+        <small>云文档 · 粘贴导入</small>
       </li>
-      <li id="tencent-docs" data-kind="paste" data-keywords="腾讯文档 Tencent Docs QQ Docs 粘贴导入 复制粘贴">
+      <li id="tencentdocs" data-kind="document" data-paste data-alias="tencent-docs" data-keywords="腾讯文档 Tencent Docs QQ Docs 粘贴导入 复制粘贴">
         <img src="../assets/platforms/tencent-docs.ico" width="32" height="32" alt="">
-        <div><strong>腾讯文档</strong><span>在腾讯文档中选中并复制图文，等复制完成后再粘贴到 LinkGo 文章编辑器的正文区。分发功能敬请期待。</span></div>
-        <small>仅支持粘贴导入</small>
+        <div><strong>腾讯文档</strong><span>保存到个人云盘。也可复制图文，等复制完成后再粘贴到 LinkGo 文章编辑器。<a href="../docs/distribution/#drives">查看保存步骤</a></span></div>
+        <small>云文档 · 粘贴导入</small>
       </li>
       <li id="obsidian" data-kind="local" data-keywords="本地笔记 导入">
         <img src="../assets/platforms/obsidian.svg" width="32" height="32" alt="">

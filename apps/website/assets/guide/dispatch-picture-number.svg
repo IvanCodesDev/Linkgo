@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 640 340" role="img" aria-labelledby="title desc">
+  <title id="title">论坛草稿配图编号对照示例</title>
+  <desc id="desc">封面在文首，封面与第一张正文图保留为链接，编号为 1 和 2。第二张正文图是本地图片，草稿中显示〔待补配图 3〕。</desc>
+  <defs>
+    <linearGradient id="back" x2="1" y2="0.7">
+      <stop stop-color="#f4f8fc"/>
+      <stop offset="0.72" stop-color="#dfedfc"/>
+      <stop offset="1" stop-color="#edf6ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-25%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="7" stdDeviation="12" flood-color="#365472" flood-opacity=".12"/>
+    </filter>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#a5d9f9"/>
+      <stop offset="1" stop-color="#eff9ff"/>
+    </linearGradient>
+    <linearGradient id="hill" x2=".8" y2=".6">
+      <stop stop-color="#3584d3"/>
+      <stop offset="1" stop-color="#145491"/>
+    </linearGradient>
+    <linearGradient id="fill" x2="0" y2="1">
+      <stop stop-color="#ffab47" stop-opacity=".52"/>
+      <stop offset="1" stop-color="#ffab47" stop-opacity=".04"/>
+    </linearGradient>
+    <clipPath id="cover">
+      <rect width="148" height="88" rx="10"/>
+    </clipPath>
+  </defs>
+  <rect width="640" height="340" fill="url(#back)"/>
+  <g fill="#1b2530" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" font-size="18">
+    <rect x="18" y="18" width="604" height="304" rx="20" fill="white" filter="url(#shadow)"/>
+    <g text-anchor="middle">
+      <g font-weight="700" font-size="20">
+        <text x="126" y="64">封面</text>
+        <text x="320" y="64">正文第 1 张</text>
+        <text x="514" y="64">正文第 2 张</text>
+      </g>
+      <g transform="translate(52 83)" clip-path="url(#cover)">
+        <rect width="148" height="88" fill="url(#sky)"/>
+        <circle cx="108" cy="26" r="15" fill="#ffca5a"/>
+        <path d="M-4 35Q14 40 32 32T70 37T109 40T152 25V94H-4Z" fill="#76bced"/>
+        <path d="M-4 58Q23 66 52 46T98 49T152 43V94H-4Z" fill="#4a9ee1"/>
+        <path d="M-5 50Q23 44 60 63T152 54V94H-5Z" fill="url(#hill)"/>
+        <path d="M10 22H30M35 22H39M19 15H35" stroke="white" stroke-width="3" stroke-linecap="round" opacity=".85"/>
+      </g>
+      <g transform="translate(246 83)">
+        <rect width="148" height="88" rx="10" fill="#eff7ff"/>
+        <path d="M16 22H132M16 47H132M16 72H132" stroke="#cee1f2" stroke-width="1.4"/>
+        <rect x="22" y="49" width="16" height="23" rx="3" fill="#84bdf0"/>
+        <rect x="51" y="34" width="16" height="38" rx="3" fill="#50a4e7"/>
+        <rect x="80" y="16" width="16" height="56" rx="3" fill="#1d83d7"/>
+        <rect x="109" y="26" width="16" height="46" rx="3" fill="#44bfbd"/>
+      </g>
+      <g transform="translate(440 83)">
+        <rect width="148" height="88" rx="10" fill="#fff6e9"/>
+        <path d="M16 22H132M16 47H132M16 72H132" stroke="#f2dfc5" stroke-width="1.4"/>
+        <path d="M20 61 48 42 74 49 101 27 128 19V72H20Z" fill="url(#fill)"/>
+        <g stroke="#e77931" stroke-width="3.3" fill="white">
+          <path d="M20 61 48 42 74 49 101 27 128 19" fill="none"/>
+          <circle cx="20" cy="61" r="4"/><circle cx="48" cy="42" r="4"/><circle cx="74" cy="49" r="4"/>
+          <circle cx="101" cy="27" r="4"/><circle cx="128" cy="19" r="4"/>
+        </g>
+      </g>
+      <g fill="#546a80" font-size="17">
+        <text x="126" y="201">公开图片</text>
+        <text x="320" y="201">公开图片</text>
+        <text x="514" y="201">本地图片</text>
+      </g>
+      <g fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M126 215v22m-6-6 6 6 6-6M320 215v22m-6-6 6 6 6-6" stroke="#6b90ad"/>
+        <path d="M514 215v22m-6-6 6 6 6-6" stroke="#e43e22"/>
+      </g>
+      <g fill="#2078a9" font-size="20" font-weight="600">
+        <text x="126" y="279">配图 1</text>
+        <text x="320" y="279">配图 2</text>
+        <path d="M96 285H156M290 285H350" stroke="#2078a9" stroke-width="1.4"/>
+      </g>
+      <rect x="434" y="250" width="160" height="45" rx="8" fill="#fff9f6" stroke="#e43e22" stroke-width="1.8"/>
+      <text x="514" y="279" font-size="20" fill="#994735" font-weight="700">〔待补配图 3〕</text>
+    </g>
+  </g>
+</svg>

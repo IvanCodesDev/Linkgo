@@ -9,6 +9,7 @@ li { padding:8px 0 12px 6px } li::marker { color:#517f9a; font-weight:bold } li 
 .guide-action { display:inline-block; margin-top:16px; padding:8px 18px; background:#ffe5a7; border-radius:22px; text-decoration:none }
 .guide-shot { margin:20px 0 28px }
 .guide-shot a { display:block; width:fit-content; max-width:100%; margin-inline:auto; cursor:zoom-in; border-radius:12px }
+.guide-shot picture { display:block }
 .guide-shot img { display:block; max-width:100%; height:auto; border:1px solid #d4dce0; border-radius:inherit }
 .guide-shot a:has(.shot-notes), .guide-viewer .shot-frame { position:relative }
 .guide-viewer .shot-frame { display:block; width:max-content }

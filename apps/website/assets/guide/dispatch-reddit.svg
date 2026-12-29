@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 640 400" role="img" aria-labelledby="title desc">
+  <title id="title">Reddit 保存社区选择示例</title>
+  <desc id="desc">示例填写 r/example。也可点我的个人资料。选好一个位置后，点确认并继续。</desc>
+  <defs>
+    <linearGradient id="back" x2="1" y2="0.7">
+      <stop stop-color="#f4f8fc"/>
+      <stop offset="0.72" stop-color="#dfedfc"/>
+      <stop offset="1" stop-color="#edf6ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-25%" width="140%" height="160%">
+      <feDropShadow dx="0" dy="7" stdDeviation="12" flood-color="#365472" flood-opacity=".12"/>
+    </filter>
+    <linearGradient id="action" x2="0" y2="1">
+      <stop stop-color="#84e6ff"/>
+      <stop offset=".1" stop-color="#0ac4ff"/>
+      <stop offset=".22" stop-color="#00bbff"/>
+      <stop offset=".78" stop-color="#00bbff"/>
+      <stop offset=".92" stop-color="#05c6ff"/>
+      <stop offset="1" stop-color="#82e3ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="400" fill="url(#back)"/>
+  <g fill="#1b2530" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" font-size="18">
+    <rect x="44" y="25" width="552" height="350" rx="21" fill="white" filter="url(#shadow)"/>
+    <text x="76" y="72" font-size="24" font-weight="700">保存位置</text>
+    <path d="M544 56l13 13m0-13-13 13" fill="none" stroke="#33475b" stroke-width="2" stroke-linecap="round"/>
+    <path d="M76 96H564" stroke="#e2eaf3" stroke-width="1.3"/>
+    <text x="76" y="130" font-size="20" font-weight="700">Reddit</text>
+    <text x="557" y="130" fill="#2078a9" text-anchor="end">浏览社区</text>
+    <text x="76" y="161" font-size="17">填写帖子所属社区，或选择个人资料。只保存草稿，</text>
+    <text x="76" y="186" font-size="17">发布前请核对版规。</text>
+    <rect x="76" y="201" width="488" height="44" rx="11" fill="white" stroke="#dae5ef" stroke-width="1.4"/>
+    <text x="91" y="230" font-size="19">r/example</text>
+    <text x="86" y="276" fill="#314358">我的个人资料</text>
+    <g fill="none" stroke="#e43e22" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="71" y="196" width="498" height="54" rx="14"/>
+      <path d="M617 195q-10 22-39 27m7-7-7 7 10 3"/>
+    </g>
+    <rect x="76" y="299" width="488" height="49" rx="24.5" fill="url(#action)" stroke="#9de6fe" stroke-width="1.6"/>
+    <text x="320" y="331" text-anchor="middle" fill="white" font-size="19" font-weight="700">确认并继续</text>
+    <path d="M398 326l5 29 7-8 6 11 6-3-6-11 10-1Z" fill="#1e3549" stroke="white" stroke-width="2.4" stroke-linejoin="round"/>
+  </g>
+</svg>

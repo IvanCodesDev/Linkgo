@@ -25,6 +25,9 @@ class Page(HTMLParser):
                 self.ids.add(value)
             if value and attr in ("href", "src", "poster"):
                 self.links.append(value)
+            if value and attr == "srcset":
+                # Check local picture alternatives as well as the fallback image.
+                self.links.extend(item.split()[0] for item in value.split(",") if item.strip())
 
 
 def check(files):

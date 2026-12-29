@@ -3,6 +3,7 @@ import test from 'node:test'
 import {readFileSync} from 'node:fs'
 import {JSDOM} from 'jsdom'
 import {targets} from '../../studio/src/deliveryTargets.ts'
+import {extensionLabel,olderPackage} from '../../studio/src/extensionRelease.ts'
 import {platforms} from '../../studio/src/data.ts'
 import {mockReceipts} from './mockReceipts.mjs'
 
@@ -60,7 +61,73 @@ test('GitHub Pages keeps search, chapter navigation, screenshots and downloads u
   doc.querySelector('#guide-nav a[href$="/install/"]').click()
   await t.waitFor(()=>assert.equal(win.location.href,base+'install/'))
   assert.equal(doc.querySelector('a[download]').href,base+'downloads/linkgo-extension.zip')
+  assert.equal(doc.querySelector('main a[href*="/Linkgo/releases"]').href,'https://github.com/IvanCodesDev/Linkgo/releases')
   assert.ok(requests.length && requests.every(url=>url.startsWith(base)))
+})
+
+test('distribution illustrations stay in the right chapters and open at full size under GitHub Pages',async t=>{
+  const base='https://ivancodesdev.github.io/Linkgo/'
+  const compact=Object.assign(new EventTarget(),{matches:true})
+  const doc=guidePage(t,'docs/','',compact,base)
+  const win=doc.defaultView
+  win.scrollTo=()=>{}
+  win.fetch=async url=>new Response(site(url.href.slice(base.length)+'index.html'))
+  assert.equal(doc.querySelector('a[href$="#integrity"]'),null)
+  doc.querySelector('main a[href$="distribution/#posts"]').click()
+  await t.waitFor(()=>assert.equal(win.location.href,base+'docs/distribution/#posts'))
+  assert.doesNotMatch(doc.body.textContent,/分发后完整性报告|复制完整报告/)
+  assert.match(doc.querySelector('main').textContent,/下载待补配图/)
+
+  const viewer=doc.querySelector('.guide-viewer')
+  viewer.showModal=()=>{viewer.open=true}
+  viewer.close=()=>{viewer.open=false}
+  const zoom=viewer.querySelector('img')
+  function verifyIllustration(path,element){
+    const svg=new win.DOMParser().parseFromString(site(path),'image/svg+xml')
+    assert.equal(svg.documentElement.localName,'svg',path)
+    assert.equal(svg.querySelector('script,foreignObject,[href]'),null)
+    assert.ok(svg.querySelector('title')?.textContent)
+    if(path.includes('dispatch-preflight')){
+      const items=[...svg.querySelectorAll('text')].map(el=>el.textContent)
+      assert.deepEqual(items.slice(0,3),['分发前检查','已选 4 / 4','检查已选账号'])
+      assert.deepEqual(items.slice(3,-2),['Reddit','需补图','掘金','有调整','CSDN','格式通过','腾讯云开发者社区','格式通过'])
+    }
+    for(const dim of ['width','height'])assert.equal(svg.documentElement.getAttribute(dim),element.getAttribute(dim))
+  }
+  const figures={preflight:'preflight',drives:'drives',reddit:'posts',posts:'posts','picture-number':'posts'}
+  const content=[...doc.querySelectorAll('main h2,main .guide-shot img')]
+  for(const [name,chapter] of Object.entries(figures)){
+    const path='assets/guide/dispatch-'+name+'.svg'
+    const img=content.find(node=>node.src===base+path)
+    assert.ok(img,path)
+    assert.equal(content.slice(0,content.indexOf(img)).findLast(el=>el.tagName==='H2')?.id,chapter)
+    const link=img.closest('a')
+    assert.equal(link.href,img.src)
+    assert.equal(link.target,'_blank')
+    assert.ok(img.alt.trim())
+    assert.match(img.closest('figure').querySelector('figcaption').textContent,/示例/)
+    verifyIllustration(path,img)
+    let preview=img.src
+    if(name==='preflight'){
+      const small=link.querySelector('picture source')
+      assert.equal(small.media,'(max-width: 560px)')
+      const mobile='assets/guide/dispatch-'+name+'-mobile.svg'
+      verifyIllustration(mobile,small)
+      preview=base+mobile
+      // jsdom doesn't select picture sources on its own.
+      assert.equal(new URL(small.srcset,doc.baseURI).href,preview)
+      Object.defineProperty(img,'currentSrc',{value:preview})
+    }
+    img.click()
+    assert.ok(viewer.open)
+    assert.equal(zoom.src,preview)
+    assert.equal(zoom.alt,img.alt)
+    assert.ok(!zoom.classList.contains('zoomed'))
+    zoom.click()
+    assert.ok(zoom.classList.contains('zoomed'))
+    viewer.querySelector('button').click()
+    assert.ok(!viewer.open)
+  }
 })
 
 test('guide switches keep the shell and restore article controls without duplicates',async t=>{
@@ -154,12 +221,28 @@ test('public platform list, home links and studio match actual extension capabil
   assert.deepEqual(active.filter(id=>id!=='obsidian'),[...capabilities.platforms].sort())
   assert.deepEqual(active.filter(id=>id!=='obsidian'),Object.keys(mockReceipts('coverage')).sort())
   const listed=platforms.map(([id])=>id).sort()
-  assert.deepEqual([...doc.querySelectorAll('.catalog li')].map(el=>el.id).sort(),[...listed,'dingtalk-docs','tencent-docs'].sort())
+  assert.deepEqual([...doc.querySelectorAll('.catalog li')].map(el=>el.id).sort(),listed)
   assert.deepEqual([...home.window.document.querySelectorAll('.platform-group a')].map(a=>a.hash.slice(1)).sort(),listed)
   assert.deepEqual(listed.filter(id=>!active.includes(id)),[])
   assert.equal(capabilities.version,manifest.version)
   assert.equal(doc.querySelector('[data-extension-version]').textContent,manifest.version_name??manifest.version)
   assert.doesNotMatch(home.window.document.body.textContent,/待填写|即将上线|地址待配置/)
+})
+
+test('beta version matches the editor, dependency lock, release badge and upgrade prompt',()=>{
+  const {version,version_name:display}=JSON.parse(file('extension/manifest.json'))
+  const studio=JSON.parse(file('studio/package.json'))
+  const lock=JSON.parse(file('studio/package-lock.json'))
+  assert.equal(display,version+' Beta')
+  assert.equal(studio.version,(version.split('.').length===2?version+'.0':version)+'-beta')
+  assert.equal(lock.version,studio.version)
+  assert.equal(lock.packages[''].version,studio.version)
+  assert.ok(file('../README.md').includes('badge/LinkGo-'+encodeURIComponent(display)+'-'))
+  assert.ok(file('../.github/ISSUE_TEMPLATE/beta.yml').includes('LinkGo '+display))
+  assert.equal(extensionLabel(version),display)
+  assert.equal(olderPackage(version),false)
+  assert.equal(olderPackage('1.0'),true)
+  assert.equal(extensionLabel('1.0'),'1.0')
 })
 
 test('release pages share one display name and group earlier releases without patch numbers',t=>{
@@ -243,7 +326,7 @@ test('platform directory filters, searches aliases, handles empty results and re
   doc.querySelector('[data-filter=local]').click()
   assert.deepEqual(visible(doc),['obsidian'])
   doc.querySelector('[data-filter=document]').click()
-  assert.deepEqual(visible(doc),['feishu','yuque','notion'])
+  assert.deepEqual(visible(doc),['feishu','yuque','notion','dingtalk','tencentdocs'])
   const search=doc.querySelector('#filters input')
   search.value='b站'
   search.dispatchEvent(new doc.defaultView.Event('input'))
@@ -252,20 +335,21 @@ test('platform directory filters, searches aliases, handles empty results and re
   doc.querySelector('[data-filter=all]').click()
   assert.deepEqual(visible(doc),['bilibili'])
 })
-test('paste-only documents are searchable separately from extraction and distribution',t=>{
+test('cloud drives stay searchable by paste import and legacy document anchors',t=>{
   const doc=catalog(t,'#tencent-docs')
-  assert.ok(visible(doc).includes('tencent-docs'))
+  assert.ok(visible(doc).includes('tencentdocs'))
   doc.querySelector('[data-filter=paste]').click()
-  assert.deepEqual(visible(doc),['dingtalk-docs','tencent-docs'])
+  assert.deepEqual(visible(doc),['dingtalk','tencentdocs'])
   const search=doc.querySelector('#filters input')
-  for(const [id,name] of [['dingtalk-docs','钉钉文档'],['tencent-docs','腾讯文档']]){
+  for(const [id,name] of [['dingtalk','钉钉文档'],['tencentdocs','腾讯文档']]){
     search.value=name
     search.dispatchEvent(new doc.defaultView.Event('input'))
     assert.deepEqual(visible(doc),[id])
     const item=doc.getElementById(id)
-    assert.equal(item.querySelector('small').textContent,'仅支持粘贴导入')
-    assert.match(item.querySelector('span').textContent,/文章编辑器.*分发功能敬请期待/)
-    assert.ok(!platforms.some(([key])=>key===id))
+    assert.equal(item.querySelector('small').textContent,'云文档 · 粘贴导入')
+    assert.match(item.querySelector('span').textContent,/保存到个人.*粘贴到 LinkGo 文章编辑器/)
+    assert.equal(item.dataset.kind,'document')
+    assert.ok(platforms.some(([key])=>key===id))
   }
 })
 test('direct platform links reveal targets beyond the first page',t=>{
@@ -404,6 +488,7 @@ test('home pauses offscreen animations and coalesces pointer updates, including 
 
 
 test('standalone editor uses internal messages, isolates host frames and links to the online guide',async t=>{
+  const {version}=JSON.parse(file('extension/manifest.json'))
   const id='egkcbefkcbmbenjgccnggaadcpfejplj'
   const origin='chrome-extension://'+id
   const editor={id,origin,frameId:0,tab:{id:7},url:origin+'/index.html#editor'}
@@ -413,7 +498,7 @@ test('standalone editor uses internal messages, isolates host frames and links t
   globalThis.chrome={tabs:{onRemoved:noop,onUpdated:noop,create:async()=>editor.tab,update:async(_,args)=>{tab=args}},
     storage:{session:{get:async()=>session,set:async data=>Object.assign(session,data),remove:async()=>{}}},
     windows:{onRemoved:noop},runtime:{
-      id,getURL:path=>origin+'/'+path,getManifest:()=>({options_page:'index.html',version:'1.0'}),
+      id,getURL:path=>origin+'/'+path,getManifest:()=>({options_page:'index.html',version}),
       onConnectExternal:noop,onConnect:{addListener(fn){connect=fn}},
       onMessage:{addListener(fn){receive=fn}},onMessageExternal:{addListener(fn){external=fn}}
     }}
@@ -426,7 +511,10 @@ test('standalone editor uses internal messages, isolates host frames and links t
   const result=await new Promise(resolve=>receive({type:'readArticle',ticket},editor,resolve))
   assert.equal(result.article.title,'本机导入')
   const probe={type:'capabilities'}
-  receive(probe,editor,reply=>assert.ok(reply.platforms.includes('csdn')))
+  receive(probe,editor,reply=>{
+    assert.equal(reply.version,version)
+    assert.ok(reply.platforms.includes('csdn'))
+  })
   external(probe,editor,()=>assert.fail('internal origin passed external gate'))
   for(const patch of [{id:'other'},{frameId:1},{tab:null},{url:origin+'/popup.html'},{origin:'https://www.notion.so'}]){
     const sender={...editor,...patch}

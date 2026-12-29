@@ -12,7 +12,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
     <h1>从一篇文章到多个草稿</h1>
-    <p>首次使用 LinkGo <span data-extension-version>1.0 Beta</span>，请先<a href="../../install/">安装扩展</a>。点浏览器工具栏的 LinkGo 图标，选择「打开文章编辑器」。</p>
+    <p>首次使用 LinkGo <span data-extension-version>1.1 Beta</span>，请先<a href="../../install/">安装扩展</a>。点浏览器工具栏的 LinkGo 图标，选择「打开文章编辑器」。</p>
     <h2 id="import">准备文章</h2>
     <p>可以直接写新稿，也可以<a href="#local">导入本地文件</a>、<a href="#web">从网页导入</a>或<a href="#paste">粘贴图文</a>。选择一种方式即可。</p>
     <ol>
@@ -23,7 +23,7 @@
           </a>
         </figure>
       </li>
-      <li id="local"><strong>导入本地文件</strong><span>点击「新建文章」旁的「导入」，选择 Word（.docx）、Markdown、HTML 文件或含 Markdown 和配图的 ZIP。已经保存在编辑器里的稿件，可以从「我的文章」直接打开。</span>
+      <li id="local"><strong>导入本地文件</strong><span>点击「新建文章」旁的「导入」，选择 Markdown、Word（.docx）、HTML 文件，或包含文章和配图的 ZIP。已经保存在编辑器里的稿件，可以从「我的文章」直接打开。</span>
         <figure class="guide-shot">
           <video controls playsinline preload="none" width="1920" height="912"
             aria-label="选择本地文章文件，确认图文后在 LinkGo 中继续编辑"
@@ -31,7 +31,7 @@
             <a href="../../assets/guide/local-import.mp4">查看打开本地文章的操作演示</a>
           </video>
         </figure>
-        <p class="guide-tip">点「选择文件」直接打开 ZIP，无需解压。若包内有多篇 Markdown，按路径选一篇。核对配图数量后点「导入并查看」。也可以点「选择文件夹」选中原目录或 Obsidian 笔记库。</p>
+        <p class="guide-tip">点「选择文件」直接打开 ZIP，无需解压。若包内有多篇文章，按路径选一篇。核对配图数量后点「导入并查看」。也可以点「选择文件夹」选中原目录或 Obsidian 笔记库。</p>
         <details open><summary>文件格式与配图要求</summary>
           <p>ZIP 内保留文章和图片的相对位置。如下图，Markdown 文件和 <code>assets</code> 文件夹在同一层，正文中的图片路径可以写成 <code>assets/示意图.png</code>。</p>
           <figure class="guide-shot">
@@ -39,8 +39,10 @@
               <img src="../../assets/guide/zip-structure.png" width="1241" height="830" alt="ZIP 文件结构示例，assets 配图文件夹、封面 cover.png 和 Markdown 文章位于同一层" loading="lazy">
             </a>
           </figure>
-          <p>支持未加密的 ZIP，压缩方式为存储或 Deflate。解压后总计最多 256 MB，单篇 Markdown 最多 5 MB，单张图片最多 24 MB。</p>
-          <p>Markdown 和 HTML 文件需使用 UTF-8 编码。Word 原生公式和嵌入对象需先转为图片或 LaTeX 文本。网络图片保留原链接。</p>
+          <p>支持未加密的 ZIP，压缩方式为存储或 Deflate。解压后总计最多 256 MB。单篇 Markdown 最多 5 MB，HTML 最多 8 MB，Word 最多 64 MB，单张图片最多 24 MB。</p>
+          <p>Markdown 和 HTML 中的内嵌 PNG、JPEG、GIF、WebP 等常见 Base64 图片会随文章保存在本机。外部配图请保留原文件夹和文件名，避免同名图片混淆。</p>
+          <p>Markdown 和 HTML 支持 UTF-8 及带字节序标记的 UTF-16。HTML 也支持已声明 GBK、GB2312 或 GB18030 编码的网页。Markdown 也支持常见的 <code>&lt;img&gt;</code> 配图和带图注的图片。文件名中有空格时，建议写成 <code>&lt;assets/图 1.png&gt;</code>。网络图片保留原链接。</p>
+          <p>导入 Word 时会保留常见列表编号、任务勾选状态、网页链接和可跳转的书签引用。图片带有网页链接时，导入后也可以点击查看。分式、根式、上下标和矩阵等常见公式可继续编辑。遇到不支持的公式或嵌入对象，请先转为 LaTeX 文本或图片。脚注和尾注放在文末，批注不导入。</p>
           <p>预览提示缺图时，点「按目录补选」选中原图片目录。编辑器只填补路径匹配的缺图，保留已有配图和当前文章。遇到同名图片、路径变化或图片损坏，可点对应文件旁的「补选」逐张替换。</p>
         </details>
       </li>

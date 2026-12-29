@@ -12,7 +12,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
     <h1>分发与任务管理</h1>
-    <p>LinkGo <span data-extension-version>1.0 Beta</span> · 分发前请查看<a href="../../platforms/">平台与分发方式</a>，确认目标平台支持的内容和保存方式。</p>
+    <p>LinkGo <span data-extension-version>1.1 Beta</span> · 分发前请查看<a href="../../platforms/">平台与分发方式</a>，确认目标平台支持的内容和保存方式。</p>
     <h2 id="accounts">检查账号和保存平台组合</h2>
     <p>目标平台右侧的「未登录」表示尚未登录或登录已过期。点「账号」可按「已登录」「需登录」「无法确认」筛选。检测未完成或无法确认时，平台右侧不显示登录提示。</p>
     <figure class="guide-shot">
@@ -52,23 +52,17 @@
     <p>在「单独设置」中选一个平台，可单独改标题、简介或封面。没有独立简介的平台不显示该字段。点「恢复通用设置」可清除该平台的改动。</p>
     <p>有些平台会把封面作为正文首图，具体见<a href="../../platforms/">平台与分发方式</a>。百家号只接收标题和图文正文，封面请在百家号编辑页自行选择。</p>
     <p>部分平台只在发布设置里显示简介。从任务详情打开草稿后，展开设置，扩展会尝试填入识别到的空白简介栏。已有文字会保留。微信公众号使用填写的简介作为摘要，留空时由微信自动生成。</p>
-    <h2 id="preflight">只调整这一次分发</h2>
-    <ol>
-      <li>在文章编辑器勾选平台，点「分发前检查」。长文检查图片时可查看进度或取消，取消后不会创建任务。</li>
-      <li>展开平台，查看标题、简介和封面设置。简介超长时可预览将保留的文字。要改回原来的设置，点「恢复原设置」。</li>
-      <li>点「重新检查」查看修改结果。只想确认登录状态时，点「检查已选账号」。格式通过后仍需确认分发，这里的改动只用于本次任务。</li>
-    </ol>
+    <h2 id="preflight">分发前检查</h2>
+    <p>勾选平台，点「分发前检查」。点平台名称查看原因或调整本次标题、简介和封面。修改后点「重新检查」，原稿保持不变。</p>
     <figure class="guide-shot">
-      <a href="../../assets/guide/dispatch-review.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
-        <img src="../../assets/guide/dispatch-review.png" width="2560" height="1600" alt="分发前检查中展开微信公众号，单独调整本次标题和简介，原稿保持不变" loading="lazy">
-        <svg class="shot-notes" viewBox="0 0 800 500" aria-hidden="true">
-          <rect x="303" y="173" width="202" height="96" rx="2"/>
-          <path d="M237 279 L299 243 M294 249 L299 243 291 244"/>
-          <text x="133" y="286">仅修改本次分发</text>
-        </svg>
+      <a href="../../assets/guide/dispatch-preflight.svg" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <picture>
+          <source media="(max-width: 560px)" srcset="../../assets/guide/dispatch-preflight-mobile.svg" width="800" height="828">
+          <img src="../../assets/guide/dispatch-preflight.svg" width="1160" height="888" alt="分发前检查列出四个平台，Reddit 需补图，掘金有调整，CSDN 和腾讯云开发者社区格式通过" loading="lazy" decoding="async">
+        </picture>
       </a>
+      <figcaption>检查示例 · 点「Reddit」查看需要补的图片编号</figcaption>
     </figure>
-    <p class="guide-tip">只有封面无法读取时，可取消对应平台的「本次带上封面」。如果正文也用了这张图，需要先补回原图。</p>
     <h2 id="documents">保存到飞书或语雀</h2>
     <p>可以同时勾选多个目标。点「一键分发」后，在「保存位置」核对各自的目录，再点「确认并继续」。部分目标未就绪时，可以先分发到已就绪的平台。</p>
     <figure class="guide-shot">
@@ -86,6 +80,20 @@
     </figure>
     <p>飞书个人版请选择「我的文件夹」。个人版通过 Word 导入，含代码或公式时请在「打开文档」后核对显示效果。同名记录可能影响核对，建议使用容易区分的标题。</p>
     <p>语雀请选择个人私密知识库。点知识库旁的箭头可选择分组。文档已保存但没有出现在目录时，在任务详情点「加入目录」，无需重新分发。</p>
+    <h2 id="drives">保存到钉钉文档或腾讯文档</h2>
+    <ol>
+      <li><strong>检查账号</strong><span>用当前浏览器登录钉钉文档或腾讯文档，确认能打开个人目录。为文章取一个容易辨认的标题，避免和已有文件同名。</span></li>
+      <li><strong>核对保存位置</strong><span>在 LinkGo 勾选目标，点「一键分发」。在「保存位置」核对钉钉的「我的文档」或腾讯的「个人云盘」，再点「确认并继续」。</span>
+        <figure class="guide-shot">
+          <a href="../../assets/guide/dispatch-drives.svg" target="_blank" rel="noopener" title="查看原图（新标签页）">
+            <img src="../../assets/guide/dispatch-drives.svg" width="1280" height="800" alt="在保存位置中核对钉钉文档的「我的文档」和腾讯文档的「个人云盘」，再点「确认并继续」" loading="lazy" decoding="async">
+          </a>
+          <figcaption>保存位置示例 · 切换账号后，点对应平台右侧的「刷新」</figcaption>
+        </figure>
+      </li>
+      <li><strong>打开文档检查</strong><span>LinkGo 会把文章、表格、公式和配图打包为 Word 文档导入，封面放在正文开头。点「打开文档」，检查小标题、列表编号、图表、代码缩进和末段。</span></li>
+    </ol>
+    <p class="guide-tip">如果显示「保存待确认」，先点「核对分发结果」。未取得文件地址时也可点「查找同名文档」。只有标题相同无法确认是本次保存的文件，请打开检查正文，避免重复上传。</p>
     <p>文档的可见范围取决于保存位置的权限。其他保存方式见<a href="../notion/#notion-delivery">分发到 Notion</a>和<a href="../obsidian/#obsidian-delivery">分发到 Obsidian</a>。</p>
     <h2 id="tasks">查看任务与历史记录</h2>
     <p>在「历史记录」中按平台和状态筛选「需登录」「待核对」或「待继续」。打开任务详情，分别查看每个平台的进度和草稿链接。</p>
@@ -104,6 +112,38 @@
     </figure>
     <p>分发后，在任务详情展开「查看本次稿件」和「查看各平台简介」，可以复制各平台对应的文字。这里展示的是本次计划发送的内容。若提示「简介待核对」，打开平台草稿核实。确认内容或决定保留平台上的修改后，点「已核对简介」。</p>
     <p>有多个待核对任务时，「历史记录」可批量核对本页筛选结果。任务详情的批量重试只处理能确定未提交的失败项。保存结果不明时，请先检查平台草稿箱，避免重复建稿。</p>
+    <h2 id="tech-blogs">保存技术博客草稿</h2>
+    <p>在「目标平台」勾选博客园、魔搭社区或飞桨 AI Studio，登录对应账号后点「一键分发」。保存完成后，在任务详情点「打开草稿编辑页」检查排版。</p>
+    <p><strong>博客园</strong>　以 Markdown 保存博文，文章简介填入摘要。封面放在正文开头，已有相同首图时不再插入。</p>
+    <p><strong>魔搭社区</strong>　用富文本保留列表编号、任务勾选状态、表格对齐和代码缩进。标题最多 128 个字符，简介最多 200 个字符，可单独设置封面。复杂公式会转为图片。</p>
+    <p><strong>飞桨 AI Studio</strong>　需先在平台开通博客创作权限。标题最多 100 个字符，封面请用 JPG 或 PNG。草稿没有独立的简介栏，简介不会插入正文。</p>
+    <p>为了保留动画，单张 GIF 在博客园和魔搭社区请控制在 5 MB 以内，飞桨正文请控制在 10 MB 以内。上传失败时，按提示检查正文中对应的配图、公式或封面。</p>
+    <h2 id="posts">保存 Reddit 帖子和 Stack Overflow 提问</h2>
+    <p>在当前浏览器登录并检查发帖页。若有未完成的草稿，请先自行处理。在 LinkGo 勾选目标，点「一键分发」。</p>
+    <p><strong>Reddit</strong>　在「保存位置」填入 <code>r/社区名</code> 或社区主页链接。也可以选择「我的个人资料」，部分账号没有个人发帖页。LinkGo 只点「保存草稿」。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-reddit.svg" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-reddit.svg" width="1280" height="800" alt="Reddit 的社区输入框中填有 r/example，下方是可选的「我的个人资料」" loading="lazy" decoding="async">
+      </a>
+      <figcaption>社区选择示例 · 将 r/example 换成目标社区，或选择「我的个人资料」</figcaption>
+    </figure>
+    <p><strong>Stack Overflow</strong>　使用提问页的自动保存。标题需 15 至 150 个字符，正文需 220 至 30000 个字符。请用英文描述具体的编程问题，说明复现步骤、预期和实际结果，检查代码并补上标签。请遵守<a href="https://stackoverflow.com/help/gen-ai-policy" target="_blank" rel="noreferrer">内容规则</a>，不要提交 AI 生成的内容。</p>
+    <p>保存后，在任务详情点「打开帖子草稿」或「打开提问草稿」，检查正文和配图。Reddit 还需核对社区和版规。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-posts.svg" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-posts.svg" width="1280" height="652" alt="任务详情中 Reddit 右侧的「打开帖子草稿」和 Stack Overflow 右侧的「打开提问草稿」" loading="lazy" decoding="async">
+      </a>
+      <figcaption>任务详情示例 · 分别打开已保存的帖子和提问，核对内容</figcaption>
+    </figure>
+    <p>如果 Reddit 提示保存待确认，请先点「核对原稿」。仅在确认草稿箱为空、原稿内容一致时，才可选择「补存帖子草稿」并填写社区。已有草稿时不会自动补存。</p>
+    <p>这两个平台会保留 LaTeX 公式源码。公开的 HTTPS 配图保留为链接，本地图片和带参数的图片地址会标出待补图号。LinkGo 不会将图片上传到公共图床，也不会发布帖子或提交问题。</p>
+    <p>需要补图时，在任务详情对应的平台下点「下载待补配图」，解压后按文件名里的图号补到原草稿。封面排在文首时占用配图 1。</p>
+    <figure class="guide-shot">
+      <a href="../../assets/guide/dispatch-picture-number.svg" target="_blank" rel="noopener" title="查看原图（新标签页）">
+        <img src="../../assets/guide/dispatch-picture-number.svg" width="1280" height="680" alt="封面是配图 1，正文第一张图是配图 2，第二张图在草稿中标为〔待补配图 3〕" loading="lazy" decoding="async">
+      </a>
+      <figcaption>编号示例 · 封面排在文首时，配图 3 对应正文第 2 张图</figcaption>
+    </figure>
     <h2 id="duplicates">再次分发同一篇文章</h2>
     <p>文章编辑器会列出已有任务和各平台的保存状态。点「查看任务」可以打开原草稿。想补发到新平台时，选择仅分发到新增平台。</p>
     <figure class="guide-shot">

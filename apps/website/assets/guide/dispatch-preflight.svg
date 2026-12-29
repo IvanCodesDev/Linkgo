@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="888" viewBox="0 0 580 444" role="img" aria-labelledby="title desc">
+  <title id="title">分发前检查</title>
+  <desc id="desc">勾选四个平台，Reddit 需要补图，掘金有调整，CSDN 和腾讯云开发者社区格式通过。点击平台名称可以查看详情。</desc>
+  <defs>
+    <linearGradient id="back" x2="1" y2="0.7">
+      <stop stop-color="#f4f8fc"/>
+      <stop offset="0.72" stop-color="#dfedfc"/>
+      <stop offset="1" stop-color="#edf6ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-15%" y="-16%" width="130%" height="132%">
+      <feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="#365472" flood-opacity=".12"/>
+    </filter>
+    <linearGradient id="action" x2="0" y2="1">
+      <stop stop-color="#84e6ff"/>
+      <stop offset=".1" stop-color="#0ac4ff"/>
+      <stop offset=".22" stop-color="#00bbff"/>
+      <stop offset=".78" stop-color="#00bbff"/>
+      <stop offset=".92" stop-color="#05c6ff"/>
+      <stop offset="1" stop-color="#82e3ff"/>
+    </linearGradient>
+  </defs>
+  <rect width="580" height="444" fill="url(#back)"/>
+  <g fill="#1b2530" font-family="Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif" font-size="14">
+    <rect x="37" y="25" width="506" height="394" rx="16" fill="white" filter="url(#shadow)"/>
+    <text x="60" y="64" font-size="19" font-weight="700">分发前检查</text>
+    <path d="M505 51l11 11m0-11-11 11" stroke="#33475b" stroke-width="1.6" stroke-linecap="round"/>
+    <text x="60" y="104">已选 4 / 4</text>
+    <text x="520" y="104" fill="#236797" font-size="13" text-anchor="end">检查已选账号</text>
+    <g transform="translate(60 122)">
+      <path d="M0 .5h454" stroke="#e6edf5"/>
+      <rect y="16" width="15" height="15" rx="4" fill="#00bbff" stroke="#94e3ff"/>
+      <path d="M4 23.5l2.4 2.6 5-5.3" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="25" y="29" font-weight="600">Reddit</text>
+      <text x="428" y="28" text-anchor="end" font-size="12" fill="#a6442b">需补图</text>
+      <path d="M442 21l4 4 4-4" fill="none" stroke="#637a90" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(60 169)">
+      <path d="M0 .5h454" stroke="#e6edf5"/>
+      <rect y="16" width="15" height="15" rx="4" fill="#00bbff" stroke="#94e3ff"/>
+      <path d="M4 23.5l2.4 2.6 5-5.3" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="25" y="29" font-weight="600">掘金</text>
+      <text x="428" y="28" text-anchor="end" font-size="12" fill="#34749c">有调整</text>
+      <path d="M442 21l4 4 4-4" fill="none" stroke="#637a90" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(60 216)">
+      <path d="M0 .5h454" stroke="#e6edf5"/>
+      <rect y="16" width="15" height="15" rx="4" fill="#00bbff" stroke="#94e3ff"/>
+      <path d="M4 23.5l2.4 2.6 5-5.3" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="25" y="29" font-weight="600">CSDN</text>
+      <text x="428" y="28" text-anchor="end" font-size="12" fill="#34749c">格式通过</text>
+      <path d="M442 21l4 4 4-4" fill="none" stroke="#637a90" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(60 263)">
+      <path d="M0 .5h454" stroke="#e6edf5"/>
+      <rect y="16" width="15" height="15" rx="4" fill="#00bbff" stroke="#94e3ff"/>
+      <path d="M4 23.5l2.4 2.6 5-5.3" fill="none" stroke="white" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="25" y="29" font-weight="600">腾讯云开发者社区</text>
+      <text x="428" y="28" text-anchor="end" font-size="12" fill="#34749c">格式通过</text>
+      <path d="M442 21l4 4 4-4" fill="none" stroke="#637a90" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>
+    </g>
+    <rect x="60" y="320" width="460" height="38" rx="19" fill="url(#action)" stroke="#9de6fe" stroke-width="1.6"/>
+    <g text-anchor="middle">
+      <text x="290" y="344" font-weight="700" fill="white">确认转换并分发</text>
+      <text x="290" y="386" fill="#236797" font-size="13">返回编辑</text>
+    </g>
+  </g>
+</svg>

@@ -13,7 +13,7 @@ function initPlatformCatalog(filters, signal) {
     const results = rows.filter(row => {
       const label = row.querySelector('strong').textContent
       const matches = (label+' '+row.id+' '+row.dataset.keywords).toLowerCase().includes(query)
-      return matches && (mode === 'all' || mode === row.dataset.kind || mode === 'source' && row.hasAttribute('data-source'))
+      return matches && (mode === 'all' || mode === row.dataset.kind || mode === 'paste' && row.hasAttribute('data-paste') || mode === 'source' && row.hasAttribute('data-source'))
     })
     const pages = Math.ceil(results.length / size)
     page = Math.max(1, Math.min(page, pages))
@@ -37,7 +37,7 @@ function initPlatformCatalog(filters, signal) {
     filters.scrollIntoView({block:'start'})
   }
   function locate() {
-    const target = rows.find(row => row.id === location.hash.slice(1))
+    const target = rows.find(row => row.id === location.hash.slice(1) || row.dataset.alias === location.hash.slice(1))
     if (target) {
       mode = 'all'
       search.value = ''
@@ -268,8 +268,9 @@ function setupPreview() {
     const link = event.target.closest('.guide-shot > a')
     if (!link || !compact?.matches || event.ctrlKey || event.metaKey || event.shiftKey) return
     event.preventDefault()
-    image.src = link.href
-    image.alt = link.querySelector('img')?.alt || ''
+    const thumbnail = link.querySelector('img')
+    image.src = (thumbnail?.closest('picture') && thumbnail.currentSrc) || link.href
+    image.alt = thumbnail?.alt || ''
     const notes = link.querySelector('.shot-notes')
     image.parentElement.querySelector('.shot-notes')?.remove()
     if (notes) image.after(notes.cloneNode(true))
