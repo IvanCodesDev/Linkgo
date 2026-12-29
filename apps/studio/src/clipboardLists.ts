@@ -1,8 +1,3 @@
-export function firstListNumber(list:HTMLOListElement){
-  if(list.hasAttribute('reversed')&&!list.hasAttribute('start'))return list.querySelectorAll(':scope > li').length
-  return list.start
-}
-
 // Some editors put all visible rows in the same container and express
 // nesting solely through aria-level. A clipped selection may begin at any
 // depth. Use only parents actually present in the selection.
@@ -143,50 +138,5 @@ export function normalizeClipboardTasks(root:DocumentFragment){
     const mark=marker(state==='true')
     item.prepend(mark)
     placeMarker(mark)
-  }
-}
-
-// Markdown reads only the first number of an ordered list. Split exactly
-// where the visible sequence stops counting up, including reversed lists.
-export function normalizeListStarts(root:DocumentFragment){
-  for(const list of root.querySelectorAll('ol')){
-    if(list.closest('pre,code'))continue
-    const reversed=list.hasAttribute('reversed')
-    if(!reversed&&!list.hasAttribute('start')&&!list.querySelector(':scope > li[value]'))continue
-    let index=firstListNumber(list)
-    const items=Array.from(list.querySelectorAll<HTMLLIElement>(':scope > li'),item=>{
-      const value=item.getAttribute('value')?.trim()
-      if(value&&/^-?\d+$/.test(value))index=item.value
-      const number=index
-      index+=reversed?-1:1
-      return {item,number}
-    })
-    if(!items.length)continue
-    // Markdown has no signed or ten-digit list marker. Retain the actual
-    // numbers as text instead of silently displaying a different sequence.
-    if(items.some(({number})=>number<0||number>999999999)){
-      for(const {item,number} of items){
-        const line=document.createElement('div')
-        line.append(...item.childNodes)
-        const first=line.firstElementChild
-        const target=first===line.firstChild&&first?.matches('p,div')?first:line
-        target.prepend(number+'. ')
-        item.replaceWith(line)
-      }
-      list.replaceWith(...list.childNodes)
-      continue
-    }
-    list.removeAttribute('reversed')
-    list.start=items[0].number
-    let group=list
-    for(const [i,{item,number}] of items.entries()){
-      if(i&&number!==items[i-1].number+1){
-        const next=document.createElement('ol')
-        next.start=number
-        group.after(next)
-        group=next
-      }
-      if(group!==list)group.append(item)
-    }
   }
 }

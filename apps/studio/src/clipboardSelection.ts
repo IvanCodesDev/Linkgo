@@ -1,4 +1,4 @@
-import {firstListNumber} from './clipboardLists'
+import {firstListNumber} from './orderedLists'
 import {normalizeDingTalk,unwrapDingTalk} from './dingTalkClipboard'
 import {normalizeTencentDocs} from './tencentClipboard'
 

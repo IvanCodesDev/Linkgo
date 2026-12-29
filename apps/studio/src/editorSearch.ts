@@ -1,5 +1,6 @@
 import {StateEffect,StateField,type Text} from '@codemirror/state'
 import {Decoration,EditorView,ViewPlugin,type DecorationSet,type ViewUpdate} from '@codemirror/view'
+import {referenceKey,tableCoordinates} from './tablePipes'
 import {markdownParser} from './markdown'
 
 type Span={from:number,to:number}
@@ -7,17 +8,19 @@ export type Section={from:number,level:number,title:string}
 
 // Use the full Markdown tree, even when CodeMirror has only parsed the viewport.
 export function navigationIndex(doc:Text){
-  const source=doc.toString()
+  const original=doc.toString()
+  const repaired=tableCoordinates(original,markdownParser)
+  const source=repaired?.text??original
+  const offset=(pos:number)=>repaired?repaired.original(pos):pos
   const sections:Section[]=[],protectedSpans:Span[]=[]
   const tree=markdownParser.parse(source)
   const definitions=new Set<string>()
-  const key=(label:string)=>label.trim().replace(/\s+/g,' ').toLowerCase()
   // A collapsed reference uses its visible text as the destination key.
   // Its definition may follow the link, so collect keys before indexing it.
   if(source.includes(']:'))tree.iterate({enter(node){
     if(node.name!=='LinkReference')return
     const label=node.node.getChild('LinkLabel')
-    if(label)definitions.add(key(source.slice(label.from+1,label.to-1)))
+    if(label)definitions.add(referenceKey(source.slice(label.from+1,label.to-1)))
     return false
   }})
   tree.iterate({enter(token){
@@ -25,13 +28,13 @@ export function navigationIndex(doc:Text){
     if(definitions.size&&(name==='Link'||name==='Image')){
       const [start,end,open]=token.node.getChildren('LinkMark')
       const label=token.node.getChild('LinkLabel')
-      if(start&&end&&!open&&(!label||label.to-label.from===2)&&definitions.has(key(source.slice(start.to,end.from)))){
-        protectedSpans.push({from,to})
+      if(start&&end&&!open&&(!label||label.to-label.from===2)&&definitions.has(referenceKey(source.slice(start.to,end.from),token.node))){
+        protectedSpans.push({from:offset(from),to:offset(to)})
         return false
       }
     }
     if(/^(URL|LinkReference|LinkLabel|HTMLTag|HTMLBlock|Autolink)$/.test(name)){
-      protectedSpans.push({from,to})
+      protectedSpans.push({from:offset(from),to:offset(to)})
       return false
     }
     const heading=/^(?:ATX|Setext)Heading([1-6])$/.exec(name)
@@ -39,9 +42,9 @@ export function navigationIndex(doc:Text){
     const raw=source.slice(from,to)
     const label=name.startsWith('Setext')?raw.replace(/\n[^\n]+$/,''):raw.replace(/^#+[ \t]*/,'').replace(/[ \t]+#+[ \t]*$/,'')
     const title=label.replace(/!?\[([^\]]*)\]\([^)]*\)/g,'$1').replace(/(\*\*|__|~~|\x60)(.+?)\1/g,'$2').replace(/\s+/g,' ').trim()
-    sections.push({from,level:Number(heading[1]),title:title||'未命名小节'})
+    sections.push({from:offset(from),level:Number(heading[1]),title:title||'未命名小节'})
   }})
-  return {source,sections,protectedSpans}
+  return {source:original,sections,protectedSpans}
 }
 
 export function findPositions(index:ReturnType<typeof navigationIndex>,query:string,exact:boolean){

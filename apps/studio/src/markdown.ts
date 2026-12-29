@@ -1,13 +1,15 @@
 import {displayMathToken,nextDisplay,mathToken,formulas,formulaPattern,hasFormula,isDisplay} from './formulaSyntax'
 import {normalizeClipboardMath} from './clipboardMath'
+import {referenceKey,tablePipes} from './tablePipes'
 import {articleLines} from './articleLines'
 import {checkDeliveryStructure} from './deliveryStructure'
 import {anchorToken,articleAnchorId,emptyAnchor,noteDefinition,noteReference,noteSyntax,restoreArticleAnchors,splitArticleCards} from './articleAnchors'
 import {normalizeClipboardTables,plainTableMarkdown,unwrapNotionCells} from './clipboardTables'
-import {normalizeClipboardTasks,normalizeListStarts,restoreClipboardLists} from './clipboardLists'
+import {normalizeClipboardTasks,restoreClipboardLists} from './clipboardLists'
+import {normalizeListStarts} from './orderedLists'
 export {normalizeClipboardTables} from './clipboardTables'
 import {Marked,type Token} from 'marked'
-import {parser as commonmark,GFM,Subscript,Superscript,Emoji} from '@lezer/markdown'
+import {parser as commonmark,GFM,Subscript,Superscript,Emoji,type MarkdownExtension} from '@lezer/markdown'
 import TurndownService from 'turndown'
 import hljs from 'highlight.js/lib/core'
 import javascript from 'highlight.js/lib/languages/javascript'
@@ -18,12 +20,22 @@ import css from 'highlight.js/lib/languages/css'
 import xml from 'highlight.js/lib/languages/xml'
 import bash from 'highlight.js/lib/languages/bash'
 import {cleanBody,cleanBodyElement,type Draft} from './data'
-import {blockPictures,pictureTag} from './htmlPictures'
+import {articleHtmlBlock,figureBlock,renderedBlockPictures,pictureTag} from './htmlPictures'
 import {pictureLabel} from './articleFiles'
 export {pictureLabel} from './articleFiles'
 
 // Match CodeMirror's Markdown dialect without loading the editor for imports or delivery.
-export const markdownParser=commonmark.configure([GFM,Subscript,Superscript,Emoji,noteSyntax])
+// Lezer splits on LF and treats CR as text. Mask CR in Windows line
+// endings for parsing only. Offsets still address the original characters
+// in images, link definitions, captions, code samples and export edits.
+function sourceParser(parser:typeof commonmark){
+  return {
+    parse(text:string){return parser.parse(text.includes('\r')?text.replace(/\r(?=\n)/g,' '):text)},
+    configure(extension:MarkdownExtension){return sourceParser(parser.configure(extension))}
+  }
+}
+export const markdownParser=sourceParser(commonmark.configure([GFM,Subscript,Superscript,Emoji,noteSyntax]))
+export const protectTableCells=(source:string)=>tablePipes(source,markdownParser)
 type MarkdownNode=ReturnType<typeof markdownParser.parse>['topNode']
 // GFM can emit URL tokens inside the caption as well as the destination.
 // A reference-style link can even have a caption URL and no inline address.
@@ -65,7 +77,7 @@ const createParser=(highlight=highlightCode)=>new Marked({extensions:[displayMat
     if(token.tokens&&/[$\\]/.test(token.text))literalCaption(token.tokens)
     return false
   },
-  html({text}){return /^<mark class="notion-tone-(?:gray|brown|orange|yellow|green|blue|purple|pink|red)(?:_background)?">$/.test(text)||/^<(?:table|details|h[1-6])[\s>]/i.test(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del|strong|em)>$/i.test(text)?text:escapeHtml(text)},
+  html({text}){return /^<br[ \t]*\/?>$/i.test(text)||/^<mark class="notion-tone-(?:gray|brown|orange|yellow|green|blue|purple|pink|red)(?:_background)?">$/.test(text)||articleHtmlBlock(text)||/^<\/?(?:h[1-6]|u|mark|sup|sub|del|strong|em)>$/i.test(text)?text:escapeHtml(text)},
   checkbox({checked}){return '<span class="md-check">'+(checked?'☑':'☐')+'</span> '},
   code({text,lang}){
     const language=lang?.split(/\s/)[0]||''
@@ -115,7 +127,7 @@ export function createEditorRenderer(highlight=highlightCode){
   let cache:RenderCache|undefined
   return (source:string,images:Map<string,string>)=>{
     current=new Map()
-    const raw=engine.parse(source,{async:false})
+    const raw=engine.parse(protectTableCells(source),{async:false})
     previous=current
     if(raw.length<4096){
       cache=undefined
@@ -189,7 +201,7 @@ converter.addRule('literalCaption',{
     const image=node as HTMLImageElement
     const alt=pictureLabel(image.alt)
     const src=escapeAddress(image.getAttribute('src')||'').replace(/[()]/g,'\\$&')
-    return '!['+alt+']('+src+')'
+    return '!['+alt+']('+(/\s/.test(src)?'<'+src+'>':src)+')'
   }
 })
 // A literal blank line ends a Markdown HTML block, including when the
@@ -371,7 +383,7 @@ function clipboardSamples(root:DocumentFragment){
 }
 
 // Translate common desktop editor styles before sanitizing inline CSS.
-function clipboardStyles(root:DocumentFragment){
+export function clipboardStyles(root:DocumentFragment){
   for(const span of root.querySelectorAll<HTMLElement>('span[style],td[style],th[style]')){
     if(!span.textContent?.trim()||span.closest('pre,code,.katex,mjx-container,.MathJax,math,[data-tex],[data-formula],[data-latex]')||
       span.querySelector('img,table,pre,div,p'))continue
@@ -475,9 +487,16 @@ export function clipboardImageSource(image:Element){
 // Compare rendered content, not Markdown punctuation. A text-only comparison
 // would miss an image moved between paragraphs or a heading turned into prose.
 function pasteSignature(body:Element){
+  // Marked encodes Chinese characters and spaces even in a relative
+  // path. Compare that representation without touching the source path
+  // used for matching files, or decoding a literal percent a second time.
+  function address(raw:string|null){
+    if(!raw)return raw
+    try{return encodeURI(raw).replace(/%25/g,'%')}catch{return raw}
+  }
   for(const box of body.querySelectorAll('.notion-task-marker'))box.textContent=box.textContent==='[x]'?'☑ ':'☐ '
   const captions=Array.from(body.querySelectorAll('img'),image=>{
-    image.replaceWith('\ufffc'+image.getAttribute('src')+'\ufffc')
+    image.replaceWith('\ufffc'+address(image.getAttribute('src'))+'\ufffc')
     return image.alt.replace(/[\r\n]/g,' ')
   })
   const text=(node:Node)=>node.textContent?.replace(/\s+/g,'')
@@ -505,7 +524,7 @@ function pasteSignature(body:Element){
       const link=parent?.closest('a[href]')??null
       if(link){
         if(lastLink!==link)start=pos
-        links.set(start,{end:pos+length,href:link.getAttribute('href')!})
+        links.set(start,{end:pos+length,href:address(link.getAttribute('href'))!})
       }
       lastLink=link
       const style=(parent?.closest('strong,b')?1:0)+(parent?.closest('em,i')?2:0)+(parent?.closest('code')?4:0)+
@@ -737,45 +756,64 @@ export const coverMarkdown=(marker:string)=>'![文章封面]('+marker+')\n\n'
 export const assetMarker=(id=crypto.randomUUID().replaceAll('-',''))=>'linkgoasset'+id
 
 type Range={from:number,to:number}
-type PictureRange=Range&{address?:Range,html?:boolean,reference?:string,wrapper?:Range&{href:string}}
+// The parser includes a masked CR in the end of reference definitions.
+// Do not leave an orphan LF when a now-unused definition is removed.
+export function referenceSpan(source:string,{from,to}:Range){
+  return {from,to:source[to-1]==='\r'&&source[to]==='\n'?to-1:to}
+}
+type PictureRange=Range&{address?:Range,html?:boolean,reference?:string,linkEnd?:number,wrapper?:Range&{href:string}}
 
 // Markdown and the HTML retained for merged cells and disclosures can
 // coexist. Map them in one pass, in the same order as the rendered images.
-export function sourcePictures(source:string){
+export function sourcePictures(source:string,tree=markdownParser.parse(source)){
   const pictures:PictureRange[]=[]
   const definitions=new Map<string,Range&{address?:Range}>()
-  const linked=new Set<string>()
-  const key=(text:string)=>text.trim().replace(/\s+/g,' ').toLowerCase()
-  markdownParser.parse(source).iterate({enter(node){
+  const linked=new Map<string,(Range&{image?:number,labelEnd:number})[]>()
+  const textLinks:(Range&{address:Range,labelEnd:number})[]=[]
+  tree.iterate({enter(node){
     const {name,from,to}=node
     if(name==='HTMLBlock'){
-      for(const image of blockPictures(source,node))pictures.push({...image,html:true})
+      for(const image of renderedBlockPictures(source,node))pictures.push({...image,html:true})
       return false
     }
     if(name!=='Image'&&name!=='Link'&&name!=='LinkReference')return
     const label=node.node.getChild('LinkLabel')
     const explicit=label&&source.slice(label.from+1,label.to-1)
     if(name==='LinkReference'){
-      if(explicit&&!definitions.has(key(explicit)))definitions.set(key(explicit),{from,to,address:linkDestination(node.node)??undefined})
+      if(explicit&&!definitions.has(referenceKey(explicit)))definitions.set(referenceKey(explicit),{...referenceSpan(source,node),address:linkDestination(node.node)??undefined})
       return false
     }
     const address=linkDestination(node.node)
-    const reference=address?undefined:key(explicit||source.slice(from+(name==='Image'?2:1),(label?.from??to)-1))
+    const reference=address?undefined:referenceKey(explicit||source.slice(from+(name==='Image'?2:1),(label?.from??to)-1),node.node)
     if(name==='Link'){
-      if(reference)linked.add(reference)
+      if(reference){
+        const image=node.node.getChild('Image')
+        const sole=image&&from+1===image.from&&source[image.to]===']'
+        if(!linked.has(reference))linked.set(reference,[])
+        linked.get(reference)!.push({from,to,labelEnd:(label?.from??to)-1,...(sole?{image:image.from}:{})})
+      }else if(address){
+        const end=node.node.getChildren('LinkMark')[1]
+        const image=node.node.getChild('Image')
+        if(end&&(!image||image.from!==from+1||image.to!==end.from))textLinks.push({from,to,address,labelEnd:end.from})
+      }
       return
     }
     const parent=node.node.parent
     const link=parent?.name==='Link'&&parent.from+1===from&&source[to]===']'?linkDestination(parent):undefined
     const wrapper=parent&&link?{from:parent.from,to:parent.to,href:source.slice(link.from,link.to).replace(/^<(.+)>$/,'$1')}:undefined
-    pictures.push({from,to,address:address??undefined,reference,wrapper})
+    // A text link may wrap one or more images. A forum cannot put an
+    // anchor inside that link, so remember where a sibling link can go.
+    let enclosing=parent
+    while(enclosing&&enclosing.name!=='Link')enclosing=enclosing.parent
+    const linkEnd=!wrapper&&enclosing?enclosing.to:undefined
+    pictures.push({from,to,address:address??undefined,reference,wrapper,linkEnd})
     return false
   }})
   // Lezer also recognizes undefined shortcuts like literal "![example]".
   const resolved=pictures.filter(item=>!item.reference||definitions.has(item.reference))
   const used=new Set(resolved.map(item=>item.reference))
   const obsolete:Range[]=Array.from(definitions,([id,range])=>used.has(id)&&!linked.has(id)?[range]:[]).flat()
-  return {pictures:resolved,obsolete,definitions}
+  return {pictures:resolved,obsolete,definitions,linked,textLinks}
 }
 
 export function replacePictures(source:string,plan:ReturnType<typeof sourcePictures>,images:readonly (HTMLImageElement|{missing:string})[]){
@@ -811,12 +849,32 @@ export function distributionMarkdown(source:string|undefined,html:string|HTMLTem
   // it on the common path. Only the fallback converter needs a mutable copy.
   const fallback=()=>pastedMarkdown(typeof html==='string'?html:html.innerHTML,undefined,undefined,true)
   if(source===undefined)return fallback()
+  source=protectTableCells(source)
   const fragment=clipboardTemplate(html)
   const images=Array.from(fragment.content.querySelectorAll('img'))
   if(!images.length)return source
   const plan=sourcePictures(source)
   if(plan.pictures.length!==images.length)return fallback()
-  return replacePictures(source,plan,images)
+  const marked=replacePictures(source,plan,images)
+  if(!/<figure[\s>]/i.test(marked))return marked
+  // Keep working Markdown outside the group byte-for-byte, including
+  // fences with HTML samples. Convert uploaded, sanitized images only.
+  const parts:string[]=[]
+  let cursor=0
+  markdownParser.parse(marked).iterate({enter({name,from,to,node}){
+    if(name!=='HTMLBlock'||node.parent?.name!=='Document')return
+    const block=marked.slice(from,to)
+    if(!figureBlock(block))return
+    const converted=pastedMarkdown(cleanBody(block),undefined,undefined,true)
+    const before=marked.slice(cursor,from)
+    parts.push(before)
+    const eol=before.endsWith('\r\n')||block.endsWith('\r')?'\r\n':'\n'
+    if(before.trim()&&!/\n\s*\n$/.test(before))parts.push(eol)
+    parts.push(converted.replace(/\r?\n/g,eol))
+    if(block.endsWith('\r'))parts.push('\r')
+    cursor=to
+  }})
+  return cursor?parts.join('')+marked.slice(cursor):marked
 }
 
 // Old Notion imports can contain a full editor subtree in every cell. Work
@@ -856,9 +914,7 @@ export function compactDeliveryTables(source:string){
   if(!/<table[\s>]/i.test(source))return source
   const parts:string[]=[]
   let cursor=0
-  // Lezer splits on LF. Keep source offsets stable on Windows blank lines.
-  const input=source.replace(/\r(?=\n)/g,' ')
-  markdownParser.parse(input).iterate({enter({name,node,from,to}){
+  markdownParser.parse(source).iterate({enter({name,node,from,to}){
     if(name!=='HTMLBlock'||node.parent?.name!=='Document'||from&&source[from-1]!=='\n')return
     const block=source.slice(from,to)
     if(!/^<table[\s>]/i.test(block))return
@@ -888,15 +944,15 @@ export function compactDeliveryTables(source:string){
 // original render before reading the corresponding converted block. A GFM
 // table or fenced HTML example earlier in the document must not shift it.
 function spliceHtmlMath(source:string,converted:DocumentFragment){
-  if(!/<(?:table|details|h[1-6])[\s>]/i.test(source))return source
+  if(!/<(?:table|details|figure|h[1-6])[\s>]/i.test(source))return source
   const edits:Range[]=[]
   markdownParser.parse(source).iterate({enter({name,from,to}){
     if(name!=='HTMLBlock')return
     const block=source.slice(from,to)
-    if(/^\s*<(?:table|details|h[1-6])[\s>]/i.test(block)&&hasFormula(block))edits.push({from,to})
+    if(articleHtmlBlock(block)&&hasFormula(block))edits.push({from,to})
   }})
   if(!edits.length)return source
-  const selector='table,details,h1,h2,h3,h4,h5,h6'
+  const selector='table,details,figure,h1,h2,h3,h4,h5,h6'
   const before=renderMarkdownElement(source,new Map()).querySelectorAll(selector)
   const after=converted.querySelectorAll(selector)
   if(before.length!==after.length)return
@@ -964,7 +1020,7 @@ export function* markdownFormulaRanges(source:string,tree=markdownParser.parse(s
 export function renderedMathMarkdown(markdown:string|undefined,html:string){
   if(markdown===undefined)return distributionMarkdown(undefined,html)
   const template=clipboardTemplate(html)
-  const source=spliceHtmlMath(markdown,template.content)
+  const source=spliceHtmlMath(protectTableCells(markdown),template.content)
   if(source===undefined)return distributionMarkdown(undefined,html)
   const replacements=Array.from(template.content.querySelectorAll('span.article-formula'))
   if(!replacements.length)return distributionMarkdown(source,html)
@@ -1006,7 +1062,7 @@ export function openMarkdown(draft:Draft){
   return {source:draft.markdown??pastedMarkdown(content.innerHTML),images}
 }
 export function renderMarkdownElement(source:string,images:Map<string,string>,engine=parser){
-  return prepareMarkup(engine.parse(source,{async:false}),images)
+  return prepareMarkup(engine.parse(protectTableCells(source),{async:false}),images)
 }
 function prepareMarkup(raw:string,images:Map<string,string>){
   const body=cleanBodyElement(raw)

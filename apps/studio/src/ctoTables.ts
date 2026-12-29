@@ -1,3 +1,4 @@
+import {tableGeometry} from './tableSections'
 import {cleanBodyElement} from './data'
 import {markdownParser,pastedMarkdown} from './markdown'
 import {normalizeClipboardTables,plainTableMarkdown} from './clipboardTables'
@@ -8,7 +9,19 @@ import {normalizeClipboardTables,plainTableMarkdown} from './clipboardTables'
 export function ctoMarkdown(source:string,expected:DocumentFragment){
   const chunks:string[]=[]
   let cursor=0
-  markdownParser.parse(source).iterate({enter({name,from,to}){
+  markdownParser.parse(source).iterate({enter({name,from,to,node}){
+    // Spreadsheet cells can also bring line breaks into an existing GFM
+    // table. Never change a literal example, URL or surrounding paragraph.
+    if(name==='HTMLTag'&&/^<br[ \t]*\/?>$/i.test(source.slice(from,to))){
+      for(let parent=node.parent;parent;parent=parent.parent){
+        if(parent.name==='TableCell'){
+          chunks.push(source.slice(cursor,from),' / ')
+          cursor=to
+          break
+        }
+      }
+      return false
+    }
     if(name!=='HTMLBlock')return
     const block=source.slice(from,to)
     if(!/^<table[\s>]/i.test(block))return
@@ -17,9 +30,14 @@ export function ctoMarkdown(source:string,expected:DocumentFragment){
     for(const match of block.matchAll(/<table(?=[\s>])[\s\S]*?<\/table\s*>/gi)){
       const start=from+match.index
       const html=match[0]
-      const table=cleanBodyElement(html).querySelector('table')
+      const root=cleanBodyElement(html)
+      const table=root.querySelector('table')
       if(!table||table.querySelector('table'))throw Error('51CTO 不支持嵌套表格，请将内层表格单独放置。')
-      const md=ctoTable(table)
+      // ctoTable moves the table to its own fragment. Keep its caption
+      // (including images and links) immediately before the pipe table.
+      const converted=ctoTable(table)
+      const caption=root.childElementCount?pastedMarkdown(root.innerHTML,undefined,undefined,true).trim():''
+      const md=caption?caption+'\n\n'+converted:converted
       const before=source.slice(cursor,start)
       chunks.push(before)
       // Unlike HTML, a pipe table cannot interrupt a paragraph.
@@ -42,29 +60,14 @@ export function ctoMarkdown(source:string,expected:DocumentFragment){
 // in the top-left cell of each span. Fill covered coordinates without
 // repeating text, images or links. Code fences cannot live inside a row.
 function projectTable(table:HTMLTableElement){
-  const rows=Array.from(table.rows)
-  const grid=rows.map(()=>[] as (HTMLTableCellElement|null)[])
+  const {rows:layout,width}=tableGeometry(table,'51CTO')
+  const rows=layout.map(item=>item.row)
+  const grid=layout.map(({cells})=>{
+    const fields:HTMLTableCellElement[]=[]
+    for(const {cell,left} of cells)fields[left]=cell
+    return fields
+  })
   const doc=table.ownerDocument
-  let width=0
-  for(const [i,row] of rows.entries()){
-    let x=0
-    for(const cell of Array.from(row.cells)){
-      while(grid[i][x]!==undefined)x++
-      const right=x+cell.colSpan
-      const section=row.parentElement as HTMLTableSectionElement
-      const available=section.rows.length-row.sectionRowIndex
-      const bottom=i+Math.min(cell.rowSpan||available,available)
-      // Bound expansion before allocating cells for untrusted span attributes.
-      if(right*rows.length>100000)throw Error('51CTO 表格展开后过大，请拆分表格。')
-      for(let y=i;y<bottom;y++)for(let j=x;j<right;j++){
-        if(grid[y][j]!==undefined)throw Error('51CTO 表格中的合并区域重叠，请检查单元格。')
-        grid[y][j]=null
-      }
-      grid[i][x]=cell
-      width=Math.max(width,right)
-      x=right
-    }
-  }
   const notes=doc.createDocumentFragment()
   let code=0
   for(const pre of table.querySelectorAll('pre')){

@@ -1,3 +1,5 @@
+import {normalizeTableSections} from './tableSections'
+
 // A desktop selection can start at a cell, row or section. Restore just
 // the missing parents, keeping distinct runs and intervening prose apart.
 function wrapRuns(root:DocumentFragment,selector:string,parent:string,role?:string){
@@ -17,6 +19,25 @@ function wrapRuns(root:DocumentFragment,selector:string,parent:string,role?:stri
 const gridSelector='[role="table"],[role="grid"],[data-block-type="table"]'
 const rowSelector='[role="row"],[data-block-type="table_row"],[data-block-type="table-row"]'
 const cellSelector='[role="cell"],[role="gridcell"],[role="columnheader"],[role="rowheader"],[data-block-type="table_cell"],[data-block-type="table-cell"]'
+
+// A TD/TH or accessible grid cell is both the formula host and part of
+// the table. Move TeX inside it before grid reconstruction or TeX extraction.
+// Spreadsheet calculation metadata is not TeX. Keep the displayed value.
+function cellEquations(root:DocumentFragment){
+  for(const cell of root.querySelectorAll('[data-tex],[data-latex],[data-formula]')){
+    if(!cell.matches('td,th,'+cellSelector)||cell.closest('pre,code,.notion-code-block'))continue
+    const source=cell.getAttribute('data-tex')?.trim()||cell.getAttribute('data-latex')?.trim()
+    const field=cell.getAttribute('data-formula')?.trim()
+    for(const key of ['data-tex','data-latex','data-formula'])cell.removeAttribute(key)
+    const tex=source||field
+    if(!tex||!source&&/^(?:=|[A-Z][A-Z0-9_.]*\s*\(\s*\$?[A-Z]{1,3}\$?\d+)/i.test(tex))continue
+    const span=root.ownerDocument.createElement('span')
+    span.setAttribute('data-tex',tex)
+    if(cell.matches('.katex-display,.MathJax_Display,[display="true"],[display="block"]'))span.setAttribute('display','block')
+    span.append(...cell.childNodes)
+    cell.append(span)
+  }
+}
 
 // Clipboard HTML contains inline declarations, not the source stylesheet.
 // Read only explicit table layout, never infer cells from a flex/grid layout.
@@ -171,6 +192,7 @@ function restoreGrid(grid:Element){
 // display:block span can itself be the only record of a cell boundary.
 export function restoreClipboardTableStructure(root:DocumentFragment){
   identifyTableParts(root)
+  cellEquations(root)
   preserveLines(root)
   // A partial selection may consist of only cells, rows, or row groups.
   // Keep neighbouring prose and separate grids out of the synthetic table.
@@ -252,36 +274,17 @@ export function normalizeClipboardTables(root:DocumentFragment){
   restoreClipboardTableStructure(root)
   for(const table of root.querySelectorAll('table')){
     if(table.closest('pre,code'))continue
-    // CAPTION and TFOOT are outside the stored HTML subset.
-    for(const caption of table.querySelectorAll(':scope > caption')){
-      const label=document.createElement('div')
-      label.append(...caption.childNodes)
-      table.before(label)
-      caption.remove()
-    }
-    if(table.tHead&&table.tHead!==table.firstElementChild)table.prepend(table.tHead)
-    for(const footer of table.querySelectorAll(':scope > tfoot')){
-      const rows=document.createElement('tbody')
-      rows.append(...footer.childNodes)
-      table.append(rows)
-      footer.remove()
-    }
-    for(const section of table.querySelectorAll<HTMLTableSectionElement>(':scope > thead,:scope > tbody')){
-      const rows=Array.from(section.rows)
-      rows.forEach((row,i)=>{
-        if(row.classList.contains('notion-table-row')){
-          row.classList.remove('notion-table-row')
-          if(!row.className)row.removeAttribute('class')
-        }
-        for(const cell of row.cells){
-          if(cell.childElementCount)unwrapNotionCell(cell)
-          // HTML rowspan=0 ends at the row group. Word and other writers
-          // need the actual count, also when only part of a table was copied.
-          if(!cell.rowSpan||cell.rowSpan>rows.length-i)cell.rowSpan=rows.length-i
-          const align=cell.style.textAlign
-          if(/^(left|center|right)$/i.test(align))cell.setAttribute('align',align)
-        }
-      })
+    normalizeTableSections(table)
+    for(const row of table.rows){
+      if(row.classList.contains('notion-table-row')){
+        row.classList.remove('notion-table-row')
+        if(!row.className)row.removeAttribute('class')
+      }
+      for(const cell of row.cells){
+        if(cell.childElementCount)unwrapNotionCell(cell)
+        const align=cell.style.textAlign
+        if(/^(left|center|right)$/i.test(align))cell.setAttribute('align',align)
+      }
     }
     // GFM renders its header in THEAD. Canonicalize the equivalent HTML
     // before taking either snapshot so the structural checks stay strict.

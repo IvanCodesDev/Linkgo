@@ -1,12 +1,13 @@
 import type {Text} from '@codemirror/state'
 import {articleAnchorId,noteReferencePattern} from './articleAnchors'
 import {formulaPattern} from './formulaSyntax'
+import {referenceKey as markdownKey} from './tablePipes'
 import {markdownParser} from './markdown'
 import {hasPasteDefinitions,separatePastedBlocks} from './editorImports'
 
 type Range={from:number,to:number}
 type Reference=Range&{key:string,shortcut?:boolean}
-const referenceKey=(label:string)=>'link:'+label.trim().replace(/\s+/g,' ').toLowerCase()
+const referenceKey=(label:string)=>'link:'+markdownKey(label)
 
 // Pasting an example into a code block must never start an image import.
 // Include blank lines and the end of a fence still being written.
@@ -68,7 +69,7 @@ function references(text:string,replaced?:Range){
       const marks=node.node.getChildren('LinkMark')
       if(marks.length!==2)return
       const explicit=label&&text.slice(label.from+1,label.to-1)
-      const key=referenceKey(explicit||text.slice(marks[0].to,marks[1].from))
+      const key='link:'+markdownKey(explicit||text.slice(marks[0].to,marks[1].from),node.node)
       if(label)spans.push({key,from:label.from+1,to:label.to-1})
       else spans.push({key,from:to,to,shortcut:true})
     }else if(name==='HTMLTag'&&text.startsWith('<span id="lg-',from)){
