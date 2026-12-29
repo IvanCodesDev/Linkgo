@@ -151,7 +151,7 @@ async function creatorAttempt(article,report,checkpoint){
     }
     delete receipt.requireBlank
     await chrome.storage.local.set({[key]:{...receipt,verified:true}})
-    return {mediaId:platform+'-'+taskId,coverPlacement:receipt.coverPlacement,...(checked.excerptMismatch?{excerptMismatch:true}:{})}
+    return {mediaId:platform+'-'+taskId,coverPlacement:receipt.coverPlacement,...(checked.excerptMismatch?{excerptMismatch:true}:checked.excerptVerified?{excerptVerified:checked.excerptVerified}:{})}
   }
   if(saved?.title&&saved.title!==title)throw new Error('任务与已存草稿标题不符，请核对草稿箱')
   if(saved?.hash&&(saved.verified||!article.repair||article.verifyOnly))return verify(saved)

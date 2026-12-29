@@ -116,7 +116,11 @@ export function watchExcerpt(address,title,excerpt,mode,review){
   function compare(field){
     const normalize=value=>value.trim().replace(/\s+/g,' ')
     const actual=normalize(text(field))
-    return {matches:!!actual&&(actual===normalize(excerpt)||actual===normalize(fieldValue(field)))}
+    if(actual&&actual===normalize(excerpt))return {matches:true}
+    // The platform can impose a shorter native limit than the one known
+    // to Studio. A matching prefix is proof only of the text that fitted.
+    if(actual&&actual===normalize(fieldValue(field)))return {matches:true,limited:true}
+    return {matches:false}
   }
   // Readback never installs handlers or writes to the page, including when
   // the visible control is empty. No field means no evidence either way.
@@ -321,7 +325,8 @@ async function boundedRead(read){
 
 export async function checkExcerpt(tab,url,title,excerpt,requireMatch=false){
   const result=await boundedRead(prepareExcerpt(tab,url,title,excerpt,'verify'))
-  return result?.matches===false||requireMatch&&result?.matches!==true?{excerptMismatch:true}:{}
+  if(result?.matches===true)return {excerptVerified:result.limited===true?'field':'match'}
+  return result?.matches===false||requireMatch?{excerptMismatch:true}:{}
 }
 
 // An editor has already been revealed. Slow loads still get their normal
@@ -356,6 +361,6 @@ export async function onEditorOpen(tab,url,title,excerpt,platform,review){
     if(ready)return prepareExcerpt(tab,url,title,excerpt,false,platform,review)
   }
   const result=await boundedRead(inspect())
-  if(typeof result?.matches==='boolean')return {...opened,excerptMatches:result.matches}
+  if(typeof result?.matches==='boolean')return {...opened,excerptMatches:result.matches,...(result.limited===true?{excerptLimited:true}:{})}
   return opened
 }

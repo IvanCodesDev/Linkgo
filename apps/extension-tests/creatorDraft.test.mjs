@@ -314,3 +314,22 @@ test('Douyin never repeats a failed save even if the error mentions pending imag
   await assert.rejects(creatorDraft({...article,platform:'douyin',repair:true},noop),/核对草稿箱/)
   assert.deepEqual(actions,['resume','save'])
 })
+
+test('OSChina protects image parameters from splitting a Markdown table without escaping prose',async t=>{
+  let sent
+  const {actions}=mockBrowser(t,async(mode,_,args)=>{
+    if(mode==='account')return {id:'42'}
+    if(mode==='image')return {src:'https://static.oschina.net/m(a|b).png?crop=a|b&copy;=1'}
+    if(mode==='save'){sent=args[1].content;return {id:'98765'}}
+    if(mode==='check')return {ok:true}
+    assert.fail(mode)
+  })
+  globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,AA==';this.onload()}}
+  t.after(()=>{delete globalThis.FileReader})
+  const marker='linkgoasset'+'c'.repeat(32)
+  const markdown='说明 (a|b)\n\n| 图片 | 值 |\n| --- | --- |\n| ![图]('+marker+') | 0 |'
+  const images=[{marker,source:'data:image/png;base64,AA=='}]
+  await oschinaDraft({...article,images,markdown},noop)
+  assert.equal(sent,markdown.replace(marker,'https://static.oschina.net/m%28a%7Cb%29.png?crop=a%7Cb&amp;copy;=1'))
+  assert.equal(actions.filter(mode=>mode==='image').length,1)
+})

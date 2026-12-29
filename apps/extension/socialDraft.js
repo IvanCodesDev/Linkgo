@@ -1323,7 +1323,7 @@ async function socialAttempt(article,report,checkpoint) {
       result.staged&&(opened.hash!==result.hash||opened.uid!==result.uid||opened.imageCount!==result.imageCount))
       throw new Error('小红书未确认草稿正文和图片，请核对草稿箱')
     await chrome.storage.local.set({[key]:{uid:opened.uid,hash:opened.hash,imageCount:opened.imageCount}})
-    return {mediaId:'local-'+article.taskId,...(opened.excerptMismatch?{excerptMismatch:true}:{})}
+    return {mediaId:'local-'+article.taskId,...(opened.excerptMismatch?{excerptMismatch:true}:opened.excerptVerified?{excerptVerified:opened.excerptVerified}:{})}
   }
   const isInfoq=article.platform==='infoq'
   const key='editor:'+article.platform+':'+article.taskId

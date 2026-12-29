@@ -93,7 +93,9 @@ test('verification reads only an unambiguous summary, never writes to an empty f
   assert.equal((await read(url,title,'🌿示例','verify')).matches,false)
   field.maxLength=3
   field.value='字'
-  assert.equal((await read(url,title,'字👩‍💻测试','verify')).matches,true)
+  const limited=await read(url,title,'字👩‍💻测试','verify')
+  assert.equal(limited.matches,true)
+  assert.equal(limited.limited,true)
   field.removeAttribute('maxlength')
   assert.equal(await inspect(),false)
   field.value='平台自动生成'
@@ -200,6 +202,20 @@ test('rendered line breaks in an editable excerpt count as whitespace, not missi
   assert.equal((await read(url,title,'第一行 第二行','verify')).matches,true)
 })
 
+test('a stable automatic excerpt match survives the check without carrying the text itself',async t=>{
+  let result
+  globalThis.chrome={tabs:{get:async()=>({url})},scripting:{executeScript:async()=>[{result}]}}
+  t.after(()=>{delete globalThis.chrome})
+  const read=()=>checkExcerpt({id:7},url,title,excerpt)
+  assert.deepEqual(await read(),{})
+  result={matches:false}
+  assert.deepEqual(await read(),{excerptMismatch:true})
+  result={matches:true,detail:excerpt}
+  assert.deepEqual(await read(),{excerptVerified:'match'})
+  result={matches:true,limited:true}
+  assert.deepEqual(await read(),{excerptVerified:'field'})
+})
+
 test('a frozen background metadata check cannot block a confirmed article',async t=>{
   t.mock.timers.enable({apis:['setTimeout']})
   const started=Promise.withResolvers()
@@ -264,7 +280,9 @@ test('Tencent fills a late article summary after the settings form opens without
   w.eval('('+watchExcerpt.toString()+')')(address,title,value,false)
   doc.body.insertAdjacentHTML('beforeend','<div role="dialog" aria-label="发布文章"><textarea placeholder="请输入文章摘要" maxlength="200"></textarea></div>')
   const summary=doc.querySelector('[maxlength]')
-  await t.waitFor(()=>assert.equal(summary.value,'文'.repeat(199)))
+  // Existing drafts wait 350 ms for the panel and 550 ms for a second
+  // read. Allow the same scheduling margin as the other late-panel test.
+  await t.waitFor(()=>assert.equal(summary.value,'文'.repeat(199)),{timeout:2500})
   assert.equal(clicks,0)
 })
 
