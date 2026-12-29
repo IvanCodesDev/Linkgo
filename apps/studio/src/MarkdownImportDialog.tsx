@@ -3,7 +3,7 @@ import {FileText,FolderOpen,X} from 'lucide-react'
 import {Choice} from './Choice'
 import type {Draft} from './data'
 import {DraftConflict,importQuotaError,type openWorkspace} from './workspace'
-import {articleCandidates,importMarkdown,inspectMarkdown,isMarkdown,matchImportPictures,relativeName,PictureDecodeError,
+import {articleCandidates,importMarkdown,inspectArticleFile,isArticleDocument,isMarkdown,matchImportPictures,relativeName,PictureDecodeError,
   repairImportPicture,supplyImportPictures,validatePicture,type MarkdownPlan} from './markdownImport'
 
 type Props={workspace:Awaited<ReturnType<typeof openWorkspace>>,onClose:()=>void,onSaved:(draft:Draft)=>void,onLateSave?:(draft:Draft)=>void}
@@ -21,9 +21,7 @@ export function MarkdownImportDialog({workspace,onClose,onSaved,onLateSave}:Prop
   const missing=failed?[relativeName(failed)]:plan?.missing??[]
   const [error,setError]=useState('')
   const [progress,setProgress]=useState('')
-  const supported=(item:File)=>(isMarkdown(item)||/\.(?:docx|html?)$/i.test(item.name))&&
-    !item.webkitRelativePath?.split('/').slice(1).some(part=>part.startsWith('.'))
-  const documents=useMemo(()=>articleCandidates(files).filter(supported),[files])
+  const documents=useMemo(()=>articleCandidates(files).filter(isArticleDocument),[files])
   const matches=query?documents.filter(file=>relativeName(file).toLowerCase().includes(query.toLowerCase())):documents
   useEffect(()=>{
     dialog.current?.showModal()
@@ -51,12 +49,10 @@ export function MarkdownImportDialog({workspace,onClose,onSaved,onLateSave}:Prop
         }
       }
       if(!file){
-        if(!selection.some(supported))setError('请选择 Markdown、Word（.docx）或 HTML 文件')
+        if(!selection.some(isArticleDocument))setError('请选择 Markdown、Word（.docx）或 HTML 文件')
         return
       }
-      const inspectFile=!isMarkdown(file)?(await import('./documentImport')).inspectDocument:
-        file.webkitRelativePath?(await import('./obsidianImport')).inspectFolderMarkdown:inspectMarkdown
-      const result=await inspectFile(file,selection,new Map(),controller.signal)
+      const result=await inspectArticleFile(file,selection,controller.signal)
       if(!controller.signal.aborted)setPlan(result)
     }catch(e){
       if(!controller.signal.aborted)setError(e instanceof Error?e.message:'读取文件失败，请重新选择')
@@ -90,7 +86,7 @@ export function MarkdownImportDialog({workspace,onClose,onSaved,onLateSave}:Prop
   function choose(list:FileList|null,picturesOnly=false){
     if(!list?.length||progress)return
     const selection=Array.from(list)
-    const articles=articleCandidates(selection).filter(supported)
+    const articles=articleCandidates(selection).filter(isArticleDocument)
     const zip=selection.length===1&&/\.zip$/i.test(selection[0].name)
     if(picturesOnly||(!zip&&!articles.length&&selected&&plan)){
       if(!plan||!selected)return
@@ -141,17 +137,17 @@ export function MarkdownImportDialog({workspace,onClose,onSaved,onLateSave}:Prop
   return <dialog className="markdown-import" ref={dialog} aria-labelledby="import-heading" onCancel={close}
     onDragOver={event=>event.preventDefault()} onDrop={event=>{event.preventDefault();choose(event.dataTransfer.files)}}>
     <div className="modal-head"><h2 id="import-heading">导入文章</h2><button aria-label="关闭" onClick={close}><X/></button></div>
-    <p className="muted">支持 Markdown、Word（.docx）和 HTML。Markdown 和配图可直接选择 ZIP 或文件夹导入，含多篇时可选择其中一篇。</p>
+    <p className="muted">支持 Markdown、Word（.docx）和 HTML。带配图可选 ZIP 或文件夹，含多篇时选一篇。</p>
     <div className="import-pickers">
       <button disabled={!!progress} onClick={()=>picker.current?.click()}><FileText/>选择文件</button>
       <button disabled={!!progress} onClick={()=>pickFolder()}><FolderOpen/>选择文件夹</button>
     </div>
-    <input hidden multiple type="file" ref={picker} accept=".md,.markdown,.html,.htm,.docx,.zip,.bmp,.jpg,.jpeg,.png,.webp,.gif,.avif" onChange={e=>{choose(e.target.files);e.target.value=''}}/>
+    <input hidden multiple type="file" ref={picker} accept=".md,.markdown,.html,.htm,.docx,.zip,.bmp,.jpg,.jpeg,.jfif,.png,.apng,.webp,.gif,.avif" onChange={e=>{choose(e.target.files);e.target.value=''}}/>
     <input hidden multiple type="file" ref={folder} {...{webkitdirectory:''}} onChange={e=>{
       choose(e.target.files,e.target.dataset.picturesOnly==='true')
       e.target.value=''
     }}/>
-    <input hidden type="file" ref={replacement} accept=".jpg,.jpeg,.png,.webp,.gif,.avif,.bmp" onChange={e=>{
+    <input hidden type="file" ref={replacement} accept=".jpg,.jpeg,.jfif,.png,.apng,.webp,.gif,.avif,.bmp" onChange={e=>{
       const file=e.target.files?.[0],path=e.target.dataset.path
       e.target.value=''
       if(!file||!path||!plan||progress||!missing.includes(path))return
