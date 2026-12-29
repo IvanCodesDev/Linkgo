@@ -161,6 +161,26 @@ def standalone(connector):
     return dict(sorted(entries.items()))
 
 
+def local_download(archive, payload, check):
+    """Keep the local release ZIP and its checksum together, if built."""
+    checksum = archive.with_suffix(".sha256")
+    if check and not (archive.exists() or checksum.exists()):
+        # A clean checkout only ships the two downloads under apps/.
+        return
+    for path in (archive, checksum):
+        if path.resolve() != path:
+            raise SystemExit("Unexpected release path: " + str(path))
+    expected = f"{sha256(payload).hexdigest()}  {archive.name}\n".encode("ascii")
+    if not check:
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_bytes(payload)
+        checksum.write_bytes(expected)
+    if not archive.is_file() or archive.read_bytes() != payload:
+        raise SystemExit("Missing or outdated local ZIP. Run npm run pack:extension")
+    if not checksum.is_file() or checksum.read_bytes().replace(b"\r\n", b"\n") != expected:
+        raise SystemExit("Missing or outdated SHA256. Run npm run pack:extension")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="verify without writing")
@@ -183,8 +203,7 @@ def main():
     entries = standalone(entries)
     payload = OUTPUTS[0].read_bytes() if args.check else build(entries)
     verify(payload, entries)
-    outputs = OUTPUTS if args.check else (*OUTPUTS, ROOT / "dist/linkgo-extension.zip")
-    for path in outputs:
+    for path in OUTPUTS:
         if path.resolve() != path:
             raise SystemExit("Unexpected download path: " + str(path))
         if not args.check:
@@ -192,6 +211,8 @@ def main():
             path.write_bytes(payload)
         if path.read_bytes() != payload:
             raise SystemExit("Extension downloads differ: " + str(path))
+    if not args.check or args.dist:
+        local_download(ROOT / "dist/linkgo-extension.zip", payload, args.check)
     if args.dist:
         for app in ("studio", "website"):
             built = ROOT / "apps" / app / "dist/downloads/linkgo-extension.zip"
