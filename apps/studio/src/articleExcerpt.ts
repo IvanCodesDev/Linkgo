@@ -1,9 +1,9 @@
 import type {Target} from './tasks'
 
 // The task keeps the original text. Only the outgoing copy is adapted.
-const limits:Partial<Record<Target,number>>={douyin:30,juejin:100,wechat:120,huawei:200,huaweidev:200,tencent:200,csdn:256}
-const nativeLength=new Set<Target>(['csdn','juejin','huawei','huaweidev','tencent'])
-const noField=new Set<Target>(['notion','feishu','yuque','baijiahao','x','googledev','microsoft'])
+const limits:Partial<Record<Target,number>>={modelscope:200,douyin:30,juejin:100,wechat:120,huawei:200,huaweidev:200,tencent:200,csdn:256}
+const nativeLength=new Set<Target>(['modelscope','csdn','juejin','huawei','huaweidev','tencent'])
+const noField=new Set<Target>(['aistudio','dingtalk','tencentdocs','reddit','stackoverflow','notion','feishu','yuque','baijiahao','x','googledev','microsoft'])
 const existingWriters=new Set<Target>(['wechat','51cto','huawei','aliyun','weibo','douyin'])
 
 export function excerptGroup(platform:Target){

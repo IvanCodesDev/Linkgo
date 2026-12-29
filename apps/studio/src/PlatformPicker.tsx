@@ -6,7 +6,7 @@ import {useLoginHints} from './platformAccounts'
 
 const entries=platforms.map(([id,name,icon])=>({
   id,name,icon,available:isTarget(id),
-  search:(name+id+(id==='obsidian'?'本地笔记仓库':id==='bilibili'?'B站专栏':id==='weibo'?'头条文章':id==='googledev'?'google developer forums讨论草稿':id==='microsoft'?'microsoft tech community讨论草稿':'')).toLowerCase()
+  search:(name+id+(id==='aistudio'?'飞浆 百度飞桨 PaddlePaddle':id==='reddit'?'帖子草稿':id==='stackoverflow'?'提问草稿':id==='tencentdocs'?'qqdocs 腾讯在线文档':id==='obsidian'?'本地笔记仓库':id==='bilibili'?'B站专栏':id==='weibo'?'头条文章':id==='googledev'?'google developer forums讨论草稿':id==='microsoft'?'microsoft tech community讨论草稿':'')).toLowerCase()
 }))
 
 // The editor changes on every keystroke. The picker only needs selections
@@ -48,6 +48,8 @@ export const PlatformPicker=memo(function PlatformPicker({targets,update}:{
       {!available&&<small>待接入</small>}
       {id==='obsidian'&&<small className="forum-kind">本地笔记</small>}
       {loggedOut.has(id)?<small className="platform-login">未登录</small>:
+        id==='reddit'?<small className="forum-kind">帖子草稿</small>:
+        id==='stackoverflow'?<small className="forum-kind">提问草稿</small>:
         (id==='googledev'||id==='microsoft')&&<small className="forum-kind">讨论草稿</small>}
     </label>)}{!shown.length && <p className="muted">未找到匹配的平台</p>}</div>
   </>

@@ -1,4 +1,5 @@
 import {sendExtensionMessage} from './extensionClient'
+import {checkedDocumentLink} from '../../extension/documentLinks.mjs'
 import type {DocumentPlatform} from './data'
 
 export async function documentAccess(action='session',signal?:AbortSignal){
@@ -20,13 +21,15 @@ export async function connectNotion(){
   if(!response.opened)throw Error('请重新加载新版扩展')
 }
 
-export async function listFolders(platform:DocumentPlatform,parent?:string,signal?:AbortSignal){
+export async function listFolders(platform:DocumentPlatform,parent?:string,signal?:AbortSignal,drive?:{title:string,lookup?:true}){
   signal?.throwIfAborted()
   const access=platform==='feishu'?await documentAccess('session',signal):undefined
-  const reply=await sendExtensionMessage({type:'documentFolders',platform,parent,access,personal:platform==='feishu'&&!access},
-    '请加载最新版 LinkGo 扩展后刷新',{signal,timeoutMs:60000,timeoutMessage:'读取保存位置超时，请刷新重试'}) as {account?:string,folders?:Folder[]}
+  const reply=await sendExtensionMessage({type:'documentFolders',platform,parent,access,...(platform==='dingtalk'||platform==='tencentdocs'?drive:{}),personal:platform==='feishu'&&!access},
+    '请加载最新版 LinkGo 扩展后刷新',{signal,timeoutMs:60000,timeoutMessage:'读取保存位置超时，请刷新重试'}) as {account?:string,folders?:Folder[],duplicate?:boolean,existingUrl?:string}
   if(typeof reply.account!=='string'||!reply.account.trim()||!Array.isArray(reply.folders)||
     reply.folders.some(item=>typeof item?.id!=='string'||!item.id.trim()||typeof item.name!=='string'||!item.name.trim()))
     throw Error('未读取到保存位置，请刷新重试')
-  return {account:reply.account,folders:reply.folders}
+  if(drive?.lookup&&!reply.existingUrl)throw Error('没有找到可核对的同名文档，请在个人目录中查看')
+  return {account:reply.account,folders:reply.folders,...(drive&&reply.duplicate?{duplicate:true}:{}),
+    ...(drive?.lookup&&reply.existingUrl?{existingUrl:checkedDocumentLink(platform,reply.existingUrl)}:{})}
 }

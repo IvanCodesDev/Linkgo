@@ -1,12 +1,24 @@
 import type {Target} from './tasks'
+import {techSites} from '../../extension/techSites.mjs'
+
+function techTarget({name,origin,login}:typeof techSites.cnblogs){
+  return {name,login:origin+login,editor:origin}
+}
 
 export const targets={
+  dingtalk:{name:'钉钉文档',login:'https://alidocs.dingtalk.com/i/desktop/my-space',editor:'https://alidocs.dingtalk.com'},
+  tencentdocs:{name:'腾讯文档',login:'https://docs.qq.com/desktop/',editor:'https://docs.qq.com'},
+  reddit:{name:'Reddit',login:'https://www.reddit.com/login/',editor:'https://www.reddit.com'},
+  stackoverflow:{name:'Stack Overflow',login:'https://stackoverflow.com/users/login',editor:'https://stackoverflow.com'},
   obsidian:{name:'Obsidian',login:'',editor:'obsidian://open'},
   notion:{name:'Notion',login:'https://www.notion.so/developers/tokens',editor:'https://www.notion.so'},
   yuque:{name:'语雀',login:'https://www.yuque.com/login',editor:'https://www.yuque.com'},
   feishu:{name:'飞书',login:globalThis.location?.protocol==='chrome-extension:'?'https://my.feishu.cn/drive/home/':'/_linkgo/feishu/start',editor:'https://www.feishu.cn'},
   weibo:{name:'微博',login:'https://weibo.com/newlogin?openLoginLayer=1',editor:'https://card.weibo.com'},
   bilibili:{name:'哔哩哔哩',login:'https://passport.bilibili.com/login?gourl=https%3A%2F%2Fmember.bilibili.com%2Fplatform%2Fupload%2Ftext',editor:'https://member.bilibili.com'},
+  cnblogs:techTarget(techSites.cnblogs),
+  modelscope:techTarget(techSites.modelscope),
+  aistudio:techTarget(techSites.aistudio),
   oschina:{name:'开源中国',login:'https://www.oschina.net/home/login?goto_page=https%3A%2F%2Fmy.oschina.net%2F',editor:'https://my.oschina.net'},
   douyin:{name:'抖音',login:'https://creator.douyin.com/',editor:'https://creator.douyin.com'},
   x:{name:'X',login:'https://x.com/i/flow/login',editor:'https://x.com'},

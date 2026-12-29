@@ -20,6 +20,8 @@ export const platforms = [
   ['huaweidev','华为开发者社区','huaweidev.ico'],
   ['googledev','谷歌开发者社区','googledev.png'],
   ['microsoft','微软开发者社区','microsoft.ico'],
+  ['reddit','Reddit','reddit.png'],
+  ['stackoverflow','Stack Overflow','stackoverflow.ico'],
   ['volcengine','火山引擎开发者社区','volcengine.png'],
   ['primebot','启元机器人开发者社区','primebot.png'],
   ['bilibili','哔哩哔哩','bilibili.svg'],
@@ -27,16 +29,21 @@ export const platforms = [
   ['baijiahao','百家号','baijiahao.png'],
   ['sohu','搜狐号','sohu.png'],
   ['netease','网易号','netease.png'],
+  ['cnblogs','博客园','cnblogs.svg'],
+  ['modelscope','魔搭社区','modelscope.ico'],
+  ['aistudio','飞桨 AI Studio','aistudio.png'],
   ['oschina','开源中国','oschina.svg'],
   ['feishu','飞书','feishu.png'],
   ['yuque','语雀','yuque.svg'],
+  ['dingtalk','钉钉文档','dingtalk.png'],
+  ['tencentdocs','腾讯文档','tencentdocs.ico'],
   ['notion','Notion','notion.svg'],
   ['obsidian','Obsidian','obsidian.svg']
 ] as const
 export type ArticleSource = {platform:'csdn'|'wechat'|'notion',url:string}
-export type DocumentPlatform='yuque'|'feishu'|'notion'
+export type DocumentPlatform='dingtalk'|'tencentdocs'|'yuque'|'feishu'|'notion'
 export type Destination={account:string,id:string,label:string,parent?:string}
-export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft'|'obsidian',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian',noteId?:string}, recovered?:boolean }
+export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft'|'reddit'|'obsidian',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian',noteId?:string}, recovered?:boolean }
 const bodyPolicy={ALLOWED_TAGS:['p','div','br','strong','b','em','i','u','ul','ol','li','blockquote','h1','h2','h3','h4','h5','h6','del','s','hr','pre','code','details','summary','figure','figcaption','table','thead','tbody','tr','th','td','a','img','span','video','audio','mark','sup','sub'], ALLOWED_ATTR:['href','src','alt','class','align','start','colspan','rowspan','data-local-image','controls','preload','download']}
 const tableParts=/<(?:caption|tfoot|thead)\b|\browspan\s*=/i
 const sizedTableImages=(html:string)=>/<table[\s>]/i.test(html)&&/<img\b[^<>]*\s(?:width|height)\s*=/i.test(html)

@@ -8,7 +8,8 @@ import {targets} from '../../studio/src/deliveryTargets.ts'
 test('identity checks require platform-specific evidence, not a successful response',()=>{
   const samples={
     douyin:{status_code:0,user_info:{uid:'1799000012345678901'}},
-    oschina:{success:true,result:{userId:327}},
+    cnblogs:{postType:1,isMarkdown:true,blogId:12},modelscope:{Code:200,Success:true,Data:{Id:123}},
+    aistudio:{errorCode:0,result:{id:231}},oschina:{success:true,result:{userId:327}},
     juejin:{data:{user_id:'123'}},aliyun:{data:{uccId:'abc'}},volcengine:{data:{user_id:7}},
     xiaohongshu:{data:{userId:'123abc'}},baijiahao:{data:{user:{userid:123}}},
     toutiao:{data:{media:{id:2}}},yuque:{data:{id:7}},googledev:{current_user:{id:55}},
@@ -51,7 +52,7 @@ test('checks cover every target using allowed sites without navigation or arbitr
   for(const bad of ['__proto__','constructor','https://example.org/',null,['x']])assert.equal(await accountStatus(bad),'unknown')
   assert.equal(calls.length,0)
   for(const id of accountPlatforms)assert.equal(await accountStatus(id),'unknown')
-  assert.equal(calls.length,26)
+  assert.equal(calls.length,accountPlatforms.length-1)
   assert.ok(calls.some(({url})=>url==='https://mp.csdn.net/'))
   assert.ok(calls.some(({url})=>url==='https://creator.douyin.com/aweme/v1/creator/pc/user/info/'))
   assert.ok(calls.some(({url})=>url==='https://apiv1.oschina.net/oschinapi/user/myDetails'))
@@ -190,9 +191,15 @@ test('account indicators work with hydrated menus and non-button dashboard contr
     t.after(()=>{delete globalThis[key]})
   }
   await t.waitFor(()=>assert.equal(document.readyState,'complete'))
+  Object.defineProperty(document.body,'innerText',{get(){return this.textContent},configurable:true})
   // jsdom 26 retains the previous base URI across reconfigure() calls.
   const base=document.head.appendChild(document.createElement('base'))
   for(const [platform,path,markup] of [
+    ['stackoverflow','stackoverflow.com/','<nav aria-label="Topbar"><a href="/users/123/name">name</a></nav>'],
+    ['stackoverflow','stackoverflow.com/questions/ask','<div id="ask-question-container"><input id="post-title-input"></div>'],
+    ['reddit','www.reddit.com/','<header><button id="expand-user-drawer-button">个人资料</button></header>'],
+    ['tencentdocs','docs.qq.com/desktop/mydoc','<a href="/desktop/mydoc">云盘</a><button>上传</button>'],
+    ['dingtalk','alidocs.dingtalk.com/i/desktop/my-space','<div>我的文档</div><button>上传</button>'],
     ['huawei','huaweicloud.atomgit.com/','<header><a href="/creator">创作</a><div><button><img alt="测试用户"></button></div></header>'],
     ['x','x.com/home','<div><button aria-label="Account menu"></button></div>'],
     ['x','x.com/home','<a href="/notifications">Notifications</a><a id="sidebar-compose-post" href="/compose/post">Post</a>'],
@@ -230,6 +237,10 @@ test('account indicators work with hydrated menus and non-button dashboard contr
     assert.equal(visibleAccount(location.origin,platform),'unknown',platform)
   }
   for(const [platform,path,markup] of [
+    ['stackoverflow','stackoverflow.com/','<header><a href="/users/login">Log in</a></header>'],
+    ['reddit','www.reddit.com/','<button>登录</button>'],
+    ['dingtalk','alidocs.dingtalk.com/','<a>登录钉钉</a>'],
+    ['tencentdocs','docs.qq.com/desktop/','<button>登录腾讯文档</button>'],
     ['huaweidev','developer.huawei.com/','<ul><li><a>登录</a></li><li><a>注册</a></li></ul>'],
     ['microsoft','techcommunity.microsoft.com/','<div><a>Register</a><a>Sign In</a></div>'],
     ['sohu','mp.sohu.com/','<section><span>登录/注册</span></section>'],
@@ -358,7 +369,7 @@ test('review is opt-in and only uses approved landing pages, even when a challen
   for(const platform of reviewPlatforms){
     assert.deepEqual(await reviewAccount(platform,7),{status:'unknown',reason:'blocked'})
   }
-  assert.equal(created.length,18)
+  assert.equal(created.length,reviewPlatforms.length)
   assert.deepEqual(removed,created.map(tab=>tab.id))
 })
 
@@ -380,6 +391,49 @@ test('review recognizes creator sites with no pre-existing tabs and never opens 
     assert.deepEqual(probes.splice(0),[read,read])
   }
   assert.deepEqual(removed,created.map(tab=>tab.id))
+})
+
+test('technical blogs recheck the signed-in site with a fixed read-only request',async t=>{
+  const replies=new Map([
+    ['https://i.cnblogs.com/posts',['cnblogs','/api/posts/-1',{postType:1,blogId:99,postBody:'previous article'}]],
+    ['https://www.modelscope.cn/',['modelscope','/api/v1/users/info',{Code:200,Success:true,Data:{Id:9,Email:'private'}}]],
+    ['https://aistudio.baidu.com/blog',['aistudio','/studio/user/info',{errorCode:0,result:{id:13,mobile:'private'}}]]
+  ])
+  const probes=[]
+  const {removed}=mockReview(t,(tab,{func,args,world})=>{
+    tab.status='complete'
+    if(func===visibleAccount)return 'unknown'
+    assert.equal(world,'ISOLATED')
+    probes.push([func,...args])
+    return {account:replies.get(tab.url)[2]}
+  })
+  const fetches=[]
+  let body
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    fetches.push(url)
+    assert.equal(options.credentials,'same-origin')
+    assert.equal(options.method??'GET','GET')
+    assert.equal(options.body,undefined)
+    assert.equal(options.redirect,'error')
+    return Response.json(body)
+  })
+  t.after(()=>{delete globalThis.location})
+  for(const [url,[platform,path,response]] of replies){
+    assert.deepEqual(await reviewAccount(platform,7),{status:'in'})
+    const [fn,...args]=probes.at(-1)
+    globalThis.location=new URL(url)
+    body=response
+    const reply=await fn(...args)
+    assert.equal(identityStatus(platform,reply.account),'in')
+    assert.doesNotMatch(JSON.stringify(reply),/previous article|private/)
+    assert.equal(fetches.at(-1),location.origin+path)
+    body={...response,message:'安全验证'}
+    assert.equal((await fn(...args)).status,403)
+    globalThis.location=new URL('https://example.org/')
+    assert.equal((await fn(...args)).wrongPage,true)
+  }
+  assert.equal(fetches.length,6)
+  assert.equal(removed.length,3)
 })
 
 test('unrecognized creator menus use only fixed read-only first-party checks and keep identifiers in the tab',async t=>{

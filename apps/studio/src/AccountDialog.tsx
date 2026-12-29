@@ -13,7 +13,8 @@ const filters={all:'全部',signedIn:'已登录',login:'需登录',unknown:'无�
 type Filter=keyof typeof filters
 const empty={all:'没有可检测的账号',signedIn:'没有已登录的账号',login:'没有明确需要登录的账号',unknown:'没有待确认的账号'}
 const personal='https://my.feishu.cn/drive/home/'
-const home:Partial<Record<Target,string>>={csdn:'https://mp.csdn.net/',tencent:'https://cloud.tencent.com/developer',
+const home:Partial<Record<Target,string>>={cnblogs:'https://i.cnblogs.com/posts',modelscope:'https://www.modelscope.cn/',aistudio:'https://aistudio.baidu.com/blog',
+  reddit:'https://www.reddit.com/',stackoverflow:'https://stackoverflow.com/',csdn:'https://mp.csdn.net/',tencent:'https://cloud.tencent.com/developer',
   zhihu:'https://www.zhihu.com/',weibo:'https://weibo.com/',
   infoq:'https://xie.infoq.cn/draftbox',bilibili:'https://member.bilibili.com/platform/home',
   netease:'https://mp.163.com/subscribe_v4/index.html',yuque:'https://www.yuque.com/dashboard'}
