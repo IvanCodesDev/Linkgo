@@ -26,6 +26,10 @@ test('private CDN links check every original and delivery deadline and never cac
   t.mock.method(Date,'now',()=>now*1000)
   const read=query=>mediaLinkReady(new URL('https://cdn.example/photo?'+query))
   assert.equal(read('x-orig-expires=1800000061'),true)
+  assert.equal(read('expires=1800000060001'),true)
+  for(const value of ['1799999999999','1800000000000','1800000060000','1800000060000000']){
+    assert.equal(read('x-orig-expires=1800000061&Expires='+value),false,value)
+  }
   for(const tail of ['x-orig-expires=1','X-Orig-Expires=1800000060','x-orig-expires=','x-orig-expires=1y','q-sign-time=1;1800000005','expires='+'9'.repeat(500)]){
     assert.equal(read('x-expires=1900000000&'+tail),false,tail)
   }
@@ -428,4 +432,36 @@ test('only retry transient HTTPS reads and keep the initial deadline',async t=>{
   assert.equal(calls.length,5)
   assert.equal(calls[0].signal,calls[1].signal)
   assert.ok(calls.every(o=>o.credentials==='omit'))
+})
+
+test('deferred writes persist only approved snapshots, even when the next transfer finishes during the write',async t=>{
+  const db=setup(t)
+  const key='linkgo:uploads:v1:modelscope:draft'
+  const open=()=>uploadCache('modelscope','draft','owner',false,{deferWrites:true})
+  const first=await open()
+  const make=i=>async()=>({url:'https://cdn.modelscope.cn/'+i+'.png'})
+  await first.use('first',make(1))
+  assert.equal(db[key],undefined)
+  const saved=chrome.storage.local.set
+  const started=Promise.withResolvers(),finish=Promise.withResolvers()
+  t.mock.method(chrome.storage.local,'set',async row=>{
+    started.resolve()
+    await finish.promise
+    await saved(row)
+  })
+  const write=first.flush()
+  await started.promise
+  await first.use('second',make(2))
+  finish.resolve()
+  await write
+  assert.deepEqual(Object.values(db[key].entries).map(x=>x.url),['https://cdn.modelscope.cn/1.png'])
+  const retry=await open()
+  const cached=await retry.use('first',()=>assert.fail('first image already confirmed'))
+  assert.equal(cached.url,'https://cdn.modelscope.cn/1.png')
+  await retry.use('second',make(3))
+  await retry.flush()
+  assert.deepEqual(Object.values(db[key].entries).map(x=>x.url),['https://cdn.modelscope.cn/1.png','https://cdn.modelscope.cn/3.png'])
+  await retry.clear()
+  assert.equal(db[key],undefined)
+  assert.doesNotMatch(JSON.stringify(db),/\.png/)
 })

@@ -50,17 +50,20 @@ export async function verifyDraftAccount(platform,taskId,read){
   if(!account||await imageDigest(platform+':'+account)!==bound)throw new Error(switched)
 }
 
-// Expiry parameters here are absolute Unix seconds. A slow multi-image
-// upload can outlive the first link, even within one submission.
+// A slow multi-image upload can outlive the first link. Expires can be
+// a Unix timestamp in seconds or milliseconds. Compare on one clock without
+// ever rewriting the URL (including the original signature).
 export function mediaLinkReady(url){
-  const now=Date.now()/1000
+  const cutoff=Date.now()+60000
   for(const [key,value] of url.searchParams){
     if(/^(?:x-(?:orig-)?)?expires$/i.test(key)){
-      if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<=now+60)return false
+      if(!/^\d{1,13}$/.test(value))return false
+      const timestamp=Number(value)
+      if((timestamp>=1e10?timestamp:timestamp*1000)<=cutoff)return false
     }else if(/^q-(?:key|sign)-time$/i.test(key)){
       if(!/^\d+;\d+$/.test(value))return false
       const [from,to]=value.split(';').map(Number)
-      if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from>now+60||from>=to||to<=now+60)return false
+      if(!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from>cutoff/1000||from>=to||to<=cutoff/1000)return false
     }
   }
   return true
@@ -82,9 +85,9 @@ function reusable(image,platform){
   }catch{return false}
 }
 
-export async function uploadCache(platform,taskId,account,verifyOnly=false){
+export async function uploadCache(platform,taskId,account,verifyOnly=false,{deferWrites=false}={}){
   // Some legacy requests and editors don't expose a stable account ID.
-  const uncached={use:(_data,upload)=>upload(),clear:async()=>{}}
+  const uncached={use:(_data,upload)=>upload(),flush:async()=>{},clear:async()=>{}}
   if(!taskId||!globalThis.chrome?.storage?.local)return uncached
   const storage=chrome.storage.local
   const key=prefix+platform+':'+taskId
@@ -96,12 +99,21 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false){
   if(saved?.owner&&saved.owner!==owner)throw new Error(switched)
   await checkOwner(platform,taskId,owner,verifyOnly)
   if(!owner||verifyOnly)return uncached
-  const record=fresh?saved:{owner,startedAt:Date.now(),entries:{}}
-  // Bind before the first upload, including text-only drafts and failures
-  // on the very first image. Clear this short-lived record after success.
-  if(!fresh)await storage.set({[key]:record})
+  const record=fresh?(deferWrites?structuredClone(saved):saved):{owner,startedAt:Date.now(),entries:{}}
+  // The durable owner is already bound. Writers with a separate account
+  // recheck keep unverified URLs in this invocation until they call flush.
+  if(!fresh&&!deferWrites)await storage.set({[key]:record})
   const uploading=new Map()
-  let writes=Promise.resolve(),cleared=false
+  let writes=Promise.resolve(),cleared=false,dirty=false
+  async function flush(){
+    if(cleared||!dirty)return
+    dirty=false
+    // A later upload can finish before an earlier disk write settles.
+    // Only the verified batch is allowed in a deferred snapshot.
+    const snapshot=deferWrites?structuredClone(record):record
+    writes=writes.then(()=>cleared?undefined:storage.set({[key]:snapshot})).catch(()=>{})
+    await writes
+  }
   async function save(id,upload){
     const result=await upload()
     if(!reusable(result,platform))return result
@@ -119,11 +131,12 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false){
     }
     // Only serialize storage snapshots. Network transfers remain independent,
     // and a full cache must not turn a confirmed upload into a failed one.
-    writes=writes.then(()=>cleared?undefined:storage.set({[key]:record})).catch(()=>{})
-    await writes
+    dirty=true
+    if(!deferWrites)await flush()
     return result
   }
   return {
+    flush,
     async use(data,upload,role='body',onHit){
       const id=role+':'+await imageDigest(data)
       if(cleared)return upload()

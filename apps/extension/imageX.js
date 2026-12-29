@@ -1,16 +1,22 @@
+import {mediaLinkReady} from './uploadCache.js'
+
 // Retry only media operations and reads. A draft create may have succeeded
 // even when the response was lost and must never enter this loop.
 export async function mediaRequest(stage,send,read,attempts=3,timeoutMs=25000){
   for(let attempt=0;attempt<attempts;attempt++){
+    let delayed=false
     try{
       const response=await send(AbortSignal.timeout(timeoutMs),attempt)
+      // A service-wide cooldown also rules out a new grant or another host.
+      delayed=response.status===429||!!response.headers?.has?.('retry-after')
       if(!response.ok){
+        await response.body?.cancel().catch(()=>{})
         throw Object.assign(new Error('HTTP '+response.status),{status:response.status})
       }
       return await read(response)
     }catch(error){
       const timeout=error.name==='TimeoutError'||error.name==='AbortError'||/timed out/i.test(error.message)
-      const transient=timeout||error instanceof TypeError||[408,429].includes(error.status)||error.status>=500
+      const transient=!delayed&&(timeout||error instanceof TypeError||error.status===408||error.status>=500)
       if(!transient||attempt+1===attempts){
         const reason=timeout?'超时':error.status?'失败（HTTP '+error.status+'）':'失败，请检查网络连接'
         throw Object.assign(new Error(stage+reason),{transient})
@@ -50,11 +56,19 @@ export function uploadNodes(values,serviceId){
   return [...nodes]
 }
 
+// Reuse only an object from the service used for this upload. Apply the
+// same validation to saved mappings, normal grants and alternate routes.
+export function imageXObject(uri,serviceId){
+  if(typeof uri!=='string'||!uri.startsWith('tos-cn-i-'+serviceId+'/'))return false
+  const name=uri.slice(uri.indexOf('/')+1)
+  return /^[\w-]+(?:\.[\w-]+)*$/.test(name)
+}
+
 // https://docs.volcengine.com/docs/veimagex/switch-upload-line
 // These are the two service-specific routes for the same ImageX object.
 // Never construct a destination from a rejected host, URL or path.
-function alternateNodes(serviceId,uri){
-  if(serviceId!=='73owjymdk6'||!/^tos-cn-i-73owjymdk6\/[\w-]+(?:\.[a-zA-Z0-9]+)?$/.test(uri))return []
+function alternateNodes(serviceId){
+  if(serviceId!=='73owjymdk6')return []
   return ['73owjymdk6.up.imagex-cn-north-1.volces.com','73owjymdk6.up.imagex-accelerate.volces.com']
 }
 
@@ -98,8 +112,9 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
     store=address?.StoreInfos?.[0]
     const nodes=address?.UploadHosts||[]
     hosts=uploadNodes(nodes,serviceId)
-    if(store?.StoreUri&&store.Auth&&address.SessionKey&&!reply.ResponseMetadata?.Error){
-      const routes=alternateNodes(serviceId,store.StoreUri)
+    const usable=imageXObject(store?.StoreUri,serviceId)
+    if(usable&&store.Auth&&address.SessionKey&&!reply.ResponseMetadata?.Error){
+      const routes=alternateNodes(serviceId)
       // Prefer a fresh issued host over an alternate-only allocation.
       if(hosts.length||i>=2&&routes.length){
         alternateOnly=!hosts.length
@@ -111,7 +126,7 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
     if(i>=(nodeUnavailable?6:2)){
       const code=String(reply.ResponseMetadata?.Error?.Code||'')
       const unavailable=nodes.length?'无可用上传节点':'未返回上传节点'
-      const reason=/^[a-zA-Z0-9_.-]{1,48}$/.test(code)?code:!store?'无存储位置':!hosts.length?unavailable:'上传凭证不完整'
+      const reason=/^[a-zA-Z0-9_.-]{1,48}$/.test(code)?code:!store?'无存储位置':!hosts.length?unavailable:!usable?'图片存储位置无效':'上传凭证不完整'
       throw new Error(platform+'未分配图片上传地址（'+reason+'）')
     }
   }
@@ -135,4 +150,120 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
   const result=(await signed('确认图片上传','POST')).Result
   if(!result?.Results?.some(item=>item.Uri===store.StoreUri&&item.UriStatus===2000))throw new Error(platform+'图片提交未获确认')
   return store.StoreUri
+}
+
+// The CDN can lag behind the upload acknowledgement. A stale primary
+// address or an unrelated object is not a reason to re-upload the file.
+export function imageXLink(info,uri){
+  let fallback
+  for(const value of [info?.main_url,info?.backup_url].flat()){
+    if(typeof value!=='string'||!/^https:\/\//i.test(value)||/[\s<>"\\]/u.test(value))continue
+    try{
+      const url=new URL(value)
+      if(url.username||url.password||url.pathname==='/'||!mediaLinkReady(url))continue
+      const link=url.href.replaceAll('(','%28').replaceAll(')','%29').replaceAll("'",'%27')
+      const path=url.pathname.split('~')[0]
+      if(path==='/'+uri)return link
+      // Older endpoints may return a short alias. Use it only when none
+      // of the available addresses identifies this exact committed object.
+      if(!path.startsWith('/tos-'))fallback??=link
+    }catch{/* Try the next address. */}
+  }
+  return fallback
+}
+
+// Both editors can re-sign ImageX URLs after saving. Normalize only the
+// address of an actual Markdown or HTML image. A blanket URL replacement
+// used to swallow closing tags, following table cells and even more images.
+export function imageXBody(source,platform,legacy=false){
+  const text=source.replace(/\r\n?/g,'\n').replace(/\n$/,'')
+  if(!text.includes('/tos-cn-i-')&&!(legacy&&text.includes('linkgoasset')))return text
+  const jj=platform==='juejin'
+  const pattern=jj?
+    /^https:\/\/p\d+-[\w-]+\.(?:juejin\.cn|byteimg\.com)\/tos-cn-i-73owjymdk6\/([\w.-]+)(?:[~?][^\s<>"'#]*)?$/:
+    /^https:\/\/p\d+-volc-community(?:-sign)?\.byteimg\.com\/tos-cn-i-tlddhu82om\/([\w.-]+)(?:[~?][^\s<>"'#]*)?$/
+  const slots=new Map()
+  function canonical(url){
+    const key=pattern.exec(url)?.[1]
+    if(!key&&(!legacy||!/^linkgoasset[a-f0-9]{32}$/.test(url)))return
+    if(!legacy)return (jj?'juejin-image:':'volc-image:')+key
+    const id=key||url
+    if(!slots.has(id))slots.set(id,slots.size)
+    return (jj?'linkgo-image:':'volc-image:')+slots.get(id)
+  }
+  // Quoted attributes can contain '>' or a literal "src=". Do not
+  // substitute an address in alt text, a hyperlink or a data attribute.
+  const attr=/"[^"]*"|'[^']*'|(\s+src\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+))/gi
+  function picture(tag){
+    return tag.replace(attr,(match,prefix,double,single,bare)=>{
+      if(!prefix)return match
+      const url=double??single??bare
+      const value=canonical(url)
+      if(!value)return match
+      const quote=double!==undefined?'"':single!==undefined?"'":''
+      return prefix+quote+value+quote
+    })
+  }
+  const token=/\x60+|<!--|-->|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>|(!\[(?:\\.|[^\]\\])*\]\(\s*<?)(https:\/\/[^\s<>)]+|linkgoasset[a-f0-9]{32})(>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\))/gi
+  const lines=text.split('\n')
+  // A code span can cross a soft line break, but never a blank line.
+  // Index the last run of each length once per paragraph.
+  const closes=new Map()
+  let next=0
+  function hasCloser(run,row,offset){
+    if(next<=row){
+      closes.clear()
+      for(next=row;next<lines.length&&lines[next].trim();next++){
+        for(const tick of lines[next].matchAll(/\x60+/g))closes.set(tick[0],{row:next,offset:tick.index})
+      }
+    }
+    const last=closes.get(run)
+    return last&&(last.row>row||last.offset>offset)
+  }
+  let fence,raw,inline='',canIndent=true,inList=false
+  return lines.map((line,row)=>{
+    const inner=line.replace(/^(?: {0,3}>[ \t]?)+/,'')
+    if(fence){
+      if(fence.test(inner))fence=null
+      return line
+    }
+    if(!inner.trim()){canIndent=true;inline='';return line}
+    const indented=/^(?: {4}| {0,3}\t)/.test(inner)
+    if(!raw&&!inline&&!indented)inList=/^ {0,3}(?:\d{1,9}[.)]|[+*-])\s/.test(inner)
+    if(!raw&&!inList&&canIndent&&indented)return line
+    canIndent=false
+    const mark=!raw&&inner.match(/^ {0,3}(\x60{3,}|~{3,})/)
+    if(mark){
+      inline=''
+      fence=new RegExp('^ {0,3}'+mark[1][0]+'{'+mark[1].length+',}\\s*$')
+      return line
+    }
+    return line.replace(token,(match,before,url,after,index)=>{
+      if(raw){
+        if(match.toLowerCase().replace(/\s+>$/,'>')===raw)raw=null
+        return match
+      }
+      if(!inline&&line[index-1]==='\\'){
+        let slashes=1
+        while(line[index-slashes-1]==='\\')slashes++
+        if(slashes%2)return match
+      }
+      if(!inline&&match.startsWith('<')){
+        if(/^<img\b/i.test(match))return picture(match)
+        const open=match.match(/^<(pre|code|textarea|script|style)(?=[\s>])/i)
+        if(open)raw='</'+open[1].toLowerCase()+'>'
+        if(match==='<!--')raw='-->'
+        return match
+      }
+      if(/^\x60/.test(match)){
+        if(inline===match)inline=''
+        else if(!inline&&hasCloser(match,row,index))inline=match
+        return match
+      }
+      if(inline||!url)return match
+      const value=canonical(url)
+      // Volcengine substitutes a generated caption for the original alt.
+      return !value?match:jj?before+value+after:'![]('+value+')'
+    })
+  }).join('\n')
 }

@@ -45,6 +45,7 @@ function setup(t){
       if(batch.dropReply)timeout()
       return ok({id:'123456'})
     }
+    if(u.protocol==='data:'&&batch.original)return batch.original()
     if(u.protocol==='data:')return new Response('image',{headers:{'Content-Type':'image/png'}})
     if(u.pathname.endsWith('/user/get'))return ok({user_id:batch.user??(batch.switchUser&&batch.commits.length?'456':'123')})
     if(u.pathname.endsWith('/gen_token')){
@@ -64,6 +65,7 @@ function setup(t){
       assert.equal(init.credentials,'omit')
       puts.push(u.host+u.pathname)
       if(batch.stall?.(batch.grants,puts.length))timeout()
+      if(batch.putReply)return batch.putReply()
       return new Response()
     }
     if(u.searchParams.get('Action')==='CommitImageUpload'){
@@ -155,6 +157,7 @@ test('Juejin waits for delayed URLs, chooses the matching backup and never re-up
   batch.links=uri=>{
     if(uri.endsWith('/4')&&++delayed<3)return {}
     if(uri.endsWith('/1'))return {main_url:'https://',backup_url:root+uri}
+    if(uri.endsWith('/2'))return {main_url:root+'placeholder.png',backup_url:[root+uri]}
     if(uri.endsWith('/7'))return {main_url:root+uri+'wrong',backup_url:['http://example.com/a',root+uri]}
   }
   assert.equal(await batch.run(11),'https://juejin.cn/editor/drafts/123456')
@@ -603,4 +606,55 @@ test('Juejin preserves numeric large IDs and does not repeat a timed-out create'
   await assert.rejects(batch.run(2),/核对草稿箱/)
   await assert.rejects(batch.run(2),/核对草稿箱/)
   assert.equal(batch.writes.length,1)
+})
+
+test('Juejin checks service and object paths even on a first-party node and replaces unusable upload records',async t=>{
+  const batch=setup(t)
+  for(batch.uri of ['tos-cn-i-other/abc','tos-cn-i-73owjymdk6/../other','tos-cn-i-73owjymdk6/a?bad=1']){
+    await assert.rejects(batch.run(1),/未分配图片上传地址/)
+  }
+  assert.equal(batch.puts.length,0)
+  batch.uri=undefined
+  batch.switchUser=true
+  await assert.rejects(batch.run(2),/账号已切换/)
+  const {uploaded}=batch.storage['juejin-draft:123:test']
+  uploaded[Object.keys(uploaded)[0]]='tos-cn-i-other/incorrect'
+  batch.switchUser=false
+  await batch.run(2,'retry')
+  assert.equal(batch.puts.length,3)
+  assert.doesNotMatch(batch.writes[0].mark_content,/incorrect/)
+})
+
+test('Juejin writes a table-safe image URL and retains the independent native cover address',async t=>{
+  const batch=setup(t)
+  batch.links=uri=>({main_url:'https://p0-xt.juejin.cn/'+uri+'?sizes=1|2&copy;=3'})
+  const images=[{marker:'photo',source:'data:image/png;base64,AQ=='}]
+  const markdown='| 记录 | 值 |\n|---|---|\n| ![图](photo) | 0 |'
+  await distributeJuejin({taskId:'table-cover',title:'配图',markdown,cover:'photo',images},()=>{})
+  const raw=batch.writes[0].cover_image
+  assert.match(raw,/\?sizes=1\|2&copy;=3$/)
+  assert.equal(batch.writes[0].mark_content,markdown.replace('photo',raw.replace('|','%7C').replace('&copy;','&amp;copy;')))
+  assert.equal(batch.puts.length,1)
+  assert.equal(batch.writes.length,1)
+})
+
+test('Juejin stops before requesting upload credentials for a partial or mislabeled original',async t=>{
+  const batch=setup(t)
+  const headers={'Content-Type':'image/png'}
+  for(const [response,reason] of [
+    [new Response('ab',{status:206,headers}),/206|未传输完整/],
+    [new Response('ab',{headers:{...headers,'content-range':'bytes 0-1/10'}}),/未传输完整/],
+    [new Response('<html>login</html>',{headers}),/未返回图片/]
+  ]){
+    batch.original=()=>response
+    await assert.rejects(batch.run(1),reason)
+    assert.deepEqual([batch.tokens,batch.grants,batch.puts.length,batch.writes.length],[0,0,0,0])
+  }
+})
+
+for(const [status,headers] of [[429,{}],[503,{'Retry-After':'30'}]])test('ImageX pauses on HTTP '+status+' without changing hosts or renewing a grant',async t=>{
+  const batch=setup(t)
+  batch.putReply=()=>new Response(null,{status,headers})
+  await assert.rejects(batch.run(1),new RegExp('HTTP '+status))
+  assert.deepEqual([batch.grants,batch.puts.length,batch.commits.length,batch.writes.length],[1,1,0,0])
 })

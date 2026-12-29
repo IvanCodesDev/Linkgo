@@ -1,3 +1,4 @@
+import {imageXBody} from './imageX.js'
 import {withDraftTab} from './draftTabs.js'
 import {checkExcerpt,prepareExcerpt} from './draftExcerpt.js'
 
@@ -58,15 +59,7 @@ export function juejinMath(source,compact=false){
 // ImageX regenerates thumbnail variants and signed query strings. The object
 // key in the path, not its temporary credentials, identifies an uploaded image.
 export function juejinBody(body,legacy=false){
-  const keys=new Map()
-  function slot(key){
-    if(!keys.has(key))keys.set(key,keys.size)
-    return 'linkgo-image:'+keys.get(key)
-  }
-  let text=body.replace(/\r\n?/g,'\n').replace(/\n$/,'')
-  if(legacy)text=text.replace(/linkgoasset[a-f0-9]{32}/g,slot)
-  return text.replace(/https:\/\/p\d+-[\w-]+\.(?:juejin\.cn|byteimg\.com)\/tos-cn-i-73owjymdk6\/([\w-]+)(?:~[^\s?)]*)?(?:\?[^\s)]*)?/g,
-    (_,key)=>legacy?slot(key):'juejin-image:'+key)
+  return imageXBody(body,'juejin',legacy)
 }
 
 async function fingerprint(markdown){

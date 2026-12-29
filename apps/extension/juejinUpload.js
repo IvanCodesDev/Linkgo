@@ -1,4 +1,5 @@
-import {mediaRequest,uploadImageX} from './imageX.js'
+import {insertMarkdownImage,readUploadImage} from './imageData.js'
+import {imageXLink,imageXObject,mediaRequest,uploadImageX} from './imageX.js'
 import {AwsClient} from './vendor/aws4fetch.js'
 import {checkJuejin,recoverJuejin,saveJuejin} from './juejinDraft.js'
 import {bindDraftAccount,mediaLinkReady} from './uploadCache.js'
@@ -29,16 +30,8 @@ async function pictureUrl(uuid,uri,waiting){
       await new Promise(resolve=>setTimeout(resolve,600*i))
     }
     const data=await juejin('获取图片链接','/imagex/v2/get_img_url?'+query)
-    for(const value of [data.main_url,data.backup_url].flat()){
-      if(typeof value!=='string'||!/^https:\/\//i.test(value)||/[\s<>\\]/.test(value))continue
-      try{
-        const url=new URL(value)
-        if(url.username||url.password||url.pathname==='/'||!mediaLinkReady(url))continue
-        // Do not accept a link to a different object from the same service.
-        if(url.pathname.startsWith('/tos-cn-i-73owjymdk6/')&&url.pathname.split('~')[0]!=='/'+uri)continue
-        return value.replaceAll('(','%28').replaceAll(')','%29')
-      }catch{/* Try the backup URL. */}
-    }
+    const url=imageXLink(data,uri)
+    if(url)return url
   }
   throw new Error('图片已上传，仍未取得可用链接，请重试此平台')
 }
@@ -50,9 +43,7 @@ async function uploader(uuid){
 }
 
 async function upload(source,session,refreshing){
-  if(!/^(data:image\/|https:\/\/)/i.test(source))throw new Error('图片地址无效')
-  const file=await mediaRequest('掘金读取原图',signal=>fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal}),r=>r.blob())
-  if(!file.type.startsWith('image/')||!file.size)throw new Error('图片来源没有返回图片')
+  const file=await readUploadImage(source,25000)
   return uploadImageX(file,{serviceId:'73owjymdk6',platform:'掘金',session,getClient:()=>uploader(session.uuid),refreshing})
 }
 
@@ -102,7 +93,7 @@ export async function distributeJuejin({taskId,title,markdown,images,cover,cover
       try{
         const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source))
         const digest=Array.from(new Uint8Array(hash)).join(',')
-        if(!uploaded[digest]){
+        if(!imageXObject(uploaded[digest],'73owjymdk6')){
           report(progress,'上传图片 '+position)
           uploaded[digest]=await upload(source,session,(label='重新申请图片地址')=>report(progress,label+' '+position))
           await chrome.storage.local.set({[key]:checkpoint})
@@ -133,7 +124,7 @@ export async function distributeJuejin({taskId,title,markdown,images,cover,cover
   for(const [marker,uri] of objects){
     const url=resolved.get(uri)
     if(!mediaLinkReady(new URL(url)))throw Error('掘金图片链接已过期，请重试此平台')
-    markdown=markdown.replaceAll(marker,()=>url)
+    markdown=insertMarkdownImage(markdown,marker,url)
     if(cover===marker)coverUrl=url
   }
   return saveJuejin({key,title,markdown,coverUrl,coverFirst,excerpt,checkpoint,useEditor:!!saved?.expected,onFirstImage,review},report,recordId)

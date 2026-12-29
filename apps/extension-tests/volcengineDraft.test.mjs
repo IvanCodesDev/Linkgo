@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {communityRequest,volcengineBody,volcengineDraft} from '../extension/volcengineDraft.js'
+import {deliveryStatus,startDelivery} from '../extension/deliveryJobs.js'
 import {openLinkedDraft} from '../extension/openLinkedDraft.js'
 
 const site='https://developer.volcengine.com'
@@ -28,21 +29,32 @@ function setup(t){
   }
   globalThis.chrome={
     tabs:{
-      async create(tab){assert.equal(tab.url,editor);assert.equal(tab.active,false);return {id:17}},
-      async get(){return {url:editor,status:'complete'}},
-      async remove(tab){assert.equal(tab,17);state.closed++}
+      async create(tab){
+        assert.equal(tab.active,false)
+        if(tab.url===site+'/')return {id:18}
+        assert.equal(tab.url,editor)
+        return {id:17}
+      },
+      async get(id){return {url:id===18?site+'/':editor,status:'complete'}},
+      async remove(tab){assert.ok([17,18].includes(tab));state.closed++}
     },
     storage:{local:{
       async get(){return structuredClone(state.storage)},
       async set(data){Object.assign(state.storage,structuredClone(data))},
       async remove(key){delete state.storage[key]}
     }},
-    scripting:{async executeScript({func,args}){
+    scripting:{async executeScript({target,func,args}){
       if(args.length===1&&args[0]===location.href){
         globalThis.document={readyState:'interactive',body:{}}
         try{return [{result:func(...args)}]}finally{delete globalThis.document}
       }
       assert.equal(func,communityRequest)
+      if(target.tabId===18){
+        assert.deepEqual(args,['/api/fe/v1/user',null])
+        const writer=globalThis.location
+        globalThis.location=new URL(site+'/')
+        try{return [{result:await func(...args)}]}finally{globalThis.location=writer}
+      }
       return [{result:await func(...args)}]
     }}
   }
@@ -52,6 +64,10 @@ function setup(t){
     if(u.protocol==='data:')return new Response('image',{headers:{'Content-Type':'image/png'}})
     if(u.origin===site)assert.equal(init.credentials,'same-origin')
     if(u.pathname==='/api/fe/v1/user'){
+      if(location.pathname==='/'){
+        state.dashboardChecks=(state.dashboardChecks||0)+1
+        return state.home?.shift()??Response.json({err_no:500})
+      }
       state.checks=(state.checks||0)+1
       if(state.sessions?.length)return state.sessions.shift()
       if(state.checks<=state.unavailable)return Response.json({err_no:500})
@@ -72,7 +88,10 @@ function setup(t){
     if(u.searchParams.get('Action')==='CommitImageUpload'){
       return Response.json({Result:{Results:[{Uri:'tos-cn-i-tlddhu82om/'+state.grants,UriStatus:2000}]}})
     }
-    if(u.pathname==='/api/fe/v1/image/get-url')return ok({main_url:cdn+u.searchParams.get('uri').split('/').pop()+'~tplv-image.image?sign=old'})
+    if(u.pathname==='/api/fe/v1/image/get-url'){
+      const key=u.searchParams.get('uri').split('/').pop()
+      return ok(state.links?.(key)??{main_url:cdn+key+'~tplv-image.image?sign=old'})
+    }
     if(u.pathname==='/proxy_tech_api/v1/draft/publish'){
       state.creates++
       state.saved=JSON.parse(init.body).article_info
@@ -160,6 +179,7 @@ test('Volcengine retries transient account codes but never replays an uncertain 
   s.unavailable=3
   await assert.rejects(s.run(),/检查登录状态暂时不可用.*500/)
   assert.equal(s.checks,3)
+  assert.equal(s.dashboardChecks,1)
   assert.equal(s.puts,0)
   s.unavailable=5
   s.saveGateway=true
@@ -169,6 +189,56 @@ test('Volcengine retries transient account codes but never replays an uncertain 
   assert.equal(s.creates,1)
   await assert.rejects(s.run(),/核对平台草稿箱/)
   assert.equal(s.creates,1)
+})
+
+test('Volcengine confirms the same user twice from a fresh community session after editor 500s',async t=>{
+  const s=setup(t)
+  s.unavailable=6
+  s.home=[0,'0'].map(err_no=>Response.json({err_no,data:{user_id:'42'}}))
+  assert.deepEqual(await s.run(),{url})
+  assert.equal(s.checks,6)
+  assert.equal(s.dashboardChecks,2)
+  assert.equal(s.creates,1)
+  assert.equal(s.closed,3)
+  assert.equal(s.puts,2)
+})
+
+test('Volcengine never accepts an ambiguous or switched account after a gateway error',async t=>{
+  const s=setup(t)
+  s.unavailable=Infinity
+  const user=user_id=>Response.json({err_no:0,data:{user_id}})
+  s.home=[user(0),Response.json({code:500,err_no:0,data:{user_id:'42'}}),user('42'),user('43')]
+  await assert.rejects(s.run(),/检查登录状态暂时不可用.*500/)
+  await assert.rejects(s.run(),/检查登录状态暂时不可用.*500/)
+  assert.equal(s.puts,0)
+  await assert.rejects(s.run(),/账号已切换/)
+  assert.equal(s.creates,0)
+  assert.equal(s.puts,2)
+})
+
+test('Volcengine respects explicit backoff and the dashboard cannot write drafts',async t=>{
+  const s=setup(t)
+  s.sessions=[new Response(null,{status:503,headers:{'Retry-After':'30'}})]
+  await assert.rejects(s.run(),/HTTP 503/)
+  assert.equal(s.checks,1)
+  assert.equal(s.dashboardChecks,undefined)
+  globalThis.location=new URL(site+'/')
+  assert.deepEqual(await communityRequest('/proxy_tech_api/v1/draft/publish',{}),{wrongPage:true})
+  assert.deepEqual(await communityRequest('/api/fe/v1/user',{}),{wrongPage:true})
+  assert.equal(s.creates,0)
+})
+
+test('Volcengine never accepts a user ID embedded in an error or a rounded numeric ID',async t=>{
+  const s=setup(t)
+  const data={user_id:'42'}
+  s.sessions=[Response.json({err_no:0,code:403,data}),Response.json({err_no:0,success:false,data}),
+    ...Array.from({length:3},()=>Response.json({err_no:0,data:{user_id:1e19}}))]
+  await assert.rejects(s.run(),/暂时拒绝/)
+  await assert.rejects(s.run(),/未返回有效账号/)
+  await assert.rejects(s.run(),/未返回有效账号/)
+  assert.equal(s.grants,0)
+  assert.equal(s.creates,0)
+  assert.equal(s.dashboardChecks,undefined)
 })
 
 test('Volcengine refuses to verify or resend a known task from another account',async t=>{
@@ -284,4 +354,133 @@ test('Only an explicit open action navigates to the exact Volcengine draft',asyn
   chrome.tabs.create=async tab=>{opened=tab}
   await openLinkedDraft('volcengine',url,3)
   assert.deepEqual(opened,{url,windowId:3,active:true})
+})
+
+test('Volcengine waits for a committed image and selects a matching, usable fallback URL',async t=>{
+  const s=setup(t)
+  let requests=0
+  s.links=key=>{
+    if(key==='1'&&++requests<3)return {}
+    return {main_url:cdn+key+'-other',backup_url:['https://',cdn+key+'?x-expires=1',cdn+key+'?sign=old']}
+  }
+  assert.equal((await s.run()).url,url)
+  assert.equal(requests,3)
+  assert.equal(s.creates,1)
+  assert.equal(s.puts,2)
+  assert.ok(s.saved.content.includes(cdn+'1?sign=old'))
+  assert.doesNotMatch(s.saved.content,/other|expires=1\b/)
+})
+
+test('Volcengine renews the first image only once for duplicate positions after a slow upload',async t=>{
+  const s=setup(t)
+  let now=1800000000000
+  t.mock.method(Date,'now',()=>now)
+  const calls=[]
+  s.links=key=>{
+    calls.push(key)
+    if(key==='2')now+=60000
+    return {main_url:cdn+key+'~preview?x-expires='+(now/1000+90)}
+  }
+  const images=[...article.images,{...article.images[0],marker:marker(2)}]
+  assert.equal((await s.run({markdown:article.markdown+'\n![]('+marker(2)+')',images})).url,url)
+  assert.deepEqual(calls,['1','2','1'])
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+  assert.equal(s.saved.content.match(/x-expires=1800000150/g)?.length,3)
+})
+
+test('Volcengine never submits a stale image and retries with the confirmed object instead of uploading twice',async t=>{
+  const s=setup(t)
+  let reads=0
+  s.links=key=>{
+    if(key==='2'){reads++;return {main_url:cdn+key+'?Expires=9999999999&x-ORIG-expires=0'}}
+  }
+  await assert.rejects(s.run(),/第 2\/2 张图片.*可用/)
+  assert.equal(s.creates,0)
+  assert.equal(reads,3)
+  assert.equal(s.puts,2)
+  assert.doesNotMatch(JSON.stringify(s.storage),/https|signature|Expires|base64/)
+  s.links=undefined
+  assert.equal((await s.run()).url,url)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+})
+
+const origin='http://127.0.0.1:5176'
+const jobKey='delivery:'+origin+':volcengine:test'
+const draftKey='volcengine-draft:42:test'
+async function runJob(options={},send=volcengineDraft){
+  const message={...article,...options}
+  await startDelivery(message,origin,send,{waitForResult:true})
+  return (await deliveryStatus(message,origin)).result
+}
+
+test('Volcengine records a job ID before the first read and reuses it when the adapter cannot persist its receipt',async t=>{
+  const s=setup(t)
+  t.mock.method(chrome.storage.local,'set',async data=>{
+    if(data[draftKey]?.id)throw Error('quota')
+    if(data[jobKey]?.receiptId&&s.reads===0)s.early=data[jobKey].receiptId
+    Object.assign(s.storage,structuredClone(data))
+  })
+  s.wrong=true
+  const first=await runJob()
+  assert.equal(s.early,id)
+  assert.equal(first.hasDraftId,true)
+  assert.match(first.error,/不匹配/)
+  assert.equal(s.storage[draftKey].pending,true)
+  assert.doesNotMatch(JSON.stringify(s.storage),/secret|https:|data:image|temporary|小节/)
+  s.wrong=false
+  const again=await runJob({confirmedNoDraft:true,receiptId:'123'},(message,report,checkpoint)=>{
+    assert.equal(message.verifyOnly,true)
+    assert.equal(message.receiptId,id)
+    return volcengineDraft(message,report,checkpoint)
+  })
+  assert.deepEqual(again,{url})
+  assert.equal(s.creates,1)
+  assert.equal(s.puts,2)
+})
+
+test('Volcengine restores a hidden ID from a legacy adapter receipt but cannot adopt a caller ID',async t=>{
+  const s=setup(t)
+  await s.run()
+  s.wrong=true
+  assert.equal((await runJob({verifyOnly:true,receiptId:'123'})).hasDraftId,true)
+  assert.equal(s.storage[jobKey].receiptId,id)
+  s.wrong=false
+  assert.deepEqual(await runJob({verifyOnly:true,requireDraftId:true}),{url})
+  assert.equal(s.creates,1)
+})
+
+test('Volcengine refuses conflicting persisted IDs, or a missing body proof, before a platform read or write',async t=>{
+  const s=setup(t)
+  await s.run()
+  const before=s.reads
+  s.storage[jobKey]={receiptId:'123',needsCheck:true,result:{error:'未确认保存'}}
+  assert.match((await runJob({verifyOnly:true})).error,/编号.*不一致/)
+  s.storage[jobKey].receiptId=id
+  delete s.storage[draftKey]
+  assert.match((await runJob({confirmedNoDraft:true})).error,/未确认保存/)
+  assert.equal(s.creates,1)
+  assert.equal(s.reads,before)
+})
+
+test('A previously lost Volcengine save with no ID cannot be resolved by supplying an ID from the editor',async t=>{
+  const s=setup(t)
+  s.lost=true
+  assert.match((await runJob()).error,/未确认保存/)
+  const checked=await runJob({verifyOnly:true,receiptId:id})
+  assert.match(checked.error,/未确认保存/)
+  assert.equal(checked.hasDraftId,undefined)
+  assert.equal(s.reads,0)
+  assert.equal(s.creates,1)
+})
+
+test('Volcengine encodes Markdown image punctuation after resolving a link and survives a signed URL refresh',async t=>{
+  const s=setup(t)
+  s.links=key=>({main_url:cdn+key+'~tplv-image.image?sizes=1|2&copy;=3&sign=old'})
+  assert.deepEqual(await s.run(),{url})
+  assert.equal(s.saved.content.split('sizes=1%7C2&amp;copy;=3&sign=old').length,3)
+  assert.equal(s.creates,1)
+  assert.deepEqual(await s.run({verifyOnly:true}),{url})
+  assert.equal(s.creates,1)
 })
