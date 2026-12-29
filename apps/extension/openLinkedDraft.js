@@ -6,11 +6,12 @@ import {readCtoBlock} from './ctoAccess.mjs'
 import {onEditorOpen} from './draftExcerpt.js'
 import {openMediaDraft} from './mediaDraft.js'
 import {openGoogleForum} from './googleForum.js'
+import {openCommunityPost} from './communityPost.js'
 import {openMicrosoftForum} from './microsoftForum.js'
-import {draftLink} from './draftLinks.mjs'
+import {draftLink,redditDraftPage} from './draftLinks.mjs'
 
 export async function openLinkedDraft(platform, address, windowId, title, excerpt, review) {
-  if(platform==='yuque'||platform==='feishu'||platform==='notion'){
+  if(platform==='dingtalk'||platform==='tencentdocs'||platform==='yuque'||platform==='feishu'||platform==='notion'){
     const url=checkedDocumentLink(platform,address)
     await editTab(()=>chrome.tabs.create({windowId,url,active:true}))
     return {opened:true}
@@ -22,6 +23,13 @@ export async function openLinkedDraft(platform, address, windowId, title, excerp
   }
   const expected=draftLink(platform,address)
   if(platform==='sohu'||platform==='netease')return openMediaDraft(platform,expected,windowId,title,excerpt,review)
+  if(platform==='reddit'&&expected.direct){
+    const url=redditDraftPage(expected.url.split('#')[0])
+    if(!url)throw Error('帖子草稿地址无效')
+    await editTab(()=>chrome.tabs.create({windowId,url,active:true}))
+    return {opened:true}
+  }
+  if(platform==='reddit'||platform==='stackoverflow')return openCommunityPost(platform,expected.id,title,windowId)
   if(platform==='googledev')return openGoogleForum(expected.id,windowId)
   if(platform==='microsoft')return openMicrosoftForum(expected,windowId)
   // A foreground editor belongs to the user even if initialization is slow.
