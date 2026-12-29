@@ -1,7 +1,7 @@
 import {archiveLimit,storedArchive,ZipCapacityError} from './storedArchive'
-import {archiveAssets,attachmentSuffix,formats,noteAsset,packedNoteAsset,pictureBytes,readMarkdownHeader} from './markdownMetadata'
+import {archiveAssets,attachmentSuffix,formats,noteAsset,packedNoteAsset,pictureBytes,pictureMime,readMarkdownHeader} from './markdownMetadata'
 import {backupAsset as asset,backupCover as cover,backupDocument as documentName,desktopMetadata} from './markdownMetadata'
-import {articleCandidates,inspectMarkdownSource,isMarkdown,readMarkdownFile,relativeName,type ImportOptions} from './markdownImport'
+import {articleCandidates,inspectArticleFile,inspectMarkdownSource,isArticleDocument,isArticleName,readMarkdownFile,relativeName,type ImportOptions} from './markdownImport'
 import {attachmentName} from './articleFiles'
 import {linkDestination,markdownParser,renderMarkdownElement} from './markdown'
 import {hasObsidianSyntax} from './obsidianSyntax'
@@ -13,7 +13,7 @@ const packedAsset=(path:string)=>asset.test(path.split('/').slice(-2).join('/'))
 // Folder selection includes the parent directory. Normalize paths and MIME
 // types to the same shape as ZIP entries without reading large media into JS.
 function backupEntry(path:string,part:BlobPart){
-  const type=mime.get(path.split('.').at(-1)!.toLowerCase())??'application/octet-stream'
+  const type=pictureMime(path)??mime.get(path.split('.').at(-1)!.toLowerCase())??'application/octet-stream'
   const entry=new File([part],path.split('/').at(-1)!,{type})
   Object.defineProperty(entry,'webkitRelativePath',{value:path})
   return entry
@@ -103,18 +103,17 @@ export async function openArticleZip(file:File,signal:AbortSignal,progress?:(per
       continue
     }
     if(path.endsWith('/'))continue
-    if(packedAsset(path)||packedNoteAsset(root+path)||/\.(?:md|markdown|jpe?g|png|webp|bmp|gif|avif)$/i.test(path)){
+    if(packedAsset(path)||packedNoteAsset(root+path)||isArticleName(path.split('/').at(-1)!)||pictureMime(path)){
       files.push(backupEntry(root+path,data))
     }
   }
   for(const vault of vaults)files.push(backupEntry(vault+'.obsidian/.marker',''))
-  const docs=articleCandidates(files).filter(isMarkdown)
-  if(!docs.length)throw new Error('ZIP 中没有找到 .md 或 .markdown 文章，请检查所选文件。')
+  const docs=articleCandidates(files).filter(isArticleDocument)
+  if(!docs.length)throw new Error('ZIP 中没有找到 Markdown、Word（.docx）或 HTML 文章。')
   const backup=await inspectBackupFolder(files,signal)
   if(backup)return {files,selected:backup.manuscript,plan:backup}
   if(docs.length>1)return {files}
-  const {inspectFolderMarkdown}=await import('./obsidianImport')
-  const plan=await inspectFolderMarkdown(docs[0],files,new Map(),signal)
+  const plan=await inspectArticleFile(docs[0],files,signal)
   return {files,selected:docs[0],plan}
 }
 

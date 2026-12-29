@@ -347,3 +347,44 @@ test('device transfer includes a platform-only cover and strips private destinat
   assert.ok(writes.includes(copy.variants.juejin.cover))
   assert.equal(copy.variants.csdn.cover,'')
 })
+
+test('backup and restore accept raster data covers shared by a platform variant and reject active data formats',async t=>{
+  cache(t)
+  const cover='data:image/apng;name=plot.apng;base64,iVBORw0KGgo='
+  const imageArticle={...draft,cover,variants:{cnblogs:{cover},aistudio:{cover:'data:image/jpg;base64,/9j/'}}}
+  const backup=await backupLibrary([imageArticle],signal,noop)
+  const plan=await inspectLibrary(backup.blob,signal,noop)
+  assert.equal(plan.articles[0].cover,cover)
+  assert.deepEqual(plan.articles[0].variants.cnblogs.cover,cover)
+  assert.equal(plan.articles[0].variants.aistudio.cover,imageArticle.variants.aistudio.cover)
+  for(const src of ['data:image/svg+xml;base64,PHN2Zy8+','data:text/html;base64,WA==','javascript:bad()']){
+    await assert.rejects(backupLibrary([{...draft,cover:src}],signal,noop),/不完整/)
+    await assert.rejects(backupLibrary([{...draft,variants:{cnblogs:{cover:src}}}],signal,noop),/不完整/)
+  }
+})
+
+test('library backup retains escaped image and PDF anchors inside a table after remapping',async t=>{
+  cache(t)
+  const markdown=['|图片|附录|','|---|---|',
+    '|![图]('+image+'#sun\\|rise)|[章节]('+pdf+'#A&amp;copy;)|',
+    '|![图]('+image+'#图二)|[页码]('+pdf+'#page=4&amp;view=Fit)|'].join('\n')
+  const source={...draft,markdown}
+  source.body=renderDraftBody(source)
+  const {blob}=await backupLibrary([source],signal,noop)
+  const plan=await inspectLibrary(blob,signal,noop)
+  assert.equal(plan.files.size,2)
+  const {writes}=destination(t)
+  const [copy]=await restoreLibrary(plan,signal,noop)
+  const pic=writes.find(path=>path.includes('/image/'))
+  const file=writes.find(path=>path.includes('/file/'))
+  assert.match(copy.markdown,/#sun%7Crise/)
+  assert.match(copy.markdown,/#A%26copy;/)
+  for(const body of [copy.body,renderDraftBody(copy)]){
+    const root=document.createElement('template')
+    root.innerHTML=body
+    const rows=Array.from(root.content.querySelectorAll('tbody tr'))
+    assert.deepEqual(rows.map(row=>row.cells.length),[2,2])
+    assert.deepEqual(rows.map(row=>row.querySelector('img').getAttribute('src')),[pic+'#sun%7Crise',pic+'#%E5%9B%BE%E4%BA%8C'])
+    assert.deepEqual(rows.map(row=>row.querySelector('a').getAttribute('href')),[file+'#A%26copy;',file+'#page=4&view=Fit'])
+  }
+})

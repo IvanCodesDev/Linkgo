@@ -2,7 +2,7 @@ import {archiveLimit,payloadLimit as limit,storedArchive} from './storedArchive'
 import {assetFragment,assetKey,attachmentName,canRestoreFile,completeCachedFile,digest,existingFileCache,filePath,kindOf,matchesAsset,openFileCache,originalName,storeBackupAsset} from './articleFiles'
 import {cleanBody,platforms,type Draft} from './data'
 import {markdownParser} from './markdown'
-import {isObsidianNoteId} from './markdownMetadata'
+import {inlinePicture,isObsidianNoteId} from './markdownMetadata'
 import {archive} from './markdownExport'
 import {references} from './storageUsage'
 import {articleSource} from '../../extension/articleSource.js'
@@ -18,6 +18,10 @@ type Resource={path:string,type:string,digest:string,name?:string}
 type Saved=Omit<Draft,'id'|'recovered'>
 type Plan={articles:Saved[],files:Map<string,{file:File,digest:string}>}
 
+function validCover(src?:string){
+  return !src||!!filePath(src)||src==='/assets/city-walk.webp'||/^https?:\/\//i.test(src)||inlinePicture.test(src)
+}
+
 function articleCopy(value:Saved):Saved{
   if(typeof value?.title!=='string'||typeof value.body!=='string'||!Array.isArray(value.targets)||
     [value.markdown,value.excerpt,value.cover].some(v=>v!==undefined&&typeof v!=='string'))throw new Error(invalid)
@@ -25,15 +29,14 @@ function articleCopy(value:Saved):Saved{
   const article:Saved={title,body:cleanBody(value.body),markdown,excerpt,cover,
     targets:[...new Set(value.targets.filter(id=>known.has(id)))]}
   if(modified!==undefined&&Number.isSafeInteger(modified)&&Math.abs(modified)<=8.64e15)article.modified=modified
-  if(cover&&!filePath(cover)&&cover!=='/assets/city-walk.webp'&&
-    !/^(https?:\/\/|data:image\/(?:png|webp|jpe?g|gif|avif|bmp)[;,])/i.test(cover))throw new Error(invalid)
+  if(!validCover(cover))throw new Error(invalid)
   if(value.variants!==undefined){
     if(!value.variants||typeof value.variants!=='object'||Array.isArray(value.variants))throw new Error(invalid)
     article.variants={}
     for(const [id,v] of Object.entries(value.variants)){
       if(!known.has(id)||!v||typeof v!=='object'||Array.isArray(v)||
         [v.title,v.excerpt,v.cover].some(field=>field!==undefined&&typeof field!=='string')||
-        v.cover&&!filePath(v.cover)&&v.cover!=='/assets/city-walk.webp'&&!/^https?:\/\//i.test(v.cover))throw new Error(invalid)
+        !validCover(v.cover))throw new Error(invalid)
       article.variants[id]={title:v.title,excerpt:v.excerpt,cover:v.cover}
     }
   }
@@ -187,9 +190,9 @@ export async function repairFromBackup(backup:Blob,missing:string[],signal:Abort
 }
 
 function remap(article:Saved,resolve:(path:string)=>string):Saved{
-  const restored=(raw:string)=>{
+  const restored=(raw:string,syntax:'url'|'markdown'='url')=>{
     const path=filePath(raw)
-    return path?resolve(path)+assetFragment(raw):raw
+    return path?resolve(path)+assetFragment(raw,syntax):raw
   }
   const draft={...article}
   if(draft.cover)draft.cover=restored(draft.cover)
@@ -226,7 +229,7 @@ function remap(article:Saved,resolve:(path:string)=>string):Saved{
       const dest=raw.replace(/^<(.+)>$/,'$1')
       // Lezer treats tables and disclosure blocks as opaque HTML. Only
       // change real media attributes, never text or fenced code examples.
-      const next=block?html(raw):restored(dest)
+      const next=block?html(raw):restored(dest,'markdown')
       if(next===(block?raw:dest))return
       if(!block&&!link&&parent?.name!=='LinkReference'){
         const bracket=parent?.name==='Autolink'?1:0

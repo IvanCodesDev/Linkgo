@@ -1,9 +1,12 @@
 import {Zip,ZipPassThrough} from 'fflate'
 import {assetFragment,canRestoreFile,completeCachedFile,digest,filePath,matchesAsset,openFileCache,originalName} from './articleFiles'
+import {blockLinks} from './htmlPictures'
 import {articleResources,unescapeText} from './editorResources'
-import {linkDestination,markdownFormulaRanges,markdownParser} from './markdown'
+import {checkConvertedMarkdown,clipboardTemplate,compactDeliveryTables,linkDestination,markdownFormulaRanges,markdownParser,openMarkdown,protectTableCells,renderMarkdown} from './markdown'
+import type {Draft} from './data'
 import {formulaIndent,isDisplay} from './formulaSyntax'
-import {archiveAssets,attachmentSuffix,formats,markdownBytes,markdownHeader,originalFormats,pictureBytes} from './markdownMetadata'
+import {archiveAssets,attachmentSuffix,formats,inlinePicture as inlineImage,markdownBytes,markdownHeader,originalFormats,pictureBytes} from './markdownMetadata'
+import {rasterType} from '../../extension/imageMetadata.mjs'
 import {payloadLimit} from './storedArchive'
 
 type Snapshot={title:string,source:string,excerpt?:string,cover?:string,images:Map<string,string>}
@@ -15,7 +18,6 @@ const aliases:Record<string,string>={
 const tooLarge='导出文件超过 256 MB，请拆分稿件后再试。'
 class CapacityError extends Error{}
 const sample='/assets/city-walk.webp'
-const inlineImage=/^data:image\/(?:png|jpe?g|gif|webp|avif|bmp)[;,]/i
 
 export function safeName(title:string){
   const clean=Array.from(title.replace(/[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]/g,'_')).slice(0,60).join('').trim().replace(/[. ]+$/,'')
@@ -23,7 +25,7 @@ export function safeName(title:string){
   return clean||'未命名文章'
 }
 
-function fileReader(){
+export function archiveFileReader(){
   let cache:ReturnType<typeof openFileCache>|undefined
   return async (src:string,signal:AbortSignal,remaining=payloadLimit)=>{
     // Never send requests to a URL supplied by a pasted article.
@@ -37,7 +39,7 @@ function fileReader(){
     if(blob.size>remaining)throw new CapacityError(tooLarge)
     if(local&&!completeCachedFile(response,blob))throw new Error('本地文件不完整')
     const name=local?.startsWith('/_linkgo/files/file/')?originalName(response):undefined
-    if(canRestoreFile(src)&&!await matchesAsset(src,blob.type,name,await digest(blob,signal),signal)){
+    if(local&&canRestoreFile(local)&&!await matchesAsset(local,blob.type,name,await digest(blob,signal),signal)){
       throw new Error('文件校验失败')
     }
     return name?new File([blob],name,{type:blob.type}):blob
@@ -121,13 +123,29 @@ function portableMath(source:string,tree:ReturnType<typeof markdownParser.parse>
   return cursor?parts.join('')+source.slice(cursor):source
 }
 
-type NoteOutput={folder:string,files:Map<string,Blob>,picture:(src:string,signal:AbortSignal)=>Promise<Blob>,legacyFiles?:boolean}
-export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progress:Progress,read=fileReader(),note?:NoteOutput){
-  signal.throwIfAborted()
+type NoteOutput={folder:string,files:Map<string,Blob>,picture:(src:string,signal:AbortSignal)=>Promise<Blob>,legacyFiles?:boolean,originalImageNames?:boolean}
+// Keep recovery of older vault plans byte-compatible. New notes and the
+// preflight always use the same compact, position-checked tables.
+export function noteSource(article:Draft,pipeTables=true):Snapshot{
+  const source=openMarkdown(article)
+  if(pipeTables){
+    const compact=compactDeliveryTables(source.source)
+    if(compact!==source.source){
+      checkConvertedMarkdown(clipboardTemplate(renderMarkdown(source.source,new Map())).content,compact)
+      source.source=compact
+    }
+  }
+  return {...source,title:article.title,excerpt:article.excerpt,cover:article.cover}
+}
+
+// Parse references and reject unsupported paths before opening the vault,
+// fetching remote media or allocating a ZIP archive.
+function planExport(snapshot:Snapshot,note:boolean){
   const {cover,images}=snapshot
   if(!snapshot.source.trim())throw new Error('请先填写正文。')
-  const original=markdownParser.parse(snapshot.source)
-  const source=portableMath(snapshot.source,original)
+  const protectedSource=protectTableCells(snapshot.source)
+  const original=markdownParser.parse(protectedSource)
+  const source=portableMath(protectedSource,original)
   const title=snapshot.title.trim()
   // Hidden entries are intentionally ignored during ZIP import. Keep the
   // original spelling (for example .NET) in the heading, not the filename.
@@ -151,9 +169,12 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       throw new Error('「'+label.slice(0,50)+'」缺少可导出的本地文件，请重新选择。')
     }
   }
-  const tree=source===snapshot.source?original:markdownParser.parse(source)
-  const resources=articleResources(source,tree)
-  const embedded=resources.filter(item=>item.html&&item.address)
+  const tree=source===protectedSource?original:markdownParser.parse(source)
+  const resources=articleResources(source,tree,{expandLinks:true})
+  const embedded:{from:number,to:number,url:string}[]=[]
+  const pictures=resources.filter(item=>item.html&&item.address)
+  const linkedImages=new Set(resources.filter(item=>item.kind==='image'&&(item.html||item.markup.startsWith('!')))
+    .map(item=>resolve(item.url)))
   let pos=0
   const standalone=new Map<number,{from:number,to:number,url:string}>()
   tree.iterate({enter(node){
@@ -167,13 +188,19 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       return
     }
     if(node.name!=='HTMLBlock'&&node.name!=='HTMLTag')return
-    // Check all local references except the exact image attributes that
-    // will be rewritten below. Other HTML links still cannot be exported.
+    // Include only links to an image already in the document. An HTML
+    // link on its own must never add a private local file to the archive.
+    const ranges=blockLinks(source,node).filter(link=>filePath(link.href)&&linkedImages.has(resolve(link.href)))
+      .map(({from,to,href})=>({from,to,url:href}))
+    while(pos<pictures.length&&pictures[pos].from<node.to){
+      const item=pictures[pos++]
+      ranges.push({from:item.from+item.address!.from,to:item.from+item.address!.to,url:item.url})
+    }
     let start=node.from,html=''
-    while(pos<embedded.length&&embedded[pos].from<node.to){
-      const item=embedded[pos++]
-      html+=source.slice(start,item.from+item.address!.from)
-      start=item.from+item.address!.to
+    for(const range of ranges.sort((a,b)=>a.from-b.from)){
+      html+=source.slice(start,range.from)
+      start=range.to
+      embedded.push(range)
     }
     html+=source.slice(start,node.to)
     if(/\b(?:src|href)\s*=\s*["']?(?:\/_linkgo\/|linkgo-image\/|blob:|\/assets\/city-walk\.webp)/i.test(html)||
@@ -184,6 +211,17 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   for(const item of resources)collect(item.url,item.label||'正文图片')
   for(const {url} of standalone.values())collect(url,'正文附件')
   if(cover)collect(cover,'封面')
+  return {source,title,base,resolve,coverSrc,assets,tree,embedded,standalone,images}
+}
+
+export function inspectNote(article:Draft){
+  const {tree,assets}=planExport(noteSource(article),true)
+  return {tree,files:assets.size}
+}
+
+export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progress:Progress,read=archiveFileReader(),note?:NoteOutput){
+  signal.throwIfAborted()
+  const {source,title,base,resolve,coverSrc,assets,tree,embedded,standalone,images}=planExport(snapshot,!!note)
   const warnings:string[]=[]
   const zip=assets.size&&!note?archive(signal):undefined
   let remaining=payloadLimit
@@ -194,19 +232,23 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       const index=paths.size+1
       progress('正在导出文件 '+index+' / '+assets.size)
       const remote=note&&/^https:\/\//i.test(src)
-      const blob=await (remote?note.picture(src,signal):read(src,signal,remaining)).catch(reason=>{
+      let blob=await (remote?note.picture(src,signal):read(src,signal,remaining)).catch(reason=>{
         if(reason instanceof CapacityError)throw reason
         return undefined
       })
       signal.throwIfAborted()
       if(!blob?.size)throw new Error('无法读取「'+label.slice(0,50)+'」，请补回原文件后再导出。')
-      const type=blob.type.split(';')[0]
       remaining-=blob.size
       if(remaining<0)throw new CapacityError(tooLarge)
       const image=remote||src===coverSrc||src.startsWith('/_linkgo/files/image/')||src===sample||inlineImage.test(src)
+      // Old vault reservations include the former suffix in both hashes.
+      // Recover them verbatim. New archives follow the actual image bytes.
+      const type=image&&!note?.originalImageNames&&!note?.legacyFiles?await rasterType(blob):blob.type.split(';')[0]
+      signal.throwIfAborted()
       if(image&&(!type.startsWith('image/')||!formats[type])){
         throw new Error('「'+label.slice(0,50)+'」的图片格式暂不支持导出。')
       }
+      if(image&&blob.type!==type)blob=blob.slice(0,blob.size,type)
       if(image&&blob.size>pictureBytes&&!warnings.length)warnings.push('单张图片超过 24 MB')
       const stem=src===coverSrc?'cover':'file-'+index
       const name=(note?note.folder+'/':src===coverSrc?'':'assets/')+stem+'.'+extension(blob,label,note?.legacyFiles)
@@ -229,12 +271,14 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
     parts.push('---\n\n')
   }else parts.push(markdownHeader(snapshot.excerpt,!title))
   if(title&&!note)parts.push('# '+heading+'\n\n')
-  pos=0
-  function outputPath(url:string){
+  let pos=0
+  function outputPath(url:string,markup?:string){
     const path=paths.get(resolve(url))
     if(!path)return
     const original=images.get(url)??url
-    return !note?.legacyFiles&&filePath(original)?path+assetFragment(original):path
+    if(note?.legacyFiles||!filePath(original))return path
+    if(note?.originalImageNames)return path+assetFragment(original,'v2')
+    return path+(markup&&original===url?assetFragment(markup,'markdown'):assetFragment(original))
   }
   if(paths.size)tree.iterate({enter(node){
     if(node.name==='HTMLBlock'){
@@ -242,8 +286,8 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
         const item=embedded[pos++]
         const path=outputPath(item.url)
         if(!path)continue
-        parts.push(source.slice(cursor,item.from+item.address!.from),path)
-        cursor=item.from+item.address!.to
+        parts.push(source.slice(cursor,item.from),path)
+        cursor=item.to
       }
       return false
     }
@@ -251,7 +295,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
     const url=source.slice(node.from,node.to).replace(/^<(.+)>$/,'$1')
     const parent=node.node.parent
     if((parent?.name==='Image'||parent?.name==='Link')&&linkDestination(parent)?.from!==node.from)return
-    const path=outputPath(unescapeText(url))
+    const path=outputPath(unescapeText(url),url)
     if(!path)return
     const bare=standalone.get(node.from)
     if(bare){
