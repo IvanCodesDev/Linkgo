@@ -239,3 +239,159 @@ test('Notion readback failures retain the exact page ID and recover without a se
   assert.deepEqual((await deliveryStatus(message,origin)).result,{url})
   assert.equal(calls.filter(([m])=>m!=='GET').length,1)
 })
+
+const blockText=b=>b[b.type].rich_text.map(r=>r.text?.content??r.equation.expression).join('')
+
+test('Notion keeps quoted paragraphs, non-one numbering, nested checklists, code and follow-up paragraphs in their parent',()=>{
+  const html='<blockquote>\n<p>甲</p>\n<p>乙</p>\n</blockquote>\n'+
+    '<ol start="3"><li><p>导航 <strong>粗体</strong></p>\n<ul><li><span class="md-check">☑</span> 完成</li>'+
+    '<li>复习 $x_i$<ol start="7"><li>下一层</li></ol></li></ul><p>补充说明</p></li>'+
+    '<li>末项</li></ol><ol><li>例题<pre>print(1)</pre></li><li>练习</li></ol>'
+  const result=blocks(html)
+  assert.deepEqual(result.map(b=>b.type),['quote','quote','paragraph','paragraph','numbered_list_item','numbered_list_item'])
+  assert.deepEqual(result.map(blockText),['甲','乙','3. 导航 粗体','4. 末项','例题','练习'])
+  assert.equal(result[2].paragraph.rich_text.at(-1).annotations.bold,true)
+  const children=result[2].paragraph.children
+  assert.deepEqual(children.map(b=>b.type),['to_do','bulleted_list_item','paragraph','paragraph'])
+  assert.equal(children[0].to_do.checked,true)
+  assert.equal(blockText(children[0]).trim(),'完成')
+  assert.equal(children[1].bulleted_list_item.rich_text.at(-1).equation.expression,'x_i')
+  assert.equal(blockText(children[2]),'　7. 下一层')
+  assert.equal(blockText(children[3]),'补充说明')
+  assert.equal(result[4].numbered_list_item.children[0].type,'code')
+  const legacy=notionBlocks(JSDOM.fragment(html),false)
+  assert.equal(legacy[1].type,'paragraph')
+  assert.ok(!legacy.some(b=>b[b.type].children))
+  assert.equal(legacy[2].type,'numbered_list_item')
+})
+
+test('Notion preserves numbering around resets and bounds long sublists without dropping an item',()=>{
+  const numbered=blocks('<ol start="0"><li>零</li><li value="9">九</li><li>十</li></ol>')
+  assert.deepEqual(numbered.map(blockText),['0. 零','9. 九','10. 十'])
+  const many=blocks('<ul><li>外层<ul>'+Array.from({length:110},(_,i)=>'<li>步骤 '+i+'</li>').join('')+'</ul></li></ul>')
+  assert.deepEqual(many.map(blockText).slice(0,3),['外层','　• 步骤 0','　• 步骤 1'])
+  assert.equal(blockText(many.at(-1)),'　• 步骤 109')
+  assert.equal(many.length,111)
+  const compound=blocks('<ul><li>父<ul>'+'<li>内容</li>'.repeat(100)+'</ul></li></ul>')[0]
+  assert.equal(compound.bulleted_list_item.children.length,100)
+  assert.deepEqual(batches(Array(10).fill(compound)).map(g=>g.length),[9,1])
+})
+
+test('Notion writes a nested image once and checks children, edits and extra blocks on read-only retries',async t=>{
+  const child='a'.repeat(32)
+  const stored={type:'file',file:{url:'https://example.org/test.png'}}
+  const draft={...message,cover:'pic',images:[{source:'data:image/png;base64,iVBORw0KGgo=',marker:'pic'}],
+    blocks:blocks('<ul><li>阶段一<ul><li>子标题</li></ul><img src="pic" alt="配图"></li><li>阶段二</li></ul>')}
+  let parent,parts
+  const calls=setup(t,(path,data)=>{
+    if(path==='file_uploads')return {id}
+    if(path==='file_uploads/'+compact+'/send')return {id,status:'uploaded'}
+    if(path==='pages'){
+      parent=data.children
+      assert.equal(parent.length,2)
+      parts=parent[0].bulleted_list_item.children
+      delete parent[0].bulleted_list_item.children
+      assert.equal(parts[1].image.file_upload.id,id)
+      Object.assign(parts[1].image,stored)
+      Object.assign(parent[0],{has_children:true,id:child})
+      return {id}
+    }
+    if(path==='pages/'+compact)return {id,parent:{type:'workspace'},cover:stored,properties:{title:{title:[{plain_text:'校对'}]}}}
+    if(path==='blocks/'+compact+'/children')return {results:parent}
+    if(path==='blocks/'+child+'/children')return {results:parts}
+    assert.fail(path)
+  })
+  await saveConnection('private-test-token','')
+  const receipt=await notionDraft(draft,()=>{},async got=>assert.equal(got,compact))
+  assert.deepEqual(receipt,{url})
+  assert.equal(draft.blocks[0].bulleted_list_item.children[1].image.marker,'pic')
+  const check=()=>notionDraft({...draft,verifyOnly:true,receiptId:compact,images:[]},()=>{},()=>{})
+  assert.deepEqual(await check(),{url})
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  parts[0].bulleted_list_item.rich_text[0].text.content='变化'
+  await assert.rejects(check(),/第 1 个内容块.*子项.*文字不符/)
+  parts[0].bulleted_list_item.rich_text[0].text.content='子标题'
+  parent[1].has_children=true
+  await assert.rejects(check(),/第 2 个内容块.*子项/)
+  assert.equal(calls.filter(([m,p])=>m==='POST'&&p==='pages').length,1)
+  assert.equal(calls.filter(([m,p])=>m==='POST'&&p==='file_uploads').length,1)
+  assert.equal(calls.filter(([m])=>m==='PATCH').length,0)
+})
+
+test('Notion sizes long Unicode code, paragraphs and quotes by encoded bytes without changing the original',()=>{
+  const code=('  print("路径 ── 测试🌿")\n').repeat(15500)
+  const long='中文测试🌿'.repeat(29000)
+  const out=blocks('<pre><code class="language-py">'+code+'</code></pre><p>'+long+'</p><blockquote>'+long+'</blockquote>')
+  const groups=batches(out)
+  assert.ok(out.length>=6)
+  assert.ok(groups.length>1)
+  for(const group of groups)assert.ok(Buffer.byteLength(JSON.stringify({children:group}))<=440100)
+  for(const [kind,value] of [['code',code],['paragraph',long],['quote',long]]){
+    const parts=out.filter(b=>b.type===kind)
+    assert.ok(parts.length>=2,kind)
+    assert.equal(parts.map(blockText).join('')===value,true)
+    for(const part of parts){
+      assert.ok(part[kind].rich_text.length<=100)
+      assert.ok(part[kind].rich_text.every(r=>r.text.content.length<=2000&&!/[\uD800-\uDBFF]$/.test(r.text.content)))
+      if(kind==='code'){
+        assert.equal(part.code.language,'python')
+        assert.ok(blockText(part).endsWith('\n'))
+      }
+    }
+  }
+})
+
+test('Notion splits oversized tables between rows, keeps the header once and validates every nested block',()=>{
+  const data=Array.from({length:80},(_,i)=>i+'甲'.repeat(2200))
+  const table='<table><thead><tr><th>序号</th></tr></thead><tbody>'+data.map(label=>'<tr><td>'+label+'</td></tr>').join('')+'</tbody></table>'
+  const out=blocks(table)
+  assert.ok(out.length>1)
+  assert.deepEqual(out.map(b=>b.table.has_column_header),[true,false])
+  assert.deepEqual(out.flatMap(b=>b.table.children.map(row=>row.table_row.cells[0].map(r=>r.text.content).join(''))),['序号',...data])
+  assert.ok(batches(out).length>=2)
+  const list=blocks('<ol start="4"><li>正文<pre>'+data.join('\n')+'</pre></li><li>末项</li></ol>')
+  assert.doesNotThrow(()=>batches(list))
+  assert.equal(blockText(list[0]),'4. 正文')
+  assert.equal(blockText(list.at(-1)),'5. 末项')
+  assert.equal(list.filter(b=>b.type==='code').map(blockText).join('')===data.join('\n'),true)
+})
+
+test('Notion checks indivisible rows before upload and identifies the offending row',()=>{
+  const row='<td>'+'例'.repeat(80000)+'</td>'
+  assert.throws(()=>blocks('<table><tr><th>甲</th><th>乙</th></tr><tr>'+row+row+'</tr></table>'),/Notion 表格第 2 行/)
+})
+
+test('Notion keeps intentional inline spaces, nested parent bullets and numbering in a table',()=>{
+  const out=blocks('<p>First<span> </span><em>last</em> <u> </u>word</p>'+
+    '<ul><li><ul><li>子项</li></ul></li></ul>'+
+    '<table><tr><td><ol reversed start="6"><li>甲</li><li value="4">乙</li><li>丙</li></ol></td></tr></table>')
+  assert.equal(blockText(out[0]),'First last  word')
+  assert.equal(blockText(out[1]),'')
+  assert.equal(blockText(out[1].bulleted_list_item.children[0]),'子项')
+  assert.equal(out[2].table.children[0].table_row.cells[0].map(v=>v.text.content).join(''),'6. 甲\n4. 乙\n3. 丙')
+})
+
+test('Notion validates full size before sending even one picture from an older client',async t=>{
+  const calls=setup(t,()=>{throw Error('unexpected request')})
+  await saveConnection('private-test-token','')
+  const draft={...message,images:[{marker:'pic',source:'data:image/png;base64,iVBORw0KGgo='}],
+    blocks:[...blocks('<p><img src="pic"></p>'),{type:'code',code:{rich_text:[{type:'text',text:{content:'列'.repeat(150000)}}]}}]}
+  await assert.rejects(notionDraft(draft,()=>{},async()=>{}),/过大/)
+  assert.deepEqual(calls.filter(([,p])=>p!=='users/me'),[])
+})
+
+test('Notion combines an over-fragmented cell without merging links, styles or adjacent equations',()=>{
+  const repeated='<strong>甲</strong>'.repeat(101)
+  const cell='<a href="https://example.org/a">'+repeated+'</a><em>乙</em>$x$$y$'+
+    '<a href="https://example.org/b">'+repeated+'</a>'
+  const [grid]=blocks('<table><tr><td>'+cell+'</td></tr></table>')
+  const [runs]=grid.table.children[0].table_row.cells
+  assert.equal(runs.length,5)
+  assert.equal(runs[0].text.content,'甲'.repeat(101))
+  assert.ok(runs[0].annotations.bold)
+  assert.ok(runs[1].annotations.italic)
+  assert.equal(runs[0].text.link.url,'https://example.org/a')
+  assert.equal(runs[4].text.link.url,'https://example.org/b')
+  assert.deepEqual(runs.slice(2,4).map(r=>r.equation.expression),['x','y'])
+  assert.throws(()=>blocks('<table><tr><td>'+'<i>乙</i><b>丙</b>'.repeat(51)+'</td></tr></table>'),/单元格/)
+})

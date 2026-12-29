@@ -1,13 +1,15 @@
-import {filePath} from './articleFiles'
+import {filePath,markdownFileAddress,pictureInput} from './articleFiles'
 import {articleAnchorId} from './articleAnchors'
 import {hasPasteDefinitions} from './editorImports'
-import {pictureGroupEnds} from './htmlPictures'
+import {clipboardPictureTag,markdownImageTags} from './markdownImageTags'
+export {clipboardPictureTag} from './markdownImageTags'
 import {normalizeClipboardMath} from './clipboardMath'
 import {restoreClipboardTableStructure} from './clipboardTables'
+import {hiddenCandidates,removeHiddenContent} from './visibleContent'
 import {restoreClipboardLists} from './clipboardLists'
-import {convertObsidian} from './obsidianSyntax'
-import {clipboardImages,temporaryImageLink,type RemoteImages} from './clipboardImages'
-import {assetMarker,clipboardImageFields,clipboardImageSource,clipboardTemplate,markdownParser,pastedMarkdown,pictureLabel,renderMarkdownElement,replacePictures,responsiveSources,sourceEditorSelection,sourcePictures} from './markdown'
+import {convertObsidian,isObsidianPaste} from './obsidianSyntax'
+import {clipboardImages,clipboardPath,clipboardPictureFiles,privatePictureKey,temporaryImageLink,type RemoteImages} from './clipboardImages'
+import {clipboardImageFields,clipboardImageSource,clipboardTemplate,markdownParser,pastedMarkdown,protectTableCells,renderMarkdownElement,replacePictures,responsiveSources,sourceEditorSelection,sourcePictures} from './markdown'
 
 function retag(node:Element,tag:string){
   const next=document.createElement(tag)
@@ -282,7 +284,7 @@ function urls(image:HTMLImageElement,base?:string){
   // anchor. Never treat a chapter link or a gallery link as an image.
   const link=image.closest('a[href]')
   const full=link?.getAttribute('href')?.trim()
-  if(link&&full&&/\.(?:png|jpe?g|gif|webp|avif|bmp)$/i.test(full.split(/[?#]/,1)[0])&&
+  if(link&&full&&/\.(?:a?png|jpe?g|jfif|gif|webp|avif|bmp)$/i.test(full.split(/[?#]/,1)[0])&&
     !link.textContent?.trim()&&link.querySelectorAll('img').length===1)sources.push(full)
   const values=new Set<string>()
   for(const src of sources){
@@ -306,13 +308,21 @@ function urls(image:HTMLImageElement,base?:string){
   return real.length>4?[...real.slice(0,3),real[real.length-1]]:real
 }
 
-function prepareImages(root:DocumentFragment|HTMLImageElement[],base?:string){
+function prepareImages(root:DocumentFragment|HTMLImageElement[],base?:string,privateKeys=new Set<string>()){
   const remote:RemoteImages=new Map()
+  const locations=new Map<string,number>()
   for(const image of Array.isArray(root)?root:root.querySelectorAll('img')){
     if(image.closest('pre,code'))continue
     const original=image.getAttribute('src')?.trim()||''
     const local=filePath(original)
     const candidates=local?[]:urls(image,base)
+    if(!local)for(const value of [original,...candidates]){
+      const key=privatePictureKey(value,base)
+      if(key)privateKeys.add(key)
+    }
+    const link=image.closest('a[href]')
+    if(link&&!base&&!local&&original&&!link.textContent?.trim()&&link.querySelectorAll('img').length===1&&
+      temporaryImageLink(link.getAttribute('href')!.trim(),[original]))link.removeAttribute('href')
     for(const name of [...clipboardImageFields,'srcset','data-srcset'])image.removeAttribute(name)
     if(local){
       image.setAttribute('src',local)
@@ -324,96 +334,34 @@ function prepareImages(root:DocumentFragment|HTMLImageElement[],base?:string){
     // CDN thumbnail. Pair files by the original name, even when lazy URLs
     // are available. The download list still contains only validated URLs.
     const desktop=/^(?:blob:|cid:|file:)/i.test(original)
-    const fallback=original?'cid:'+original.split('/').at(-1):''
-    image.setAttribute('src',desktop?original:candidates[0]??fallback)
+    let src=desktop?original:candidates[0]
+    if(original&&(!src||/^file:/i.test(original))){
+      // Retain the identity of the whole local path until pairing is
+      // complete. An incomplete clipboard must not assign a.png to both
+      // east/a.png and west/a.png. Never expose the directory in a CID.
+      const key=clipboardPath(original)
+      if(!locations.has(key))locations.set(key,locations.size)
+      const name=key.split('/').at(-1)!
+      src='cid:'+name+'@linkgo-local-'+locations.get(key)
+    }
+    image.setAttribute('src',src||'')
   }
   // Keep only the validated candidates. Re-reading SOURCE during file
   // pairing would replace a CID or local placeholder with a rejected URL.
-  if(!Array.isArray(root))for(const source of root.querySelectorAll('picture > source'))source.remove()
-  return remote
-}
-
-// A standalone <img> starts a CommonMark HTML block up to the next blank
-// line. Reparse just those runs so following Markdown and fences survive.
-const inlineParser=markdownParser.configure({remove:['HTMLBlock']})
-export const clipboardPictureTag=/<(?:img|picture)[\s>]/i
-function markdownImageTags(source:string,base?:string){
-  const originals=new Map<string,HTMLImageElement>()
-  if(!clipboardPictureTag.test(source))return {source,originals}
-  const ends=pictureGroupEnds(source)
-  const parts:string[]=[]
-  let cursor=0,skipUntil=0
-  function capture(image:HTMLImageElement){
-    // Keep lazy URLs and clipboard metadata only on the inert element.
-    // The resulting Markdown contains just a literal caption and src.
-    const marker=assetMarker()
-    originals.set(marker,image)
-    return '!['+pictureLabel(image.alt)+']('+marker+')'
-  }
-  function group(from:number,to:number){
-    const raw=source.slice(from,to)
-    if(!clipboardPictureTag.test(raw)||/<!--|!\[|\x60|~{3}/.test(raw))return false
-    const fragment=clipboardTemplate(raw)
-    const root=fragment.content
-    if(root.querySelector(':not(a,figure,picture,source,img,figcaption,p,div,center,span,br,b,strong,em,i,u,del,s,sub,sup,mark,code),code img,code picture'))return false
-    normalize(root)
-    const images=Array.from(root.querySelectorAll('img'))
-    if(!images.length)return false
-    // Convert captions and links through the rich paste path. Keep the
-    // original picture/source trees intact until URL selection is done.
-    const token=assetMarker()
-    const copy=clipboardTemplate('')
-    copy.content.append(root.cloneNode(true))
-    for(const [i,image] of copy.content.querySelectorAll('img').entries()){
-      image.replaceWith(token+i+'Z')
+  if(!Array.isArray(root)){
+    for(const source of root.querySelectorAll('picture > source'))source.remove()
+    if(privateKeys.size)for(const link of root.querySelectorAll('a[href]')){
+      if(link.closest('code,pre'))continue
+      if(privateKeys.has(privatePictureKey(link.getAttribute('href')!.trim(),base)))link.removeAttribute('href')
     }
-    const text=pastedMarkdown(copy,base,undefined,true)
-    let count=0
-    const converted=text.replace(new RegExp(token+'(\\d+)Z','g'),(_,i)=>{
-      if(Number(i)!==count)throw Error('图组中的图片顺序发生变化，请检查原图和图注。')
-      return capture(images[count++])
-    })
-    if(count!==images.length)throw Error('图组中的图片未能完整还原，请检查原图和图注。')
-    parts.push(source.slice(cursor,from),converted)
-    cursor=to
-    return true
   }
-  function scan(text:string,offset:number,inline:boolean){
-    const parser=inline?inlineParser:markdownParser
-    parser.parse(text).iterate({enter(node){
-      const {name,from,to}=node
-      if(name==='Image'||name==='LinkReference')return false
-      if(name!=='HTMLTag'&&name!=='HTMLBlock')return
-      if(name==='HTMLBlock'){
-        if(!inline&&/^<(?:a|figure|picture|center|p|div|img)[\s>]/i.test(text.slice(from,from+10)))
-          scan(text.slice(from,to),offset+from,true)
-        return false
-      }
-      const start=offset+from
-      if(start<cursor||start<skipUntil)return false
-      const end=ends.get(start)
-      if(end&&/^<(?:pre|code|script|style|textarea|template|samp)[\s>]/i.test(text.slice(from,from+11))){
-        skipUntil=end
-        return false
-      }
-      if(end&&group(start,end))return false
-      if(!/^<img\s/i.test(text.slice(from,from+5)))return false
-      const image=clipboardTemplate(text.slice(from,to)).content.querySelector('img')
-      if(image){
-        parts.push(source.slice(cursor,start),capture(image))
-        cursor=offset+to
-      }
-      return false
-    }})
-  }
-  scan(source,0,false)
-  return {source:cursor?parts.join('')+source.slice(cursor):source,originals}
+  return remote
 }
 
 // Keep Markdown source exact apart from image tags and destinations.
 function markdownPaste(source:string,files:File[],base?:string){
   if(!source.includes('![')&&!clipboardPictureTag.test(source))return
-  const {source:markdown,originals}=markdownImageTags(source,base)
+  const {source:markdown,originals}=markdownImageTags(source,base,normalize)
   const fragment=document.createElement('template')
   const preview=Array.from(renderMarkdownElement(markdown,new Map()).querySelectorAll('img'))
   const images=preview.map(image=>originals.get(image.getAttribute('src')!)??image)
@@ -422,23 +370,59 @@ function markdownPaste(source:string,files:File[],base?:string){
   const rendered=new Set(images)
   if(plan.pictures.length!==images.length||Array.from(originals.values()).some(image=>!rendered.has(image)))
     throw Error('图片位置与 Markdown 预览不符，请检查图片语法和引用定义。')
-  for(const [i,{address,reference,wrapper,from,to}] of plan.pictures.entries()){
+  function unwrap(i:number,link:{from:number,to:number},href:string){
+    const {from,to}=plan.pictures[i]
+    const image=images[i]
+    const candidates=urls(image,base)
+    if(!base&&image.getAttribute('src'))candidates.push(image.getAttribute('src')!)
+    if(!temporaryImageLink(href,candidates,base))return false
+    plan.obsolete.push({from:link.from,to:from},{from:to,to:link.to})
+    return true
+  }
+  for(const [i,{address,reference,wrapper}] of plan.pictures.entries()){
     const image=images[i]
     // Sanitization strips file/blob URLs. Use those names for clipboard
     // pairing only, never for fetching or inserting a desktop path.
     const range=address??(reference?plan.definitions.get(reference)?.address:undefined)
     if(!image.getAttribute('src')&&range){
-      const original=markdown.slice(range.from,range.to).replace(/^<(.+)>$/,'$1')
+      const original=markdownFileAddress(markdown.slice(range.from,range.to))
       if(/^(?:file|blob|cid):/i.test(original))image.setAttribute('src',original)
     }
     if(wrapper){
       const href=preview[i].closest('a')?.getAttribute('href')??wrapper.href
-      if(temporaryImageLink(href,urls(image,base),base)){
-        plan.obsolete.push({from:wrapper.from,to:from},{from:to,to:wrapper.to})
-      }
+      unwrap(i,wrapper,href)
     }
   }
-  const remote=prepareImages(images,base)
+  const privateKeys=new Set<string>()
+  // Collect temporary destinations before converting clipboard paths
+  // to pairing IDs. Unwrap matching captions with their formatting intact.
+  const remote=prepareImages(images,base,privateKeys)
+  const unlink=(link:{from:number,to:number,labelEnd:number})=>{
+    plan.obsolete.push({from:link.from,to:link.from+1},{from:link.labelEnd,to:link.to})
+  }
+  if(privateKeys.size)for(const link of plan.textLinks){
+    const href=markdownFileAddress(markdown.slice(link.address.from,link.address.to))
+    if(privateKeys.has(privatePictureKey(href,base)))unlink(link)
+  }
+  // A [![preview][picture]][original] wrapper may share a definition
+  // with other pictures or with text. Only delete a definition when every
+  // link using it was removed. Keep unrelated Markdown and code literal.
+  if(plan.linked.size){
+    const byStart=new Map(plan.pictures.map(({from},i)=>[from,i]))
+    for(const [id,links] of plan.linked){
+      const def=plan.definitions.get(id)
+      if(!def?.address)continue
+      const href=markdownFileAddress(markdown.slice(def.address.from,def.address.to))
+      const shared=privateKeys.has(privatePictureKey(href,base))
+      let removed=0
+      for(const link of links){
+        if(shared){unlink(link);removed++;continue}
+        const i=link.image===undefined?undefined:byStart.get(link.image)
+        if(i!==undefined&&unwrap(i,link,href))removed++
+      }
+      if(removed===links.length)plan.obsolete.push(def)
+    }
+  }
   fragment.content.append(...images)
   const serialize=()=>replacePictures(markdown,plan,images.map(image=>image.parentNode?image:{missing:image.alt}))
   return clipboardImages(fragment,files,base,remote,serialize)??(originals.size?serialize():undefined)
@@ -446,17 +430,30 @@ function markdownPaste(source:string,files:File[],base?:string){
 
 export function platformPaste(fragment:HTMLTemplateElement,plain:string,files:File[],uri?:string){
   const root=fragment.content
+  if(root.querySelector(hiddenCandidates)){
+    const keep=clipboardPictureFiles(root,files,true)
+    if(removeHiddenContent(root)){
+      files=keep()
+      // Some desktop editors copy their entire backing text in the plain
+      // alternative. Only import the visible selection in that case.
+      plain=''
+      if(!root.textContent?.trim()&&!root.querySelector('img,picture,hr,math,[data-tex],[data-latex],[data-formula],[data-block-type=image]'))
+        throw Error('选中内容已隐藏，未插入正文。')
+    }
+  }
   restoreClipboardTableStructure(root)
   restoreClipboardLists(root)
   const origin=root.querySelector('base[href]')?.getAttribute('href')||uri?.split(/\r?\n/).find(line=>/^https?:\/\//i.test(line))
   const base=origin&&/^https?:\/\//i.test(origin)?origin:undefined
+  const note=isObsidianPaste(plain)
   if(plain&&(!root.childNodes.length||sourceEditorSelection(root)||
+    note&&!root.querySelector('a,img,pre,code,table,ul,ol,blockquote')&&root.textContent?.trim()===plain.trim()||
     !root.querySelector('h1,h2,h3,h4,h5,h6,img,picture,pre,table,ol,ul,figure,blockquote,a[href],[role=heading],[data-block-type],ne-card')&&
     (/^(?: {0,3}#{1,6}[ \t]+\S|!\[[^\]]*\]\()/m.test(plain)||(clipboardPictureTag.test(plain)||hasPasteDefinitions(plain))&&!root.querySelector('code')))){
     let source=plain.replace(/\r\n?/g,'\n')
     // Some desktop apps supply only plain text plus U+FFFC object slots.
     // Do not let the editor's file-only fallback discard the whole article.
-    if(!root.childNodes.length&&source.includes('\ufffc')&&files.some(file=>file.type.startsWith('image/'))){
+    if(!root.childNodes.length&&source.includes('\ufffc')&&files.some(pictureInput)){
       const tree=markdownParser.parse(source)
       let slot=0
       source=source.replaceAll('\ufffc',(token,index)=>{
@@ -466,11 +463,16 @@ export function platformPaste(fragment:HTMLTemplateElement,plain:string,files:Fi
       })
       if(!slot)return source
     }
-    const markdown=source.includes('![[')?convertObsidian(source,path=>encodeURIComponent(path.split(/[\\/]/).at(-1)!)
-      .replaceAll('(','%28').replaceAll(')','%29')).body:source
-    return markdownPaste(markdown,files,base)??(root.childNodes.length||markdown!==source||hasPasteDefinitions(markdown)?markdown:undefined)
+    const markdown=protectTableCells(note?convertObsidian(source,path=>'./'+path.split(/[\\/]/)
+      .map(part=>encodeURIComponent(part).replaceAll('(','%28').replaceAll(')','%29')).join('/')).body:source)
+    // Pasting only a private comment must not fall back to the original
+    // text/plain or files. A vault path is never relative to a web origin.
+    if(note&&!markdown.trim())throw Error('粘贴内容只有 Obsidian 注释，未插入正文。')
+    return markdownPaste(markdown,files,note?undefined:base)??(root.childNodes.length||markdown!==source||hasPasteDefinitions(markdown)?markdown:undefined)
   }
+  const keptFiles=clipboardPictureFiles(root,files)
   normalize(root)
+  files=keptFiles()
   // A copied preview may already contain LinkGo's scoped markers. Let
   // restoreArticleAnchors assign this paste its own IDs, just like a web
   // clipping. Keep IDs stable on the separate delivery conversion path.
@@ -480,7 +482,7 @@ export function platformPaste(fragment:HTMLTemplateElement,plain:string,files:Fi
     marker.setAttribute('data-lg-target',id)
     marker.removeAttribute('data-lg-anchor')
   }
-  if(files.some(file=>file.type.startsWith('image/'))){
+  if(files.some(pictureInput)){
     // Some editors provide a file plus an object-replacement character.
     // Only pair them when every position is present.
     const nodes:Text[]=[]
@@ -490,7 +492,7 @@ export function platformPaste(fragment:HTMLTemplateElement,plain:string,files:Fi
       if(node.data.includes('\ufffc')&&!node.parentElement?.closest('pre,code'))nodes.push(node)
     }
     const count=nodes.reduce((n,node)=>n+node.data.split('\ufffc').length-1,0)
-    const pictures=files.filter(file=>file.type.startsWith('image/')).length
+    const pictures=files.filter(pictureInput).length
     if(count&&(count===pictures||count+root.querySelectorAll('img').length===pictures)){
       for(const node of nodes){
         const content=document.createDocumentFragment()

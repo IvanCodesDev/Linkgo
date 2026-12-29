@@ -1525,7 +1525,8 @@ test('opaque lazy keys are ignored in favor of the real source and cannot become
 })
 
 test('new public image hosts are constrained and temporary failures retry once without sending credentials',async t=>{
-  for(const host of ['p6-xtjj-sign.byteimg.com','nimg.ws.126.net','static.ws.126.net','q4.itc.cn','developer.qcloudimg.com','sns-web-i10.rednotecdn.com']){
+  for(const host of ['img2024.cnblogs.com','resources.modelscope.cn','ai-studio-static-online.cdn.bcebos.com',
+    'p6-xtjj-sign.byteimg.com','nimg.ws.126.net','static.ws.126.net','q4.itc.cn','developer.qcloudimg.com','sns-web-i10.rednotecdn.com']){
     assert.ok(isClipboardCdn(new URL('https://'+host+'/photo')))
     assert.ok(!isClipboardCdn(new URL('https://'+host+'.invalid/photo')))
   }
@@ -1610,4 +1611,579 @@ test('linked image recovery cannot commit late reads or swallow storage errors',
   },async()=>assert.fail('late save')),{name:'AbortError'})
   await assert.rejects(saveLinkedPictures(items,new AbortController().signal,()=>{},async()=>file,
     async()=>{throw Error('quota')}),/quota/)
+})
+
+test('accessible HTML equations retain operator spacing, accents, labels and aligned values',async()=>{
+  const {formulaBody}=await import('../../studio/src/formulaBody.ts')
+  const html='<p>预测<math><mover accent="true"><mi>y</mi><mo>^</mo></mover><mo>=</mo><mi>f</mi><mo>⁡</mo><mfenced><mi>x</mi></mfenced></math>不变。</p>'+
+    '<math display="block"><semantics><mrow><munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover>'+
+    '<mspace width="0.167em"/><mi>x</mi><mtext> 误差 &amp; 比例 5% </mtext></mrow>'+
+    '<annotation encoding="text/plain">替代文字</annotation></semantics></math>'
+  const {source,body}=await paste(html)
+  assert.doesNotMatch(source,/替代文字/)
+  assert.match(source,/\\hat\{y\}/)
+  assert.match(source,/\\sum\\limits_\{i=1\}\^\{n\}/)
+  assert.match(source,/\\text\{ 误差 \\& 比例 5\\% \}/)
+  const rendered=clipboardTemplate(formulaBody(body.innerHTML)).content
+  assert.equal(rendered.querySelectorAll('.math-inline').length,1)
+  assert.equal(rendered.querySelectorAll('.math-display').length,1)
+})
+test('a math preview image never takes the file position of a real clipboard picture',async()=>{
+  const preview='<mjx-container><img src="blob:preview"><math><mi>x</mi></math></mjx-container>'
+  for(const [images,files,expected] of [[preview+'<img src="blob:a">',['preview','a'],['a']],['<img src="blob:a">'+preview+'<img src="blob:b">',['a','preview','b'],['a','b']]]){
+    const work=platformPaste(clipboardSelection('<p>甲'+images+'乙</p>'),'',files.map(n=>new File([n],'image.png',{type:'image/png'})))
+    const read=[]
+    const {source,missing}=await work(new AbortController().signal,()=>{},async file=>{
+      read.push(await file.text())
+      return '/_linkgo/files/image/'+read.length
+    },()=>assert.fail('should keep local files'))
+    assert.equal(missing,0)
+    assert.deepEqual(read,expected)
+    assert.match(source,/\$x\$/)
+  }
+})
+
+function notionSelection(raw,order,source){
+  const block=Object.fromEntries(raw.map(value=>[value.id,{value}]))
+  const blocks=order.map((blockId,i)=>i?{blockId}:{blockId,blockSubtree:{block}})
+  const html=clipboardTemplate(source).content
+  return {html,rich:notionClipboardBlocks(JSON.stringify({blocks}),html,'space')}
+}
+function pictureBlock(id,src=''){
+  return {id,type:'image',properties:{source:[[src]],caption:[['配图 '+id]]}}
+}
+function pairs(fragment){
+  return Array.from(fragment.querySelectorAll('figure'),item=>[
+    item.querySelector('figcaption')?.textContent,item.querySelector('img')?.getAttribute('src')
+  ])
+}
+
+test('Notion image matching follows the selection tree, not record order or unselected records',()=>{
+  const selection=notionSelection([
+    pictureBlock('b'),pictureBlock('unused'),pictureBlock('a'),{id:'note',type:'quote',content:['a']}
+  ],['note','b'],'<img src="/a.png"><img src="/b.png">')
+  assert.deepEqual(pairs(selection.rich),[['配图 a','/a.png'],['配图 b','/b.png']])
+  assert.equal(selection.rich.querySelectorAll('blockquote img').length,1)
+})
+
+test('Notion image matching reserves named pictures before pairing anonymous previews',()=>{
+  const id='12345678-0000-2222-1111-123456789012'
+  const selection=notionSelection([pictureBlock('a'),pictureBlock(id)],['a',id],
+    '<figure data-block-id="'+id.replaceAll('-','')+'"><img src="/b.png"></figure><img src="/a.png">')
+  assert.deepEqual(pairs(selection.rich),[['配图 a','/a.png'],['配图 '+id,'/b.png']])
+  const repeated=notionSelection([pictureBlock('a','/same.png'),pictureBlock('b','/same.png')],['a','b'],
+    '<img data-block-id="a" src="/same.png"><img data-block-id="b" src="/same.png">')
+  assert.deepEqual(Array.from(repeated.rich.querySelectorAll('img'),img=>img.dataset.blockId),['a','b'])
+})
+
+test('Notion picture omitted by a partial clipboard tree falls back to the full HTML selection',()=>{
+  const selection=notionSelection([{id:'p',type:'text',properties:{title:[['标题']]}}],['p'],
+    '<p>标题</p><figure data-block-id="later"><img src="/later.png"><figcaption>示意图</figcaption></figure>')
+  assert.equal(selection.rich,undefined)
+  assert.equal(selection.html.querySelector('img').getAttribute('src'),'/later.png')
+})
+
+test('image response guard rejects a partial 200 and respects explicit rate limit backoff',async t=>{
+  const url='https://p6-xtjj-sign.byteimg.com/figure.png?signature=private'
+  const signal=new AbortController().signal
+  const headers={'Content-Type':'image/png'}
+  const responses=[
+    new Response('ab',{headers:{...headers,'Content-Range':'bytes 0-1/30'}}),
+    new Response('image',{headers:{'Content-Type':'image/x-png'}}),
+    new Response(null,{status:503,headers:{'Retry-After':'60'}}),
+    new Response('<html>Sign in</html>',{headers}),
+    new Response('GIF89a\u0002\u0000\u0003\u0000',{headers})
+  ]
+  t.mock.method(globalThis,'fetch',async()=>responses.shift())
+  const read=()=>fetchSourceImage(url,signal,true)
+  const first=await read()
+  assert.equal(await first.text(),'image')
+  assert.equal(first.type,'image/png')
+  await assert.rejects(read(),/稍后/)
+  assert.equal(responses.length,2)
+  await assert.rejects(read(),/图片|原图/)
+  assert.equal((await read()).type,'image/gif')
+  assert.equal(responses.length,0)
+})
+
+test('Notion reads discard partial bytes before trying the extension and stop on rate limits',async t=>{
+  const {readImage}=await import('../../studio/src/notionPaste.ts')
+  const calls=[]
+  const headers={'Content-Type':'image/png'}
+  const responses=[
+    new Response('ab',{status:206,headers}),
+    new Response('ab',{headers:{...headers,'Content-Range':'bytes 0-1/20'}}),
+    new Response('ab',{headers:{...headers,'Content-Length':'8'}}),
+    new Response(null,{status:429}),
+    new Response(null,{status:503,headers:{'retry-after':'10'}})
+  ]
+  window.chrome={runtime:{sendMessage(id,message,reply){
+    calls.push(message.type)
+    reply({data:'data:image/png;base64,aW1hZ2U='})
+  }}}
+  t.after(()=>{delete window.chrome})
+  const realFetch=globalThis.fetch
+  t.mock.method(globalThis,'fetch',async(url,options)=>url.startsWith('data:')?realFetch(url,options):responses.shift())
+  const read=(src,signal=new AbortController().signal)=>readImage(src,'id','space',signal)
+  const url='https://img.notionusercontent.com/figure.png'
+  for(const src of [url,url,'attachment:image.png']){
+    assert.equal(await (await read(src)).text(),'image')
+  }
+  assert.deepEqual(calls,Array(3).fill('importNotionImage'))
+  await assert.rejects(read(url,AbortSignal.abort()),{name:'AbortError'})
+  for(const src of [url,'attachment:image.png'])await assert.rejects(read(src),/稍后/)
+  assert.equal(calls.length,3)
+  assert.equal(responses.length,0)
+})
+
+test('image response guard cancels oversized and non-image streams without consuming them',async t=>{
+  let cancels=0,reads=0
+  const response=headers=>new Response(new ReadableStream({
+    pull(controller){reads++;controller.enqueue(new Uint8Array([1]));controller.close()},
+    cancel(){cancels++}
+  },{highWaterMark:0}),{headers})
+  const queue=[
+    response({'Content-Type':'image/png','Content-Length':String(24*1024*1024+1)}),
+    response({'Content-Type':'text/html'}),
+    response({'Content-Type':'image/png','Content-Length':'wrong'}),
+    response({'Content-Type':'image/svg+xml'})
+  ]
+  t.mock.method(globalThis,'fetch',async()=>queue.shift())
+  for(let i=0;i<4;i++)await assert.rejects(fetchSourceImage('https://mmbiz.qpic.cn/a',new AbortController().signal,true))
+  assert.equal(cancels,4)
+  assert.equal(reads,0)
+})
+
+test('private attachment cooldown cannot trigger a third request through the preview image',async t=>{
+  const {notionPaste}=await import('../../studio/src/notionPaste.ts')
+  const id='11111111-2222-3333-4444-555555555555'
+  const html='<div class="notion-image-block" data-block-id="'+id+'" data-notion-space="'+id+'">'+
+    '<img alt="示意图" src="attachment:'+id+':sample.png"></div>'
+  let requests=0,extension=0,probes=0
+  const OriginalImage=globalThis.Image
+  globalThis.Image=class{decode(){probes++;return Promise.resolve()}removeAttribute(){}}
+  window.chrome={runtime:{sendMessage(id,message,reply){extension++;reply({imageBackoff:true})}}}
+  t.after(()=>{delete window.chrome;if(OriginalImage)globalThis.Image=OriginalImage;else delete globalThis.Image})
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:++requests===1?429:403}))
+  for(let i=0;i<2;i++){
+    const paste=notionPaste({types:['text/html'],getData:key=>key==='text/html'?html:'',files:[]})
+    const result=await paste(new AbortController().signal,()=>{})
+    assert.equal(result.failed,1)
+    assert.match(result.source,/Notion 图片未导入/)
+    assert.doesNotMatch(result.source,/attachment:|app.notion.com/)
+  }
+  assert.equal(requests,2)
+  assert.equal(extension,1)
+  assert.equal(probes,0)
+})
+
+test('image response cancellation releases even a stalled body and refusals ignore range headers',async t=>{
+  let released=0,calls=0
+  const started=Promise.withResolvers()
+  const controller=new AbortController()
+  const body=new ReadableStream({
+    pull(){started.resolve()},cancel(){released++}
+  },{highWaterMark:0})
+  const replies=[new Response(body,{headers:{'content-type':'image/jpeg'}}),
+    new Response(null,{status:403,headers:{'content-range':'bytes */4'}})]
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return replies.shift()})
+  const read=signal=>fetchSourceImage('https://mmbiz.qpic.cn/stop',signal,true)
+  const pending=read(controller.signal)
+  await started.promise
+  controller.abort()
+  await assert.rejects(pending,{name:'AbortError'})
+  assert.equal(released,1)
+  assert.equal(body.locked,false)
+  await assert.rejects(read(new AbortController().signal),/无法获取原图/)
+  assert.equal(calls,2)
+})
+
+test('list boundaries keep detached captions and direct sublists in order across a number reset',async()=>{
+  const {normalizeListStarts}=await import('../../studio/src/orderedLists.ts')
+  const template=document.createElement('template')
+  template.innerHTML='<ol start="4"><li>甲</li><li value="9">乙</li>乙注<ul><li>乙子项</li></ul><li>丙</li>结语</ol>'
+  normalizeListStarts(template.content)
+  assert.equal(template.content.textContent,'甲乙乙注乙子项丙结语')
+  const ordered=[...template.content.querySelectorAll('ol')]
+  assert.deepEqual(ordered.map(list=>list.start),[4,9])
+  assert.equal(ordered[1].querySelector('ul').previousSibling.nodeValue,'乙注')
+})
+
+test('rich body numbering is normalized before unsafe or unrelated list attributes are removed',async()=>{
+  const {cleanBody,cleanBodyElement}=await import('../../studio/src/data.ts')
+  const value='<p reversed value="unused">说明</p><ol reversed><li value="6" onclick="bad()">甲</li><li>乙</li>'+
+    '<li value="10">丙<ul><li value="8">次</li></ul></li></ol><span value="wrong">末尾</span>'
+  const html=cleanBody(value)
+  assert.equal(cleanBodyElement(value).innerHTML,html)
+  assert.equal(cleanBody(html),html)
+  assert.doesNotMatch(html,/value=|reversed|onclick|bad/)
+  assert.deepEqual([...cleanBodyElement(html).querySelectorAll('ol')].map(list=>list.start),[6,5,10])
+})
+
+test('plain Markdown paste keeps adjacent figure captions separate and never downloads code illustrations',async()=>{
+  const tag='<img src="https://img.test/diagram.png" alt="计算图">'
+  const example='<img src="https://img.test/example.png">',tick=String.fromCharCode(96)
+  const left='<figure>'+tag+'<figcaption>术语 '+tick+example+tick+'</figcaption></figure>'
+  const right='<figure><a href="https://article.test/part-2">'+tag+'</a><figcaption>第二幅</figcaption></figure>'
+  const source=['## 参考图',left+right,'> '+right,'原始 '+tick+example+tick+' 保持字面值'].join('\r\n\r\n')
+  const urls=[]
+  const pasted=await paste('',source,[],async url=>{
+    urls.push(url)
+    return new File([url],'photo.png',{type:'image/png'})
+  })
+  const {body}=pasted
+  assert.deepEqual(urls,['https://img.test/diagram.png'])
+  assert.equal(pasted.missing,0)
+  assert.equal(body.querySelectorAll('img').length,3)
+  assert.equal(body.querySelectorAll('a[href="https://article.test/part-2"] img').length,2)
+  assert.deepEqual(Array.from(body.querySelectorAll('code'),c=>c.textContent),[example,example])
+  assert.equal(body.querySelector('blockquote')?.textContent.trim(),'第二幅')
+  assert.equal(body.querySelector('code')?.closest('p').querySelectorAll('img').length,0)
+  assert.doesNotMatch(pasted.source,/linkgoasset|<figure>|<figcaption>/)
+  const sent=distributionMarkdown(pasted.source,body.innerHTML)
+  assert.deepEqual(articleResources(sent).map(a=>a.line),articleResources(pasted.source).map(a=>a.line))
+})
+
+test('a single clipboard file cannot silently replace two different same-named local images',async()=>{
+  for(const [html,plain] of [
+    ['', '开头 ![[东/图.png]] 中间 ![[西/图.png]] 结尾'],
+    ['', '开头 ![甲](东/图.png) 中间 ![乙](西/图.png) 结尾'],
+    ['<p>开头 <img src="东/图.png"> 中间 <img src="西/图.png"> 结尾</p>', '']
+  ]){
+    const file=new File(['only one'],'图.png',{type:'image/png'})
+    const {source,missing,calls}=await paste(html,plain,[file])
+    assert.equal(calls,0,source)
+    assert.equal(missing,2)
+    assert.doesNotMatch(source,/东|西|linkgo|cid:|!\[\[/)
+    assert.match(source,/开头.*图片未导入.*中间.*图片未导入.*结尾/)
+  }
+})
+
+test('repeated images from two Obsidian folders are grouped by original while names, captions and order stay local',async()=>{
+  const md='甲 ![[东边/重名@2x.png|第一张]] 乙 ![[西边/重名@2x.png|第二张]] 丙 ![[东边/重名@2x.png|再次出现]]'
+  const files=['east','west'].map(bytes=>new File([bytes],'重名@2x.png',{type:'image/png'}))
+  const seen=[]
+  const work=platformPaste(clipboardSelection(''),md,files,'https://example.org/article')
+  assert.equal(typeof work,'function')
+  const {source,missing}=await work(new AbortController().signal,()=>{},async f=>{
+    seen.push(await f.text());return '/_linkgo/files/image/'+seen.length
+  },async()=>assert.fail('local notes must not request URLs'))
+  assert.equal(missing,0,source)
+  assert.deepEqual(seen,['east','west'])
+  assert.doesNotMatch(source,/东边|西边|linkgo-local|cid:|example\.org/)
+  const root=renderMarkdownElement(source,new Map())
+  assert.deepEqual(Array.from(root.querySelectorAll('img'),i=>[i.alt,i.getAttribute('src')]),[
+    ['第一张','/_linkgo/files/image/1'],['第二张','/_linkgo/files/image/2'],['再次出现','/_linkgo/files/image/1']])
+  const mixed=await paste('','![[东边/重名@2x.png]] 和 ![另一处](./东边/重名%402x.png)',files.slice(0,1))
+  assert.equal(mixed.missing,0,mixed.source)
+  assert.equal(mixed.calls,1)
+  assert.equal(mixed.body.querySelectorAll('img').length,2)
+})
+
+test('Obsidian note-only pastes keep aliases, discard comments and never resolve vault paths relative to a web page',async()=>{
+  const md='查看 [[私密目录/记录#数据|实验结果]] 和 ==关键数据==。 %%私下修改%%\n\n\x60[[原始|演示]]\x60 与 $x_i$'
+  for(const html of ['','<div>'+md+'</div>']){
+    const {source,body}=await paste(html,md)
+    assert.equal(body.querySelector('mark')?.textContent,'关键数据')
+    assert.match(source,/查看 实验结果 和/)
+    assert.doesNotMatch(source,/私密目录|私下修改|%%/)
+    assert.equal(body.querySelector('code')?.textContent,'[[原始|演示]]')
+    assert.equal(body.querySelector('.article-formula')?.textContent,'$x_i$')
+  }
+  const plain=await paste('','页首 [[资料/记录#小节]]，末段。')
+  assert.equal(plain.source,'页首 小节，末段。')
+  const remote=[]
+  const hidden=await paste('','例图 ![[私人文件夹/保密图.jpg]]',[],async url=>{remote.push(url)},'https://example.org/path')
+  assert.deepEqual(remote,[])
+  assert.equal(hidden.missing,1)
+  assert.doesNotMatch(hidden.source,/私人文件夹|保密图|example\.org|cid:/)
+  assert.throws(()=>platformPaste(clipboardSelection(''),'%%备忘 ![[隐藏.png]]%%',[]),/注释/)
+  assert.throws(()=>platformPaste(clipboardSelection(''),'正文 [[目录/链接|别名]] %%未闭合',[]),/未闭合/)
+})
+
+test('ordinary Markdown, shell examples, arrays and code do not imply a vault just because they contain two brackets',()=>{
+  for(const plain of [
+    '[[1,2],[3,4]]','${{ key }} [[ $a == b ]]','[[a]](https://example.org)','[示例](https://example.org/[[path/x]])',
+    '\x60[[保留/路径|代码]]\x60；%%n%%','~~~md\n![[示例.png]]\n~~~\n\n%%n%%','$$X = [[1,2],[3,4]]$$',
+    '同一处 [[name]] 模板变量','百分号 %%a %%b','\\[[私密/数据|文字]]'
+  ]){
+    const parsed=platformPaste(clipboardSelection(''),plain,[])
+    assert.equal(parsed??plain,plain,plain)
+  }
+})
+
+test('hidden HTML never adds hidden text or fetches an invisible image, even with a Markdown-looking plain fallback',async()=>{
+  const html='<p>首段<span hidden>删改记录<img src="https://example.org/private.png"></span>公开文字</p>'+
+    '<div style="color:red; DISPLAY: none !important">不应出现 <img src="https://example.org/track.png"></div>'+
+    '<p><span aria-hidden="true">可见图标</span><a href="https://example.org/visible">末段</a></p>'
+  const requested=[]
+  const {body,source}=await paste(html,'## 首段\n删改记录\n不应出现\n末段',[],async url=>{requested.push(url)})
+  assert.deepEqual(requested,[])
+  assert.match(body.textContent,/首段公开文字/)
+  assert.match(body.textContent,/可见图标末段/)
+  assert.doesNotMatch(source,/删改记录|不应出现|track|private|图片未导入/)
+  assert.equal(body.querySelector('a')?.getAttribute('href'),'https://example.org/visible')
+  const copy=paste('<span hidden>内部版本</span><p>公开内容</p>','## 内部版本\n\n公开内容')
+  assert.equal((await copy).source.trim(),'公开内容')
+})
+
+test('discarded hidden images reserve their own file slots before matching the visible image',async()=>{
+  const html='<p>甲<img src="blob:one"></p><span hidden>中<img src="blob:skip"></span><p>乙<img src="blob:two"></p>'
+  const files=['first','hidden','last'].map(x=>new File([x],'image.png',{type:'image/png'}))
+  const seen=[]
+  const work=platformPaste(clipboardSelection(html),'',files)
+  const {source,missing}=await work(new AbortController().signal,()=>{},async f=>{
+    const id=files.indexOf(f)+1
+    seen.push(await f.text())
+    return '/_linkgo/files/image/'+id
+  },async()=>assert.fail('desktop-only pictures'))
+  assert.deepEqual(seen.sort(),['first','last'])
+  assert.equal(missing,0)
+  assert.match(source,/甲.*image\/1.*乙.*image\/3/s)
+  assert.doesNotMatch(source,/中|image\/2|blob:/)
+  assert.throws(()=>platformPaste(clipboardSelection('<img hidden src="blob:skip">'),'隐藏图片',files.slice(0,1)),/隐藏/)
+})
+
+test('hidden math annotations of visible formulas remain usable and hidden formula copies are not duplicated',async()=>{
+  const math='<span class="katex"><span class="katex-mathml" style="display:none"><math><semantics>'+
+    '<annotation encoding="application/x-tex">\\alpha+1</annotation></semantics></math></span>'+
+    '<span aria-hidden="true" class="katex-html">alpha + 1</span></span>'
+  const {source,body}=await paste('<p>样例'+math+'</p><div hidden>'+math+'</div>')
+  assert.equal(body.querySelectorAll('.article-formula').length,1,source)
+  assert.equal(body.querySelector('.article-formula').textContent,'$\\alpha+1$')
+  assert.doesNotMatch(source,/katex-html|alpha \+ 1/)
+})
+
+test('pasting a table scopes reused pipe references without changing original or shortcut destinations',()=>{
+  const first='旧图 ![早|晚]\n\n[早|晚]: https://old.example/p.png'
+  const table='| 图 | 说明 |\n|---|---|\n| ![早\\|晚][] | 开始 |\n| ![早\\|晚] | 中间 |\n| [图解][早\\|晚] | 收尾 |\n\n[早|晚]: https://new.example/q.png'
+  const merged=joinMarkdown(first,table)
+  const el=document.createElement('template')
+  el.innerHTML=renderMarkdownElement(merged,new Map()).innerHTML
+  assert.deepEqual([...el.content.querySelectorAll('img')].map(img=>img.getAttribute('src')),[
+    'https://old.example/p.png','https://new.example/q.png','https://new.example/q.png'
+  ])
+  assert.equal(el.content.querySelector('td a')?.getAttribute('href'),'https://new.example/q.png')
+  assert.equal(el.content.querySelector('tr:last-child td:last-child')?.textContent,'收尾')
+})
+
+test('local clipboard locations match encoded names without treating different folders as one original',async()=>{
+  const picture=new File(['one'],'重名@2x+图.png',{type:'image/png'})
+  for(const [html,plain] of [
+    ['<img src="东/重名@2x+图.png"><img src="./东/重名%402x%2B图.png">',''],
+    ['','![甲](东/重名@2x+图.png) 和 ![乙](./东/重名%402x%2B图.png)'],
+    ['','![[东/重名@2x+图.png|甲]] 和 ![乙](东/重名@2x+图.png)'],
+    ['<img src="file:///C:/东/重名@2x+图.png"><img src="file:///C:/东/重名%402x%2B图.png">','']
+  ]){
+    const {source,body,missing,calls}=await paste(html,plain,[picture])
+    assert.equal(missing,0,source)
+    assert.equal(calls,1)
+    assert.deepEqual([...body.querySelectorAll('img')].map(img=>img.getAttribute('src')),Array(2).fill('/_linkgo/files/image/1'))
+    assert.doesNotMatch(source,/东|cid:|file:/)
+  }
+  const different=await paste('','![甲](东/甲/重名@2x+图.png) 和 ![乙](东%2F甲/重名%402x%2B图.png)',[picture])
+  assert.equal(different.missing,2)
+})
+
+test('paste discards only local picture destinations, keeping ordinary links and quoted Markdown examples',async()=>{
+  const picture=new File(['one'],'p.png',{type:'image/png'})
+  const local='../私人资料/p.png'
+  const example='~~~md\n[![示例](p.png)](p.png)\n~~~'
+  for(const [html,plain] of [
+    ['<a href="'+local+'"><img src="'+local+'" alt="预览"></a><a href="https://example.org/detail"><img src="'+local+'" alt="文章"></a>',''],
+    ['','[![预览]('+local+')]('+local+') [![文章]('+local+')](https://example.org/detail)\n\n'+example],
+    ['','[![预览][原图]][原图] [![文章][原图]][详情]\n\n[原图]: <'+local+'>\n[详情]: https://example.org/detail\n\n'+example],
+    ['','[![预览][图]][原图] [![文章][图]][详情]\n\n[图]: <file:///C:/私人资料/p.png>\n[原图]: <file:///C:/私人资料/p.png>\n[详情]: https://example.org/detail\n\n'+example]
+  ]){
+    const {source,body,missing,calls}=await paste(html,plain,[picture])
+    assert.equal(missing,0,source)
+    assert.equal(calls,1)
+    assert.doesNotMatch(source,/私人资料|%E7%A7%81|file:|cid:|linkgo-local/)
+    assert.deepEqual([...body.querySelectorAll('img')].map(img=>img.alt),['预览','文章'])
+    assert.deepEqual([...body.querySelectorAll('a')].map(a=>a.href),['https://example.org/detail'])
+    if(plain)assert.ok(source.includes(example))
+  }
+})
+
+test('image-only signed reference wrappers are never left in the paste, including a failed transfer',async()=>{
+  const link='https://img.test/poster.png?x-amz-signature=SECRET'
+  const input='[![海报][大图]][大图] 和 [![小图][大图]][大图]\n\n[大图]: <'+link+'> "全文"'
+  for(const failed of [false,true]){
+    const {source,body,calls,missing}=await paste('',input,[],failed?async()=>{throw Error('expired')}:undefined)
+    assert.doesNotMatch(source,/SECRET|signature|大图/)
+    assert.equal(missing,failed?2:0)
+    assert.equal(calls,failed?0:1)
+    assert.equal(body.querySelectorAll('img').length,failed?0:2)
+    assert.equal(body.querySelectorAll('a').length,0)
+  }
+})
+
+test('clipboard file slots recognize raster signatures behind missing or generic MIME metadata',async()=>{
+  const gif=Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64')
+  for(const type of ['','application/octet-stream']){
+    const files=[new File([gif],'屏幕截图.JFIF',{type})]
+    for(const [html,plain] of [
+      ['<p>甲<img src="blob:preview" alt="插图">乙</p>',''],['','甲 ![图](屏幕截图.JFIF) 乙'],
+      ['<p>甲\ufffc乙</p>',''],['','甲\ufffc乙']
+    ]){
+      const seen=[]
+      const work=platformPaste(clipboardSelection(html),plain,files)
+      assert.equal(typeof work,'function',plain||html)
+      const {source,missing}=await work(new AbortController().signal,()=>{},async file=>{
+        seen.push([file.type,file.name,Buffer.from(await file.arrayBuffer())])
+        return '/_linkgo/files/image/real'
+      })
+      assert.equal(missing,0,source)
+      assert.match(source,/甲.*\/_linkgo\/files\/image\/real.*乙/)
+      assert.deepEqual(seen,[['image/gif',files[0].name,gif]])
+    }
+  }
+  for(const file of [new File(['<html>private</html>'],'伪图.png'),new File([gif],'说明.txt'),new File([gif],'封面.jpg',{type:'text/plain'})]){
+    const {missing,calls}=await paste('<img src="blob:unknown" alt="需补图">','',[file])
+    assert.equal(calls,0)
+    assert.equal(missing,1)
+  }
+})
+
+test('a throttled image origin skips smaller variants, still uses another site or clipboard bytes and permits a new paste',async()=>{
+  const {ImageBackoff}=await import('../../extension/imageMetadata.mjs')
+  const html='<p>甲<img data-original="https://busy.test/full?a=1" '+
+    'srcset="https://BUSY.test/2 2x, https://busy.test/1 1x" src="https://mirror.test/pic">乙</p>'
+  const calls=[]
+  const first=await paste(html,'',[],async url=>{
+    calls.push(url)
+    if(url.includes('busy.test'))throw new ImageBackoff()
+    return new File(['local'],'a.png',{type:'image/png'})
+  })
+  assert.deepEqual(calls,['https://busy.test/full?a=1','https://mirror.test/pic'])
+  assert.equal(first.calls,1)
+  assert.equal(first.linked,0)
+  assert.equal(first.missing,0)
+  assert.equal(first.body.querySelector('img').getAttribute('src'),'/_linkgo/files/image/1')
+  const next=await paste(html,'',[],async url=>{
+    calls.push(url)
+    return new File(['local'],'b.png',{type:'image/png'})
+  })
+  assert.equal(calls.at(-1),'https://busy.test/full?a=1')
+  assert.equal(next.calls,1)
+  const privateCopy=await paste(html.replace('https://mirror.test/pic','data:image/png;base64,YQ=='),'',[],async url=>{
+    assert.equal(url,'https://busy.test/full?a=1')
+    throw new ImageBackoff()
+  })
+  assert.equal(privateCopy.calls,1)
+  assert.equal(privateCopy.missing,0)
+})
+
+test('linked image repair stops queued requests to a throttled site while keeping completed reads and other sites',async()=>{
+  const {ImageBackoff}=await import('../../extension/imageMetadata.mjs')
+  const urls=Array.from({length:12},(_,i)=>'https://'+(i===9?'other':'busy')+'.test/'+i+'.png')
+  const items=articleResources(urls.map((src,i)=>'![配图'+i+']('+src+')').join('\n'))
+  const read=[],progress=[]
+  const repaired=await saveLinkedPictures(items,new AbortController().signal,(done,total)=>progress.push([done,total]),
+    async url=>{
+      read.push(url)
+      if(url===urls[0])throw new ImageBackoff()
+      return new File(['valid'],'one.png',{type:'image/png'})
+    },async()=>'/_linkgo/files/image/ok')
+  assert.deepEqual(read,[...urls.slice(0,4),urls[9]])
+  assert.deepEqual(repaired.changes.map(item=>item.from),[1,2,3,9].map(i=>items[i].from))
+  assert.equal(repaired.failed,8)
+  assert.deepEqual(progress.at(-1),[12,12])
+})
+
+test('private picture references keep readable link labels without exporting local addresses or temporary keys',async()=>{
+  const file=new File(['图'],'foo.png',{type:'image/png'})
+  for(const url of ['file:///C:/private/foo.png','cid:foo.png','blob:https://example.org/foo.png',
+    'https://p0-xtjj-private.juejin.cn/foo.png?policy=private&x-orig-sign=secret',
+    'https://img.test/foo.png?%74oken=secret','https://doc.test/foo.png?q-signature=secret']){
+    const shared='[![首图][原]][原] 同 [**大图**][原] [原][] [原]，以及 [内联]('+url+')\n\n'+
+      '[说明 ![次图][原] 末][原] [阅读](https://guide.test/view?token=example)\n\n[原]: <'+url+'> "附件说明"\n\n'+
+      '~~~md\n[原]: 字面值\n~~~'
+    const result=await paste('',shared,[file])
+    assert.equal(result.missing,0)
+    assert.equal(result.body.querySelectorAll('img').length,2)
+    assert.equal(result.body.querySelectorAll('a').length,1)
+    assert.equal(result.body.querySelector('a').getAttribute('href'),'https://guide.test/view?token=example')
+    assert.equal(result.body.querySelector('strong').textContent,'大图')
+    assert.match(result.body.textContent,/同 大图 原 原，以及 内联/)
+    assert.match(result.body.textContent,/说明\s+末/)
+    assert.match(result.source,/\[原\]: 字面值/)
+    assert.doesNotMatch(result.source,/private|secret|foo\.png|附件说明/)
+  }
+})
+
+test('a temporary picture address shared by a caption and a failed image cannot become a public fallback',async()=>{
+  const url='https://p0-xtjj-private.juejin.cn/p.png?x-orig-authkey=private&x-orig-expires=123'
+  for(const [html,plain] of [
+    ['<div><img src="'+url+'" alt="贴图"><a href="'+url+'"><em>查看原图</em></a></div>',''],
+    ['','![贴图][源] [*查看原图*][源]\n\n[源]: <'+url+'>'],
+    ['','![贴图]('+url+') [*查看原图*]('+url+')']
+  ]){
+    const result=await paste(html,plain,[],async()=>{throw Error('expired')})
+    assert.equal(result.missing,1)
+    assert.equal(result.linked,0)
+    assert.doesNotMatch(result.source,/private|expires|x-orig/)
+    assert.equal(result.body.querySelector('em')?.textContent,'查看原图')
+    assert.match(result.body.textContent,/图片未导入/)
+  }
+})
+
+test('partially selected grid keeps cell math and a separate spreadsheet value inside a complete row',async()=>{
+  const {body,source}=await paste('<div role=grid><div role=row>'+
+    '<div role=gridcell data-latex="Y_1">旧预览</div><div role=gridcell data-formula="=SUM(B1:B3)">55</div></div></div>')
+  assert.equal(body.querySelectorAll('td').length,2)
+  const {formulaBody}=await import('../../studio/src/formulaBody.ts')
+  const result=document.createElement('div')
+  result.innerHTML=formulaBody(body.innerHTML)
+  assert.equal(result.querySelector('td .math-inline')?.getAttribute('alt'),'Y_1')
+  assert.match(source,/Y_1/)
+  assert.doesNotMatch(source,/旧预览|SUM/)
+  assert.equal(body.querySelector('td:last-child').textContent,'55')
+})
+
+test('Markdown clipboard pairs escaped desktop names by original spelling and removes alternate local captions',async()=>{
+  const prefix='file:///C:/private/'
+  for(const [written,filename,alias] of [['图\\(1\\)','图(1)','图%281%29'],['A&amp;B','A&B','A%26B']]){
+    const plain='前![甲]('+prefix+written+'.png)中![乙]('+prefix+'图\\(2\\).png)后 '+
+      '[**原图**]('+prefix+alias+'.png) [相关](https://example.org/read)'
+    const files=['图(2).png',filename+'.png'].map(name=>new File([name],name,{type:'image/png'}))
+    const work=platformPaste(clipboardSelection(''),plain,files)
+    const seen=new Map()
+    const out=await work(new AbortController().signal,()=>{},async file=>{
+      const bytes=await file.text()
+      const path='/_linkgo/files/image/'+seen.size
+      seen.set(path,bytes)
+      return path
+    })
+    const body=renderMarkdownElement(out.source,new Map())
+    assert.deepEqual(Array.from(body.querySelectorAll('img'),img=>seen.get(img.getAttribute('src'))),[filename+'.png','图(2).png'])
+    assert.equal(out.missing,0)
+    assert.equal(body.querySelector('strong').textContent,'原图')
+    assert.equal(body.querySelectorAll('a').length,1)
+    assert.doesNotMatch(out.source,/private|file:|linkgo-local/)
+  }
+})
+
+test('HTML and Markdown paste decode repeated Base64 once, correct the container and reject a disguised error page',async t=>{
+  const data='data:image/jpeg;base64,iVBORw0KGgo%3D'
+  const bad='data:image/png;base64,'+Buffer.from('<!doctype html>').toString('base64')
+  const requests=t.mock.method(globalThis,'fetch',()=>{throw Error('unexpected network request')})
+  for(const [html,plain] of [
+    ['<p>前<img src="'+data+'">二<img src="'+data+'">末<img src="'+bad+'"></p>',''],
+    ['','前![图]('+data+')二![图]('+data+')末![图]('+bad+')']
+  ]){
+    const saved=[]
+    const work=platformPaste(clipboardSelection(html),plain,[])
+    const out=await work(new AbortController().signal,()=>{},async file=>{
+      saved.push([file.type,Buffer.from(await file.arrayBuffer()).toString('hex')])
+      return '/_linkgo/files/image/local'
+    })
+    assert.deepEqual(saved,[['image/png','89504e470d0a1a0a']])
+    assert.equal(out.missing,1)
+    assert.equal(out.linked,0)
+    assert.equal(renderMarkdownElement(out.source,new Map()).querySelectorAll('img').length,2)
+    assert.match(out.source,/末〔图片未导入/)
+    assert.doesNotMatch(out.source,/data:image/)
+  }
+  assert.equal(requests.mock.callCount(),0)
 })

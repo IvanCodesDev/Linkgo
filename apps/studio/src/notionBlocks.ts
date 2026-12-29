@@ -1,9 +1,72 @@
+import {clipboardImageFields} from './markdown'
+
 type Run = [string, [string,string?][]?]
 type Block = {
   type:string, id:string, space_id?:string, properties?:Record<string,Run[]>, content?:string[],
   format?:{display_source?:string,block_icon?:string,table_block_column_order?:string[],table_block_header?:boolean}
 }
 type Entry = {blockId:string,blockSubtree?:{block?:Record<string,{value?:Block}>}}
+
+// The clipboard's structured records keep rich text, while the selected
+// HTML can carry the visible ordinal. Only correlate exact block identities,
+// never an index in a flattened list of descendants.
+const keyOf=(id:string)=>/^[0-9a-f]{8}(?:-?[0-9a-f]{4}){3}-?[0-9a-f]{12}$/i.test(id)?id.replaceAll('-','').toLowerCase():id
+function listOrdinals(html:DocumentFragment){
+  const numbers=new Map<string,number>()
+  const ambiguous=new Set<string>()
+  function remember(el:Element,n:number){
+    const key=keyOf(el.getAttribute('data-block-id')||el.id||'')
+    if(!key||ambiguous.has(key)||!Number.isSafeInteger(n))return
+    if(numbers.has(key)&&numbers.get(key)!==n){
+      numbers.delete(key)
+      ambiguous.add(key)
+    }else numbers.set(key,n)
+  }
+  for(const block of html.querySelectorAll('.notion-numbered_list-block[start],.notion-numbered-list-block[start]')){
+    const n=block.getAttribute('start')
+    if(n&&/^\d{1,9}$/.test(n))remember(block,Number(n))
+  }
+  for(const list of html.querySelectorAll('ol')){
+    const items=list.querySelectorAll<HTMLLIElement>(':scope > li')
+    let next=list.reversed&&!list.hasAttribute('start')?items.length:list.start
+    for(const item of items){
+      if(item.hasAttribute('value'))next=item.value
+      remember(item,next)
+      if(items.length===1)remember(list,next)
+      next+=list.reversed?-1:1
+    }
+  }
+  return numbers
+}
+
+// A subtree is a lookup table. Its insertion order includes unselected
+// records and need not follow the selection. Resolve identified previews
+// first, then pair the rest only in the selection's actual reading order.
+function clipboardPictures(html:DocumentFragment,records:Map<string,Block>,pageSpace:string){
+  const byId=new Map<string,Block>()
+  const bySource=new Map<string,Block|null>()
+  for(const block of records.values()){
+    if(block.type!=='image')continue
+    byId.set(keyOf(block.id),block)
+    for(const src of [block.properties?.source?.[0]?.[0],block.format?.display_source]){
+      if(src)bySource.set(src,bySource.has(src)&&bySource.get(src)!==block?null:block)
+    }
+  }
+  const named=new Map<string,HTMLImageElement>()
+  const anonymous:HTMLImageElement[]=[]
+  for(const image of html.querySelectorAll('img')){
+    if(image.closest('.notion-page-icon,.notion-emoji,math,.katex,mjx-container,.MathJax,[data-tex],[data-latex],[data-formula]'))continue
+    const id=image.closest('[data-block-id]')?.getAttribute('data-block-id')||image.closest('[id]')?.id||''
+    const source=clipboardImageFields.map(field=>image.getAttribute(field)).find(Boolean)
+    const block=byId.get(keyOf(id))||bySource.get(source||'')
+    if(!block){anonymous.push(image);continue}
+    // Retain metadata in case a missing record forces an HTML fallback.
+    image.dataset.blockId=block.id
+    image.dataset.notionSpace=block.space_id||pageSpace
+    if(!named.has(block.id))named.set(block.id,image)
+  }
+  return {named,anonymous}
+}
 
 export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace:string){
   // Copy only the selected roots and their children, in Notion's document order.
@@ -18,6 +81,7 @@ export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace
         if(record?.value?.id)records.set(id,record.value)
       }
     }
+    const ordinals=listOrdinals(html)
     const doc=html.ownerDocument
     const visited=new Set<string>()
     function inline(runs:Run[]=[]){
@@ -40,21 +104,8 @@ export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace
       }
       return fragment
     }
-    const imageBlocks=[...records.values()].filter(block=>block.type==='image')
-    const htmlImages=Array.from(html.querySelectorAll('img'))
-    const attachmentBlocks=new Map<string,Block>()
-    for(const block of imageBlocks){
-      for(const src of [block.properties?.source?.[0]?.[0],block.format?.display_source]){
-        if(src)attachmentBlocks.set(src,block)
-      }
-    }
-    for(const image of htmlImages){
-      const block=attachmentBlocks.get(image.getAttribute('src')||'')
-      if(block){
-        image.dataset.blockId=block.id
-        image.dataset.notionSpace=block.space_id||pageSpace
-      }
-    }
+    const {named,anonymous}=clipboardPictures(html,records,pageSpace)
+    const pending:{image:HTMLImageElement,block:Block}[]=[]
     function children(ids:string[],parent:DocumentFragment|HTMLElement){
       for(const id of ids){
         if(visited.has(id))continue
@@ -84,6 +135,11 @@ export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace
           let list=parent.lastElementChild
           if(list?.localName!==tag){list=doc.createElement(tag);parent.append(list)}
           const item=doc.createElement('li')
+          const n=ordinals.get(keyOf(id))
+          if(tag==='ol'&&n!==undefined){
+            if(list.childElementCount)item.value=n
+            else list.setAttribute('start',String(n))
+          }
           if(type==='to_do'){
             const mark=doc.createElement('span')
             mark.className='notion-task-marker'
@@ -96,11 +152,10 @@ export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace
           const figure=doc.createElement('figure')
           figure.dataset.blockId=id
           figure.dataset.notionSpace=block.space_id||pageSpace
-          const match=htmlImages.find(image=>image.closest('[data-block-id]')?.getAttribute('data-block-id')===id)||
-            (imageBlocks.length===htmlImages.length?htmlImages[imageBlocks.indexOf(block)]:undefined)
-          const img=match?.cloneNode(true) as HTMLImageElement|undefined || doc.createElement('img')
-          if(!img.getAttribute('src'))img.setAttribute('src',format.display_source||text('source'))
-          img.alt ||= text('caption')
+          const img=doc.createElement('img')
+          img.setAttribute('src',format.display_source||text('source'))
+          img.alt=text('caption')
+          pending.push({image:img,block})
           figure.append(img)
           if(props.caption){
             const caption=doc.createElement('figcaption')
@@ -134,6 +189,29 @@ export function notionClipboardBlocks(raw:string,html:DocumentFragment,pageSpace
     }
     const fragment=doc.createDocumentFragment()
     children(entries.map(entry=>entry.blockId),fragment)
+    const unnamed=pending.filter(({block})=>!named.has(block.id))
+    if(anonymous.length>unnamed.length&&anonymous.some(image=>
+      image.closest('figure,.notion-image-block')||image.getAttribute('src')?.startsWith('attachment:')))return
+    if(unnamed.length===anonymous.length)unnamed.forEach(({block},i)=>named.set(block.id,anonymous[i]))
+    for(const {image,block} of pending){
+      // Transfer only after the complete tree passed validation. Keeping
+      // the same element preserves any original clipboard file binding.
+      const img=named.get(block.id)
+      if(!img)continue
+      img.dataset.blockId=block.id
+      img.dataset.notionSpace=block.space_id||pageSpace
+      if(!img.getAttribute('src'))img.setAttribute('src',image.getAttribute('src')||'')
+      img.alt ||= image.alt
+      // Retain an explicit picture destination even when structured
+      // clipboard blocks reorder the original HTML thumbnails.
+      const link=img.closest('a[href]')
+      if(link&&!link.textContent?.trim()&&link.querySelectorAll('img').length===1){
+        const anchor=doc.createElement('a')
+        anchor.setAttribute('href',link.getAttribute('href')!)
+        anchor.append(img)
+        image.replaceWith(anchor)
+      }else image.replaceWith(img)
+    }
     return fragment
   }catch{return undefined}
 }

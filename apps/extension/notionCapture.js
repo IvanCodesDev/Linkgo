@@ -31,6 +31,21 @@ const notionDocument=(()=>{
   function formulaSources(el){
     return Number(el.matches(formulaSource)&&populated(el))+[...el.querySelectorAll(formulaSource)].filter(populated).length
   }
+  // A recycled page can keep a hidden copy of a loaded block. Ignore
+  // that copy before checking image readiness or joining block IDs.
+  // Preserve just the hidden MathML source of a visible equation.
+  const hiddenRules='[hidden],[style*="none" i]'
+  function hidden(el){
+    if(!el.hasAttribute('hidden')&&el.style?.display?.trim().toLowerCase()!=='none')return false
+    return !(el.matches('math,semantics,annotation,.katex-mathml,mjx-assistive-mml')&&
+      el.parentElement?.closest('math,.katex,mjx-container,.MathJax,[data-tex],[data-latex],[data-formula]'))
+  }
+  function hiddenBlock(el,root){
+    for(let p=el.closest(hiddenRules);p&&p!==root&&root.contains(p);p=p.parentElement?.closest(hiddenRules)){
+      if(hidden(p))return true
+    }
+    return false
+  }
   function check(doc){
     const live=current()
     if(!doc||doc.root!==live?.root||doc.id!==live.id||doc.heading!==live.heading)throw Error('页面已切换，请重新打开 LinkGo')
@@ -40,12 +55,21 @@ const notionDocument=(()=>{
     const title=doc.heading.textContent.replace(/[\u200b\ufeff]/g,'').trim()
     if(!title)throw Error('请先填写 Notion 页面标题')
     const copy=assembled||doc.root.cloneNode(true)
+    for(const el of copy.querySelectorAll(hiddenRules))if(hidden(el))el.remove()
     if(copy.querySelector(placeholder))
       throw Error('正文尚未全部加载，请浏览完整篇文章后再试')
     if(copy.querySelector('.notion-toggle-block [aria-expanded="false"]'))throw Error('请展开折叠内容后再试')
     if(copy.querySelector('.notion-collection_view-block,.notion-video-block,.notion-audio-block,.notion-file-block,.notion-pdf-block,video,audio,iframe'))
       throw Error('页面含数据库、媒体或附件，请先在文章编辑器处理这些内容')
     for(const item of copy.querySelectorAll('button,[role=button]:not([contenteditable]),.notion-block-handle,.notion-presence-container,.notion-selectable-halo,.notion-page-icon,script,style,svg:not(.katex *)')){
+      if(item.matches('button[role=checkbox][aria-checked]')&&item.closest('.notion-to_do-block,.notion-to-do-block')){
+        // Transfer only the state of a checklist control, never the button.
+        const mark=document.createElement('span')
+        mark.setAttribute('role','checkbox')
+        mark.setAttribute('aria-checked',item.getAttribute('aria-checked'))
+        item.replaceWith(mark)
+        continue
+      }
       if(item.matches('button,[role=button]')&&formulaSources(item))continue
       if(!item.querySelector('[contenteditable=true],[data-block-id],.katex,img,a[href]')&&!item.matches('a[href],img'))item.remove()
     }
@@ -68,10 +92,8 @@ const notionDocument=(()=>{
       pre.textContent=text.textContent
       block.replaceWith(pre)
     }
-    for(const block of copy.querySelectorAll('.notion-bulleted_list-block,.notion-numbered_list-block,.notion-bulleted-list-block,.notion-numbered-list-block')){
-      const label=block.querySelector('[contenteditable=true]')
-      if(label?.parentElement.previousElementSibling?.textContent.match(/^\s*(?:[•◦▪]|\d+[.)])\s*$/))label.parentElement.previousElementSibling.remove()
-    }
+    // Keep list markers until Studio normalizes both clipboard and page
+    // selections. A real paragraph containing e.g. "2." is still content.
     for(const img of copy.querySelectorAll('img')){
       const src=img.dataset.src||img.getAttribute('src')||img.srcset?.split(' ')[0]
       if(!src||!/^(https:|data:image\/|blob:)/i.test(new URL(src,location.href).href))throw Error('配图尚未加载，请稍后重试')
@@ -97,6 +119,7 @@ const notionDocument=(()=>{
   function blocks(root){
     const found=[]
     for(const el of root.querySelectorAll('[data-block-id]')){
+      if(hiddenBlock(el,root))continue
       const outer=el.parentElement.closest('[data-block-id]')
       if(outer&&outer!==root&&root.contains(outer))continue
       found.push(el)
@@ -104,7 +127,7 @@ const notionDocument=(()=>{
     return found
   }
   function incomplete(el){
-    return el.matches(placeholder)||el.querySelector(placeholder)||
+    return el.matches(placeholder)||[...el.querySelectorAll(placeholder)].some(item=>!hiddenBlock(item,el))||
       (el.matches('.notion-image-block')&&!el.querySelector('img[src],img[data-src],img[srcset]'))||
       (el.matches('.notion-code-block')&&!el.querySelector('pre,code,[contenteditable=true]'))||
       (el.matches('.notion-equation-block')&&!formulaSources(el))
@@ -205,7 +228,7 @@ const notionDocument=(()=>{
       const final=blocks(root)
       if(final.length===order.length&&final.every((el,i)=>el.dataset.blockId===order[i]&&!incomplete(el)&&
           (el.textContent.trim()||!seen.get(order[i])?.textContent.trim())&&
-          (!seen.get(order[i])||formulaSources(el)>=formulaSources(seen.get(order[i]))))&&!root.querySelector(placeholder))
+          (!seen.get(order[i])||formulaSources(el)>=formulaSources(seen.get(order[i]))))&&![...root.querySelectorAll(placeholder)].some(el=>!hiddenBlock(el,root)))
         return capture(doc)
       if(!order.length||order.some(key=>!seen.get(key)))throw Error(gap)
       const assembled=document.createElement('div')

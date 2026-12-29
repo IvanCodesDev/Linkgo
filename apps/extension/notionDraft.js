@@ -26,15 +26,29 @@ async function upload(call,data){
   return {fileId:saved.id,expiresAt:Date.parse(saved.expiry_time)}
 }
 
-// Reserve space for page metadata. A table's rows also count against the
-// total block limit even though they are nested in a single top-level block.
+// Lists can carry a second level of content, including an image reused
+// as a cover. Do not mutate the marker tree needed for later readback.
+function withUploads(blocks,files){
+  return blocks.map(block=>{
+    const {type}=block
+    if(type==='image')return {type,image:{...files.get(block.image.marker),caption:block.image.caption}}
+    const data=block[type]
+    return type!=='table'&&data?.children?.length?
+      {...block,[type]:{...data,children:withUploads(data.children,files)}}:block
+  })
+}
+
+// Reserve space for page metadata. Table rows and list children count
+// against the request limit even though their parent occupies one slot.
 export function batches(blocks){
   const groups=[]
   const encoder=new TextEncoder()
   let size=0,count=0,group=[]
   for(const block of blocks){
     const bytes=encoder.encode(JSON.stringify(block)).length+1
-    const items=1+(block.table?.children?.length||0)
+    const nested=block[block.type]?.children??[]
+    if(nested.length>100||nested.some(child=>child[child.type]?.children?.length))throw Error('Notion 子项过多或层级过深，请拆分列表或表格')
+    const items=1+nested.length
     if(bytes>440000||items>1000)throw Error('Notion 单个内容块过大，请拆分表格或代码')
     if(size+bytes>440000||count+items>1000||group.length===100){
       groups.push(group)
@@ -87,12 +101,16 @@ async function difference(call,id,target,article){
     return '页面或保存位置不符'
   if(plain(page.properties?.title?.title)!==article.title)return '页面标题不符'
   if(article.cover&&!stored(page.cover))return '封面尚未载入'
+  return compareBlocks(call,id,article.blocks)
+}
+
+async function compareBlocks(call,id,blocks,parent=''){
   const actual=await children(call,id)
-  if(actual.length!==article.blocks.length)return '正文块数量不符（'+actual.length+'/'+article.blocks.length+'）'
-  for(const [index,block] of article.blocks.entries()){
+  if(actual.length!==blocks.length)return (parent?parent+'子项':'正文块')+'数量不符（'+actual.length+'/'+blocks.length+'）'
+  for(const [index,block] of blocks.entries()){
     const {type}=block
     const item=actual[index],expected=block[type],saved=item[type]
-    const at='第 '+(index+1)+' 个内容块'
+    const at=parent+'第 '+(index+1)+(parent?' 个子项':' 个内容块')
     if(type!==item.type||!saved)return at+'类型不符'
     if(plain(expected.rich_text)!==plain(saved.rich_text))return at+'文字不符'
     if(spans(expected.rich_text)!==spans(saved.rich_text))return at+'行内格式、链接或公式不符'
@@ -110,7 +128,11 @@ async function difference(call,id,target,article){
         if(cells?.length!==row.table_row.cells.length||
           row.table_row.cells.some((runs,c)=>spans(runs)!==spans(cells[c])))return at+'表格第 '+(r+1)+' 行不符'
       }
-    }
+    }else if(expected.children?.length){
+      if(item.has_children===false||!item.id)return at+'子项未读回'
+      const reason=await compareBlocks(call,item.id,expected.children,at)
+      if(reason)return reason
+    }else if(item.has_children)return at+'子项数量不符'
   }
   return ''
 }
@@ -128,11 +150,15 @@ export async function notionDraft(article,progress,checkpoint){
     if(!article.receiptId)throw Error('缺少 Notion 页面编号，请先核对保存结果')
     id=notionId(article.receiptId)
   }else{
-    const markers=new Set(article.blocks.filter(b=>b.type==='image').map(b=>b.image.marker))
+    const all=article.blocks.flatMap(b=>[b,...(b[b.type]?.children||[])])
+    const markers=new Set(all.filter(b=>b.type==='image').map(b=>b.image.marker))
     if(article.cover)markers.add(article.cover)
     const files=new Map()
     if(markers.size!==article.images.length||article.images.some(img=>!markers.has(img.marker)))throw Error('Notion 图片位置不完整')
     if(new Set(article.images.map(img=>img.marker)).size!==markers.size)throw Error('Notion 图片位置重复')
+    // Validate the exact request shape before uploading anything, including
+    // legacy clients where the editor did not split blocks by UTF-8 size.
+    if(markers.size)batches(withUploads(article.blocks,{get:()=>({type:'file_upload',file_upload:{id:'0'.repeat(36)}})}))
     const cache=await uploadCache('notion',article.taskId,target.account)
     const refs=[]
     for(const [i,img] of article.images.entries()){
@@ -150,8 +176,7 @@ export async function notionDraft(article,progress,checkpoint){
       }
     }
     if(refs.some(ref=>ref.expiresAt<=Date.now()+60000))throw Error('Notion 图片上传凭证即将过期，请重试此平台')
-    const groups=batches(article.blocks.map(b=>b.type!=='image'?b:
-      {type:'image',image:{...files.get(b.image.marker),caption:b.image.caption}}))
+    const groups=batches(withUploads(article.blocks,files))
     const page={
       ...(target.id==='private'?{}:{parent:{type:'page_id',page_id:target.id}}),
       properties:{title:{title:[{type:'text',text:{content:article.title}}]}},

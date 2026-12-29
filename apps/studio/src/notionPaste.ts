@@ -1,12 +1,14 @@
-import {matchClipboardImages} from './clipboardImages'
+import {ImageBackoff,readImageResponse} from '../../extension/imageMetadata.mjs'
+import {matchClipboardImages,clipboardPictureFiles,privateImageUrl} from './clipboardImages'
+import {removeHiddenContent,hiddenCandidates} from './visibleContent'
 import {clipboardSelection} from './clipboardSelection'
 import {normalizeClipboardMath} from './clipboardMath'
 import {desktopImageUrl} from '../../extension/notionAttachment.mjs'
 import {readNotionImage} from './extensionClient'
-import {storeFile} from './articleFiles'
+import {incomingFile,pictureInput,storeFile} from './articleFiles'
 import {clipboardImageFields,pastedMarkdown,renderMarkdown} from './markdown'
 import {notionClipboardBlocks} from './notionBlocks'
-import {importImages} from './importImages'
+import {imageBatchReader,importImages} from './importImages'
 
 const notionSite = /(^|\.)notion\.(so|site|com)$/i
 const formulaAttributes=['data-tex','data-latex','data-formula']
@@ -22,9 +24,45 @@ function urlOf(value:string, base:string){
 // Keep ordinary public image URLs as a fallback, never signed credentials.
 function temporaryImage(value:string,base:string){
   const url=urlOf(value,base)
-  if(!url||url.protocol!=='https:')return false
-  return !!(url.username||url.password)||[...url.searchParams.keys()].some(key=>
-    /^(?:x-amz-.+|x-goog-signature|signature|expires|key-pair-id|access_token|token)$/i.test(key))
+  if(!url||!/^https?:$/.test(url.protocol))return false
+  return privateImageUrl(url)
+}
+
+// The lightbox preview and the article linked from a picture are
+// different destinations. Never keep temporary URLs in a saved article.
+export function cleanNotionPictureLink(image:HTMLImageElement,base:string,src:string){
+  const link=image.closest('a[href]')
+  if(!link)return
+  const href=link.getAttribute('href')!.trim()
+  const target=urlOf(href,base)
+  if(!target||!href||!/^https?:$/.test(target.protocol)||temporaryImage(href,base)||
+    !link.textContent?.trim()&&link.querySelectorAll('img').length===1&&src&&
+    target.href.split('#',1)[0]===urlOf(src,base)?.href.split('#',1)[0])link.removeAttribute('href')
+}
+
+// A web selection can begin in the middle of a numbered list. Capture
+// the non-editable gutter before hidden decorations and wrappers disappear.
+// A child list owns its own ordinal, even when its parent has no editable text.
+function notionListMarkers(root:DocumentFragment){
+  const groups='.notion-bulleted_list-block,.notion-numbered_list-block,.notion-bulleted-list-block,.notion-numbered-list-block'
+  for(const block of root.querySelectorAll(groups)){
+    if(block.closest('pre,code')||block.matches('li,ul,ol'))continue
+    const label=block.querySelector('[contenteditable=true]')
+    if(!label||label.closest(groups)!==block)continue
+    const ordered=block.matches('.notion-numbered_list-block,.notion-numbered-list-block')
+    for(let node:Element|null=label;node&&node!==block;node=node.parentElement){
+      const gutter=node.previousElementSibling
+      if(!gutter)continue
+      if(!gutter.matches('[contenteditable=false],[aria-hidden=true],[role=presentation],.notion-list-number')||
+        gutter.matches('p,h1,h2,h3,h4,h5,h6,pre,code,a,[data-block-id]')||
+        gutter.querySelector('[contenteditable=true],[data-block-id],img,a,code'))break
+      const text=gutter.textContent.trim()
+      const number=/^(\d{1,9})[.)]$/.exec(text)?.[1]
+      if(ordered&&number)block.setAttribute('start',number)
+      if(ordered?number:/^[•◦▪]$/.test(text))gutter.remove()
+      break
+    }
+  }
 }
 
 export function normalizeHtml(root:DocumentFragment){
@@ -34,8 +72,16 @@ export function normalizeHtml(root:DocumentFragment){
     node.replaceWith(result)
     return result
   }
+  notionListMarkers(root)
   for(const node of root.querySelectorAll('[aria-hidden=true],.notion-block-handle'))node.remove()
   for(const button of root.querySelectorAll('button')){
+    if(button.matches('[role=checkbox][aria-checked]')&&button.closest('.notion-to_do-block,.notion-to-do-block')){
+      const mark=document.createElement('span')
+      mark.setAttribute('role','checkbox')
+      mark.setAttribute('aria-checked',button.getAttribute('aria-checked')!)
+      button.replaceWith(mark)
+      continue
+    }
     if(!button.matches(formulaSource)&&!button.querySelector(formulaSource+',math')){button.remove();continue}
     const span=retag(button,'span')
     for(const name of formulaAttributes)if(button.hasAttribute(name))span.setAttribute(name,button.getAttribute(name)!)
@@ -96,6 +142,8 @@ export function normalizeHtml(root:DocumentFragment){
       retag(block,'blockquote')
     }else if(['bulleted_list','bulleted-list','numbered_list','numbered-list','to_do','to-do'].includes(type||'') && !block.matches('li,ol,ul')){
       const list=document.createElement(type?.startsWith('numbered')?'ol':'ul')
+      const start=block.getAttribute('start')
+      if(list.localName==='ol'&&start&&/^\d{1,9}$/.test(start))list.setAttribute('start',start)
       const li=retag(block,'li')
       li.replaceWith(list)
       list.append(li)
@@ -124,25 +172,25 @@ export async function readImage(url:string,id:string,spaceId:string,signal:Abort
     const timeout=AbortSignal.timeout(ms)
     return AbortSignal.any?AbortSignal.any([signal,timeout]):timeout
   }
-  if(url.startsWith('attachment:') && id && spaceId && globalThis.location?.protocol!=='chrome-extension:'){
+  signal.throwIfAborted()
+  const desktop=url.startsWith('attachment:') && id && spaceId && globalThis.location?.protocol!=='chrome-extension:'
+  if(desktop||/^(https:\/\/|data:image\/|blob:)/i.test(url)){
     try{
-      const response=await fetch('/_linkgo/notion-image',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({address:url,blockId:id,spaceId}),signal:deadline(20000)})
-      if(response.ok && response.headers.get('content-type')?.startsWith('image/'))return await response.blob()
-    }catch{ /* Static deployments and private files can use the extension. */ }
-  }
-  if(/^(https:\/\/|data:image\/|blob:)/i.test(url)){
-    try{
-      const response=await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:deadline(6500)})
-      if(response.ok){
-        const blob=await response.blob()
-        if(blob.type.startsWith('image/') && blob.size)return blob
-      }
-    }catch{ /* The source tab can still have access to a private image. */ }
+      const pending=deadline(desktop?20000:6500)
+      const response=desktop?
+        await fetch('/_linkgo/notion-image',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({address:url,blockId:id,spaceId}),signal:pending}):
+        await fetch(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:pending})
+      return await readImageResponse(response,{signal:pending,localReader:!!desktop,rasterOnly:false})
+    }catch(error){
+      // An open source tab may have access to a private file. A cooldown
+      // must apply to all representations of the same image.
+      if(error instanceof ImageBackoff)throw error
+    }
   }
   signal.throwIfAborted()
   const data=await readNotionImage(url,id,spaceId,signal)
-  return (await fetch(data,{signal})).blob()
+  return readImageResponse(await fetch(data,{signal}),{signal,localReader:true,rasterOnly:false})
 }
 
 export function notionPaste(data:DataTransfer){
@@ -157,9 +205,29 @@ export function notionPaste(data:DataTransfer){
   if(pageType){
     try{pageSpace=JSON.parse(data.getData(pageType)).spaceId||''}catch{ /* Optional clipboard metadata. */ }
   }
+  let pictures=Array.from(data.files).filter(pictureInput)
+  let hidden=false
+  if(fragment.content.querySelector(hiddenCandidates)){
+    const keep=clipboardPictureFiles(fragment.content,pictures,true)
+    hidden=removeHiddenContent(fragment.content)
+    if(hidden)pictures=keep()
+  }
+  const keptFiles=clipboardPictureFiles(fragment.content,pictures)
+  const bound=new WeakMap<HTMLImageElement,File>()
+  const imageField=(image:HTMLImageElement)=>clipboardImageFields.map(attr=>image.getAttribute(attr)).find(Boolean) || image.getAttribute('srcset')?.split(/\s+/)[0] || ''
+  if(type){
+    notionListMarkers(fragment.content)
+    // The OS supplies same-name files in preview order. Structured data
+    // can reorder these previews or replace a bitmap with editable math.
+    if(pictures.length){
+      const previews=Array.from(fragment.content.querySelectorAll('img'))
+      for(const [i,file] of matchClipboardImages(previews.map(imageField),pictures))bound.set(previews[i],file)
+    }
+  }
   const rich=type && notionClipboardBlocks(data.getData(type),fragment.content,pageSpace)
   if(rich)fragment.content.replaceChildren(rich)
   if(!fragment.innerHTML.trim() || !fragment.content.textContent?.trim() && !fragment.content.querySelector('img,hr,table,math,'+formulaSource)){
+    if(hidden)return async()=>{throw Error('选中内容已隐藏，未插入正文。')}
     if(!plain)return
     const attachments=new Map<string,string>()
     const markdown=plain.replace(/(!\[[^\]\n]*\]\(<?)(attachment:[^)>\n]+)(>?\))/gi,(_,open,url,close)=>{
@@ -175,21 +243,21 @@ export function notionPaste(data:DataTransfer){
   }
   const base=urlOf(origin,'https://www.notion.so/')?.href||'https://www.notion.so/'
   normalizeClipboardMath(fragment.content)
-  const files=Array.from(data.files).filter(file=>file.type.startsWith('image/'))
+  const files=keptFiles()
   const images=Array.from(fragment.content.querySelectorAll('img'))
   const resources=images.map(image=>{
     const id=image.closest('[data-block-id]')?.getAttribute('data-block-id')||image.closest('[id]')?.id||''
     const spaceId=image.closest<HTMLElement>('[data-notion-space]')?.dataset.notionSpace || pageSpace
-    const value=clipboardImageFields.map(attr=>image.getAttribute(attr)).find(Boolean) || image.getAttribute('srcset')?.split(/\s+/)[0] || ''
+    const value=imageField(image)
     const url=value && urlOf(value,base)?.href || ''
-    // Clipboard HTML may link the thumbnail to the same expiring original.
-    const link=image.closest('a[href]')
-    if(link&&temporaryImage(link.getAttribute('href')!,base)&&!link.textContent?.trim())link.removeAttribute('href')
+    cleanNotionPictureLink(image,base,value)
     for(const field of [...clipboardImageFields,'srcset'])image.removeAttribute(field)
-    return {image,url:value?.startsWith('attachment:')?value:url,id,spaceId,file:undefined as File|undefined}
+    return {image,url:value?.startsWith('attachment:')?value:url,id,spaceId,file:rich?bound.get(image):undefined}
   })
-  const matched=matchClipboardImages(resources.map(item=>item.url),files)
-  for(const [i,file] of matched)resources[i].file=file
+  const used=new Set(resources.map(item=>item.file))
+  const remaining=resources.filter(item=>!item.file)
+  const matched=matchClipboardImages(remaining.map(item=>item.url),files.filter(file=>!used.has(file)))
+  for(const [i,file] of matched)remaining[i].file=file
   if(!images.length && files.length){
     for(const file of files){
       const image=document.createElement('img')
@@ -202,6 +270,7 @@ export function notionPaste(data:DataTransfer){
   return async (signal:AbortSignal,progress:(done:number,total:number)=>void)=>{
     signal.throwIfAborted()
     const stored=new Map<string|File,Promise<string>>()
+    const fetchPicture=imageBatchReader(readImage)
     let failed=0, linked=0
     async function save({image,url,id,spaceId,file}:typeof resources[number],signal:AbortSignal){
       if(!fragment.content.contains(image))return
@@ -210,9 +279,9 @@ export function notionPaste(data:DataTransfer){
         let local=stored.get(key)
         if(!local){
           local=(async()=>{
-            const blob=file||await readImage(url,id,spaceId,signal)
+            const blob=file?await incomingFile(file):await fetchPicture(url,id,spaceId,signal)
             signal.throwIfAborted()
-            return storeFile(file||new File([blob],image.alt||'Notion 图片',{type:blob.type}),signal)
+            return storeFile(blob instanceof File?blob:new File([blob],image.alt||'Notion 图片',{type:blob.type}),signal)
           })()
           stored.set(key,local)
         }
@@ -225,7 +294,7 @@ export function notionPaste(data:DataTransfer){
         // A static/older studio can still display the stable Notion URL when
         // CORS prevents reading its bytes. Never persist the expiring CDN URL.
         const remote=desktopImageUrl(url,id,spaceId)
-        if(remote){
+        if(remote&&!(error instanceof ImageBackoff)){
           const probe=new Image()
           probe.referrerPolicy='no-referrer'
           probe.src=remote.href

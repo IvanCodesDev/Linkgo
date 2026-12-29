@@ -1,5 +1,9 @@
 // Synthetic clipboard shapes. Keep the matrix in sync with the platform picker.
 export const cases={
+  reddit:'<figure><img src="https://i.redd.it/post.png"></figure>',
+  stackoverflow:'<p><img src="https://i.sstatic.net/sample.png" alt="example"></p>',
+  dingtalk:'<span><img src="https://alidocs.dingtalk.com/image/a.png"></span>',
+  tencentdocs:'<p><img src="https://docs.qq.com/image/a.png"></p>',
   wechat:'<section><img data-src="https://mmbiz.qpic.cn/a" src="data:image/gif;base64,QQ=="></section>',
   csdn:'<img data-original="https://i-blog.csdnimg.cn/direct/a.png">',
   juejin:'<figure><img data-src="//p3-juejin.byteimg.com/a"></figure>',
@@ -23,6 +27,9 @@ export const cases={
   baijiahao:'<img src="https://bjh-image.cdn.bcebos.com/a">',
   sohu:'<img data-echo="//img.itc.cn/a">',
   netease:'<img src="//dingyue.ws.126.net/a">',
+  cnblogs:'<p><img src="https://img2024.cnblogs.com/blog/11/a.png" alt="流程图"></p>',
+  modelscope:'<figure><img data-src="https://resources.modelscope.cn/race/image/a.png"></figure>',
+  aistudio:'<p><img src="https://ai-studio-static-online.cdn.bcebos.com/a.png"></p>',
   oschina:'<img data-actual-src="https://oscimg.oschina.net/a">',
   feishu:'<div data-block-type="image" data-src="https://my.feishu.cn/a"></div>',
   yuque:'<img data-lake-id="a" src="https://cdn.nlark.com/a">',

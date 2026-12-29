@@ -1,13 +1,15 @@
-import {storeFile} from './articleFiles'
+import {embeddedPicture} from './embeddedPicture'
+import {inlinePicture,pictureBytes} from './markdownMetadata'
+import {incomingFile,pictureInput,storeFile} from './articleFiles'
 import {clipboardImageFields,clipboardImageSource,clipboardTemplate,missingPicture,pastedMarkdown} from './markdown'
-import {importImages} from './importImages'
+import {imageBatchReader,importImages} from './importImages'
 import {isDingTalkImage} from '../scripts/clipboardCdn.mjs'
 import {tencentImage} from './tencentClipboard'
 
 // Desktop clipboard files often share "image.png". Reserve unambiguous
 // matches first, then pair the remaining files in clipboard order only
 // when the clipboard contains a complete set of images.
-export function matchClipboardImages(urls:string[],files:File[],pairTemporary=false){
+export function matchClipboardImages(urls:string[],files:File[],pairTemporary=false,keepMirrors=false){
   const matches=new Map<number,File>()
   if(!files.length)return matches
   const names=new Map<string,number[]>()
@@ -82,32 +84,101 @@ export function matchClipboardImages(urls:string[],files:File[],pairTemporary=fa
       }
     }
   }
-  for(const index of matches.keys())if(embedded.test(urls[index]))matches.delete(index)
+  if(!keepMirrors)for(const index of matches.keys())if(embedded.test(urls[index]))matches.delete(index)
   return matches
 }
 
 const temporary=/^(file:|blob:|cid:|data:image\/|$)/i
 const embedded=/^data:image\//i
-const signed=/[?&](?:x-amz-[\w-]+|access_token|token|key-pair-id|signature|x-signature|x-goog-signature|x-oss-signature|x-oss-security-token|ossaccesskeyid|tmpCode)=/i
-const limit=24*1024*1024
+// Read decoded parameter names as URLSearchParams does. A clipboard
+// can carry both HTML entities and encoded query keys in the same URL.
+export function privateImageUrl(url:URL){
+  if(url.username||url.password)return true
+  for(const key of url.searchParams.keys()){
+    if(/^(?:x-amz-.+|x-goog-signature|(?:x-|x-oss-|q-)?signature|x-oss-security-token|ossaccesskeyid|tmpcode|key-pair-id|access_token|token|(?:x-orig-)?(?:sign|authkey|expires)|auth_key|x-cos-security-token)$/i.test(key))return true
+  }
+  return false
+}
+
+// Match a caption only to a private resource actually used as a picture.
+// Keep ordinary links even if a different page has a signed query.
+export function privatePictureKey(value:string,base?:string){
+  if(!value||value.startsWith('#'))return ''
+  if(/^file:/i.test(value))return 'file:'+clipboardPath(value.slice(5))
+  if(temporary.test(value)||/^attachment:/i.test(value))return value.split('#',1)[0]
+  if(!base&&!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(value)){
+    const path=clipboardPath(value)
+    return path?'local:'+path:''
+  }
+  if(!value.includes('?')&&!value.includes('@'))return ''
+  try{
+    const url=new URL(value.startsWith('//')?'https:'+value:value,base)
+    if(!/^https?:$/.test(url.protocol)||!privateImageUrl(url))return ''
+    url.hash=''
+    return url.href
+  }catch{return ''}
+}
+// A copied formula can have a bitmap preview as well as MathML. If its
+// preview is replaced with editable math, reserve its original clipboard
+// slot before pairing anonymous files with the remaining article pictures.
+export function clipboardPictureFiles(root:DocumentFragment,files:File[],allImages=false){
+  const unchanged=()=>files
+  if(!files.length||!allImages&&!root.querySelector('math,.katex,mjx-container,.MathJax,[data-tex],[data-latex],[data-formula]'))return unchanged
+  const before=Array.from(root.querySelectorAll('img'))
+  const previews=allImages?before:before.filter(img=>img.closest('math,.katex,mjx-container,.MathJax,[data-tex],[data-latex],[data-formula]'))
+  if(!previews.length)return unchanged
+  const pictures=files.filter(pictureInput)
+  if(!pictures.length)return unchanged
+  const urls=before.map(img=>clipboardImageSource(img)||'')
+  const previewSet=new Set(previews)
+  return ()=>{
+    if(previews.every(img=>root.contains(img)))return files
+    const matches=matchClipboardImages(urls,pictures,false,true)
+    const removed=new Set<File>(),retained=new Set<File>()
+    for(const [index,file] of matches){
+      const img=before[index]
+      if(root.contains(img))retained.add(file)
+      else if(previewSet.has(img))removed.add(file)
+    }
+    // Never reassign an anonymous, unpaired file from a hidden block
+    // to the only visible slot left in an incomplete clipboard.
+    return files.filter(file=>retained.has(file)||!removed.has(file)&&(!allImages||!pictureInput(file)))
+  }
+}
+
+// Normalize each segment separately. A literal @ or + and its encoded
+// spelling identify one file, but %2F inside a name is never a new folder.
+export function clipboardPath(value:string){
+  const path=value.split(/[?#]/,1)[0].replace(/\\/g,'/').replace(/^(?:\.\/)+/,'')
+  return path.split('/').map(part=>{
+    try{part=decodeURIComponent(part)}catch{/* Literal percent in a filename. */}
+    return encodeURIComponent(part.normalize('NFC').replace(/[\ud800-\udfff]/gu,'\ufffd'))
+  }).join('/')
+}
 
 export function temporaryImageLink(href:string,candidates:string[],base?:string){
   if(temporary.test(href))return true
-  if(!signed.test(href))return false
-  try{
-    const url=new URL(href.startsWith('//')?'https:'+href:href,base)
-    url.hash=''
-    return candidates.some(src=>src.split('#',1)[0]===url.href)
-  }catch{return false}
+  if(!base&&!/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(href)){
+    const key=clipboardPath(href)
+    if(key&&candidates.some(src=>clipboardPath(src)===key))return true
+  }
+  const key=privatePictureKey(href,base)
+  return !!key&&candidates.some(src=>src.split('#',1)[0]===key)
 }
 
 async function embeddedFile(src:string,signal:AbortSignal){
-  if(src.length>limit*4/3+1024)return
+  signal.throwIfAborted()
+  if(src.length>pictureBytes*4/3+1024)return
   try{
-    // Only decode clipboard bytes. Never request a file path or a URL
-    // belonging to another application's blob store.
+    // Use the same byte checks as Markdown, HTML and ZIP imports. Never
+    // retry invalid raster data as a URL or save an error page as an image.
+    if(inlinePicture.test(src)&&/;base64,/i.test(src.slice(0,580))){
+      const {bytes,type,suffix}=embeddedPicture(src.split('#',1)[0])
+      return new File([bytes],'image.'+suffix,{type})
+    }
+    // Preserve browser decoding for non-Base64 input and SVG.
     const blob=await (await fetch(src,{signal})).blob()
-    if(blob.size&&blob.size<=limit&&blob.type.startsWith('image/'))
+    if(blob.size&&blob.size<=pictureBytes&&blob.type.startsWith('image/'))
       return new File([blob],'image',{type:blob.type})
   }catch{signal.throwIfAborted()}
 }
@@ -136,11 +207,12 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
     resources.push({image,url})
   }
   if(!resources.length)return
-  const pictures=files.filter(file=>file.type.startsWith('image/'))
+  const pictures=files.filter(pictureInput)
   const matched=matchClipboardImages(resources.map(item=>item.url),pictures,true)
   const byNode=new Map(Array.from(matched,([index,file])=>[resources[index].image,file]))
   return async(signal:AbortSignal,progress:(done:number,total:number)=>void,save=storeFile,download=readRemote)=>{
     const saved=new Map<File|string,Promise<string|undefined>>()
+    const fetchPicture=imageBatchReader(download)
     let missing=0,linked=0,unloadedYuque=0
     function cache(key:File|string,bytes:()=>Promise<File|undefined>,inner:AbortSignal){
       let local=saved.get(key)
@@ -155,13 +227,13 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
     }
     await importImages(resources,signal,async({image,url},inner)=>{
       const file=byNode.get(image)
-      let path=file?await cache(file,async()=>file,inner):undefined
+      let path=file?await cache(file,()=>incomingFile(file).catch(()=>undefined),inner):undefined
       const candidates=remote?.get(image)??[url]
       for(const src of candidates){
         if(path)break
         if(embedded.test(src))path=await cache(src,()=>embeddedFile(src,inner),inner)
         else if(remote&&/^https:\/\//i.test(src)){
-          path=await cache(src,()=>download(src,inner).catch(()=>{inner.throwIfAborted();return undefined}),inner)
+          path=await cache(src,()=>fetchPicture(src,inner).catch(()=>{inner.throwIfAborted();return undefined}),inner)
         }
       }
       inner.throwIfAborted()
@@ -169,9 +241,9 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
         // A document-only resource can appear to work for the author but
         // cannot be relied on by readers or other publishing platforms.
         path=candidates.find(src=>{
-          if(!/^https?:\/\//i.test(src)||signed.test(src))return false
+          if(!/^https?:\/\//i.test(src))return false
           const url=new URL(src)
-          return !isDingTalkImage(url)&&!tencentImage(url)
+          return !privateImageUrl(url)&&!isDingTalkImage(url)&&!tencentImage(url)
         })
         if(path)linked++
       }

@@ -1,3 +1,4 @@
+import {ImageBackoff,readImageResponse} from './imageMetadata.mjs'
 import {desktopImageUrl,isNotionMedia} from './notionAttachment.mjs'
 
 const hosts = ['app.notion.com','www.notion.so','notion.so','www.notion.com','notion.com']
@@ -26,7 +27,7 @@ function dataUrl(blob){
 
 // Executed only in Notion tabs. Read the image actually used by the copied block.
 async function readDisplayedImage(address,blockId){
-  const root=blockId && document.querySelector('[data-block-id="'+CSS.escape(blockId)+'"]')
+  const root=blockId?document.querySelector('[data-block-id="'+CSS.escape(blockId)+'"]'):null
   const pictures=root?.matches('img')?[root]:Array.from(root?root.querySelectorAll('img'):document.images)
   const image=pictures.find(pic=>{
     const src=pic.currentSrc||pic.src
@@ -41,8 +42,31 @@ async function readDisplayedImage(address,blockId){
   const src=image.currentSrc||image.src
   try{
     const response=await fetch(src,{credentials:'same-origin',signal:AbortSignal.timeout(6500)})
-    const blob=await response.blob()
-    if(response.ok&&blob.size>0&&blob.size<24*1024*1024&&blob.type.startsWith('image/')){
+    // This function is serialized into the tab without module imports.
+    const limit=24*1024*1024
+    const type=response.headers.get('content-type')||''
+    const length=response.headers.get('content-length')
+    if(!response.ok||response.status===206||response.headers.has('content-range')||
+       length!==null&&(!/^\d+$/.test(length)||Number(length)>limit)||!/^image\//i.test(type)){
+      await response.body?.cancel().catch(()=>{})
+      if(response.status===429||response.headers.has('retry-after'))return {backoff:true}
+      return {src}
+    }
+    const reader=response.body.getReader()
+    const chunks=[]
+    let size=0
+    try{
+      while(true){
+        const {done,value}=await reader.read()
+        if(done)break
+        size+=value.byteLength
+        if(size>limit){await reader.cancel();return {src}}
+        chunks.push(value)
+      }
+    }finally{reader.releaseLock()}
+    if(response.type!=='cors'&&length!==null&&!response.headers.has('content-encoding')&&size!==Number(length))return {src}
+    if(size){
+      const blob=new Blob(chunks,{type})
       return await new Promise(resolve=>{
         const reader=new FileReader()
         reader.onload=()=>resolve({data:reader.result})
@@ -62,17 +86,22 @@ export async function importNotionImage(address,id,spaceId){
     try{
       const res=await fetch(desktop,{credentials:'include',redirect:'follow',signal:AbortSignal.timeout(15000)})
       const final=new URL(res.url)
-      if(res.ok && (final.href===desktop.href || isNotionMedia(final)) && res.headers.get('content-type')?.startsWith('image/')){
-        const blob=await res.blob()
-        if(blob.size>0 && blob.size<24*1024*1024)return {data:await dataUrl(blob)}
+      if(final.href===desktop.href || isNotionMedia(final)){
+        const blob=await readImageResponse(res,{localReader:res.type!=='cors',rasterOnly:false})
+        return {data:await dataUrl(blob)}
       }
-    }catch{ /* A matching open Notion tab can still supply the attachment. */ }
+      await res.body?.cancel()
+    }catch(error){
+      if(error instanceof ImageBackoff)throw error
+      // A matching open Notion tab can still supply the attachment.
+    }
   }
   const candidates=new Set([address])
   const patterns=[...hosts.map(host=>'https://'+host+'/*'),'https://*.notion.site/*']
   const tabs=await chrome.tabs.query({url:patterns})
   for(const tab of tabs){
     const [read]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:readDisplayedImage,args:[address,blockId]}).catch(()=>[])
+    if(read?.result?.backoff)throw new ImageBackoff()
     if(read?.result?.data)return {data:read.result.data}
     if(read?.result?.src)candidates.add(read.result.src)
   }
@@ -88,10 +117,13 @@ export async function importNotionImage(address,id,spaceId){
       // Once Notion recycles a block, the page can no longer resolve it
       // from a displayed image. Its /image endpoint redirects to the CDN.
       const res=await fetch(source.url,{credentials:source.auth?'include':'omit',redirect:source.auth?'follow':'error',signal:AbortSignal.timeout(12000)})
-      if(!res.ok||res.redirected&&!isNotionMedia(new URL(res.url)))continue
-      const blob=await res.blob()
-      if(blob.type.startsWith('image/')&&blob.size>0&&blob.size<24*1024*1024)return {data:await dataUrl(blob)}
-    }catch{ /* Try the next representation from this clipboard image. */ }
+      if(res.redirected&&!isNotionMedia(new URL(res.url))){await res.body?.cancel();continue}
+      const blob=await readImageResponse(res,{localReader:res.type!=='cors',rasterOnly:false})
+      return {data:await dataUrl(blob)}
+    }catch(error){
+      if(error instanceof ImageBackoff)throw error
+      // Try the next representation from this clipboard image.
+    }
   }
   throw new Error('无法读取 Notion 图片，请打开有访问权限的原文后重新复制')
 }

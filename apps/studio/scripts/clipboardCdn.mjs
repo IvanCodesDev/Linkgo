@@ -5,9 +5,11 @@ const hosts=new Set([
   'static001.geekbang.org','static001.infoq.cn','static.infoq.cn','xqimg.imedao.com',
   'oscimg.oschina.net','static.oschina.net','img.itc.cn','dingyue.ws.126.net','img.126.net',
   'nimg.ws.126.net','static.ws.126.net',
+  'resources.modelscope.cn','ai-studio-static-online.cdn.bcebos.com',
   'pics0.baidu.com','baijiahao-image.cdn.bcebos.com','bjh-image.cdn.bcebos.com'
 ])
 const numbered=[
+  /^img(?:20\d{2})?\.cnblogs\.com$/,
   /^sns-web-i\d+\.rednotecdn\.com$/,
   /^p\d+-xtjj-sign\.byteimg\.com$/,
   /^p\d+-(?:juejin|volc-community)(?:-sign)?\.(?:byteimg\.com|juejin\.cn)$/,

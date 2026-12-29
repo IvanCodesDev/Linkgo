@@ -89,7 +89,7 @@ export function captureArticle(platform,expectedUrl){
   // Keep only inert presentation nodes when no authored TeX is present.
   // Studio uses the same conversion as paste before comparing the text.
   const mathElements=new WeakSet()
-  const vocabulary=new Set('math mrow mi mo mn mtext msub msup msubsup mfrac msqrt mroot mstyle munder mover munderover mfenced mtable mtr mtd'.split(' '))
+  const vocabulary=new Set('math mrow mi mo mn mtext mspace msub msup msubsup mfrac msqrt mroot mstyle munder mover munderover mfenced mtable mtr mtd'.split(' '))
   for(const formula of body.querySelectorAll('.katex,mjx-container,.MathJax_Display,.MathJax,[data-formula],[data-tex],[data-latex],math')){
     if(!body.contains(formula)||mathElements.has(formula)||formula.closest('pre,code'))continue
     // A container can group independent expressions with prose between
@@ -99,11 +99,18 @@ export function captureArticle(platform,expectedUrl){
       continue
     }
     const math=formula.localName==='math'?formula:formula.querySelector('math')
-    const tex=formula.querySelector('annotation[encoding="application/x-tex" i],annotation[encoding="application/x-latex" i]')?.textContent||
-      formula.getAttribute('data-formula')||formula.getAttribute('data-tex')||formula.getAttribute('data-latex')||math?.getAttribute('alttext')
+    const original=Array.from(formula.querySelectorAll('annotation[encoding="application/x-tex" i],annotation[encoding="application/x-latex" i]'),el=>el.textContent.trim()).find(Boolean)
+    const tex=original||[formula,math].flatMap(host=>['data-formula','data-tex','data-latex','alttext'].map(k=>host?.getAttribute(k)?.trim())).find(Boolean)
     const display=(math||formula).closest('.katex-display,.MathJax_Display,[display="true"],[display="block"]')
     if(tex?.trim()){writeMath(formula,tex,display);continue}
     if(!math)continue
+    // A presentation tree can be followed by prose or a second rendering
+    // inside <semantics>. Never transfer those alternatives as article text
+    // or allow their images to enter the list of files to download.
+    for(const group of [...math.querySelectorAll('semantics')].reverse()){
+      const [main,...extra]=group.children
+      if(main&&extra.every(child=>['annotation','annotation-xml'].includes(child.localName)))group.replaceWith(main)
+    }
     const nodes=[math,...math.querySelectorAll('*')]
     if(nodes.some(el=>!vocabulary.has(el.localName))){
       const src=math.getAttribute('altimg')
@@ -117,7 +124,9 @@ export function captureArticle(platform,expectedUrl){
     for(const el of nodes){
       mathElements.add(el)
       for(const attr of el.getAttributeNames()){
-        if(!['mathvariant','linethickness','bevelled','open','close','separators'].includes(attr))el.removeAttribute(attr)
+        if(el.localName==='mspace'&&['width','linebreak'].includes(attr))continue
+        if(el.localName==='mtd'&&['columnspan','rowspan'].includes(attr))continue
+        if(!['mathvariant','linethickness','bevelled','open','close','separators','accent','accentunder'].includes(attr))el.removeAttribute(attr)
       }
     }
     if(display)math.setAttribute('display','block')

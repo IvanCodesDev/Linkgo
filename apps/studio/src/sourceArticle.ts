@@ -1,12 +1,14 @@
+import {ImageBackoff,IncompleteImage,readImageResponse} from '../../extension/imageMetadata.mjs'
 import {articleSource} from '../../extension/articleSource.js'
 import {normalizeClipboardMath} from './clipboardMath'
 import {isArticleCdn} from '../../extension/articleCdn.mjs'
 import {desktopImageUrl} from '../../extension/notionAttachment.mjs'
 import {isClipboardCdn} from '../scripts/clipboardCdn.mjs'
 import {storeFile} from './articleFiles'
-import {importImages} from './importImages'
+import {imageBatchReader,importImages} from './importImages'
 import {normalizeClipboardCode,normalizeClipboardTables,pastedMarkdown,renderMarkdown} from './markdown'
-import {normalizeClipboardTasks,normalizeListStarts,restoreClipboardLists} from './clipboardLists'
+import {normalizeClipboardTasks,restoreClipboardLists} from './clipboardLists'
+import {normalizeListStarts} from './orderedLists'
 import {restoreArticleAnchors,splitArticleCards} from './articleAnchors'
 import type {Draft,ArticleSource} from './data'
 
@@ -62,11 +64,7 @@ export async function fetchSourceImage(address:string,signal:AbortSignal,retry=f
     timeout.throwIfAborted()
     try{
       const response=await request()
-      if([408,500,502,503,504].includes(response.status)){
-        await response.body?.cancel()
-        throw new IncompleteImage('无法获取原图')
-      }
-      return await readSourceBytes(response,options.signal!,!!proxy)
+      return await readImageResponse(response,{signal:options.signal!,localReader:!!proxy})
     }catch(error){
       signal.throwIfAborted()
       timeout.throwIfAborted()
@@ -76,42 +74,6 @@ export async function fetchSourceImage(address:string,signal:AbortSignal,retry=f
   }
 }
 
-class IncompleteImage extends Error{}
-
-async function readSourceBytes(response:Response,signal:AbortSignal,localReader:boolean){
-  const limit=24*1024*1024
-  const type=response.headers.get('content-type')?.split(';')[0].trim().toLowerCase().replace(/^image\/jpg$/,'image/jpeg')
-  const length=Number(response.headers.get('Content-Length'))
-  if(!response.ok||!response.body||!type||!/^image\/(?:jpeg|png|webp|gif|avif)$/.test(type)||length>limit){
-    await response.body?.cancel()
-    throw new Error('无法获取原图')
-  }
-  if(response.status===206){
-    await response.body.cancel()
-    throw new IncompleteImage('图片未传输完整')
-  }
-  const reader=response.body.getReader()
-  const parts:BlobPart[]=[]
-  let size=0
-  while(true){
-    const {value,done}=await reader.read()
-    signal.throwIfAborted()
-    if(done)break
-    size+=value.byteLength
-    if(size>limit){
-      await reader.cancel()
-      throw new Error('图片超过 24 MB')
-    }
-    parts.push(value)
-  }
-  // Cross-origin responses may hide Content-Encoding. Only compare the
-  // declared length on our own uncompressed, same-origin reader.
-  if(localReader&&length>0&&!response.headers.has('content-encoding')&&size!==length){
-    throw new IncompleteImage('图片未传输完整')
-  }
-  if(!size)throw new Error('图片内容为空')
-  return new Blob(parts,{type})
-}
 async function localImage(address:string,signal:AbortSignal){
   const blob=await fetchSourceImage(address,signal,true)
   const bitmap=await createImageBitmap(blob)
@@ -185,22 +147,26 @@ export async function prepareImport(content:CapturedArticle,id:string,completed:
   const originals=pictures.map(img=>img.getAttribute('src')||'')
   const unique=[...new Set(originals)]
   const failed=new Set<string>()
+  const fetchPicture=imageBatchReader(save)
+  let limited=false
   await importImages(unique,signal,async(src,worker)=>{
     if(completed.has(src))return
     try{
-      const path=await save(src,worker)
+      const path=await fetchPicture(src,worker)
       worker.throwIfAborted()
       completed.set(src,path)
     }catch(error){
       worker.throwIfAborted()
       if(error instanceof DOMException&&error.name==='QuotaExceededError')throw new Error('本地存储空间不足，请清理空间后重试')
+      if(error instanceof ImageBackoff)limited=true
       failed.add(src)
     }
   },(done,total)=>progress('读取原图 '+done+' / '+total))
   signal.throwIfAborted()
   if(failed.size){
     const positions=originals.flatMap((src,i)=>failed.has(src)?[i+1]:[])
-    throw new Error('正文第 '+positions.join('、')+' 张图片无法存入本机，请检查原图和网络后重试。')
+    const reason=limited?'图片服务请求受限，请稍后重试。':'请检查原图和网络后重试。'
+    throw new Error('正文第 '+positions.join('、')+' 张图片无法存入本机，'+reason)
   }
   pictures.forEach((img,i)=>img.setAttribute('src',completed.get(originals[i])!))
   progress('核对正文与排版')
