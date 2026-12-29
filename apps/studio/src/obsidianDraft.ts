@@ -1,14 +1,13 @@
 import {digest} from './articleFiles'
 import {readRemote} from './clipboardImages'
-import {checkConvertedMarkdown,clipboardTemplate,compactDeliveryTables,openMarkdown,renderMarkdown} from './markdown'
-import {exportMarkdown,safeName} from './markdownExport'
+import {exportMarkdown,noteSource,safeName} from './markdownExport'
 import {obsidianLink} from './obsidianLink'
 import {selectedVault,vaultRecord} from './obsidianVault'
 import type {Draft} from './data'
 import type {DeliveryProgress} from './deliveryProgress'
 
 type Progress=(value:DeliveryProgress)=>void
-type Plan={name:string,hash:string,assetHash?:string,pipeTables?:true,assetPaths?:2}
+type Plan={name:string,hash:string,assetHash?:string,pipeTables?:true,assetPaths?:2|3}
 type Directory=FileSystemDirectoryHandle
 const conflict='目标文件已变化，已停止写入。请检查仓库中的笔记和附件。'
 
@@ -67,19 +66,11 @@ export async function saveObsidian(article:Draft,taskId:string,progress:Progress
   const key='note:'+account+':'+taskId
   const files=new Map<string,Blob>()
   const folder='assets/'+taskId
-  const source=openMarkdown(article)
   // A resumed write must reproduce the bytes reserved by the previous build.
   const plan=await vaultRecord<Plan>(key)
-  if(!plan||plan.pipeTables){
-    const compact=compactDeliveryTables(source.source)
-    if(compact!==source.source){
-      checkConvertedMarkdown(clipboardTemplate(renderMarkdown(source.source,new Map())).content,compact)
-      source.source=compact
-    }
-  }
-  const {blob}=await exportMarkdown({...source,title:article.title,excerpt:article.excerpt,cover:article.cover},
+  const {blob}=await exportMarkdown(noteSource(article,!plan||!!plan.pipeTables),
     new AbortController().signal,label=>progress({percent:20,label}),undefined,
-    {folder,files,picture:readRemote,legacyFiles:!!plan&&!plan.assetPaths})
+    {folder,files,picture:readRemote,legacyFiles:!!plan&&!plan.assetPaths,originalImageNames:plan?.assetPaths===2})
   const hash=await digest(blob)
   // A changed image can still produce the exact same Markdown path. Bind
   // retries to all original bytes, including files not yet written on disk.
@@ -102,7 +93,7 @@ export async function saveObsidian(article:Draft,taskId:string,progress:Progress
       throw Error('附件或封面内容已变化，已停止写入。请恢复原文件，或用新内容重新分发。')
     const name=prior?.name??await newName(dir,base)
     const url=obsidianLink(root.name,'LinkGo/'+name)
-    if(!prior)await vaultRecord(key,{name,hash,assetHash,pipeTables:true,assetPaths:2})
+    if(!prior)await vaultRecord(key,{name,hash,assetHash,pipeTables:true,assetPaths:3})
     if(files.size){
       const assets=await dir.getDirectoryHandle('assets',{create:true})
       const output=await assets.getDirectoryHandle(taskId,{create:true})

@@ -285,3 +285,21 @@ test('Obsidian preserves name collisions, resumes the recorded file and refuses 
   assert.throws(()=>checkedObsidianLink(link+'&append=true'))
   assert.throws(()=>checkedObsidianLink('obsidian://open?vault=x&file=LinkGo%2F..%2Fx.md'))
 })
+
+test('Obsidian chooses the true picture suffix on new notes and can still resume a version 2 reservation',async t=>{
+  const {article,dir}=await setup(t)
+  const {digest}=await import('../../studio/src/articleFiles.ts')
+  const encoded='R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  article.title='格式'
+  article.excerpt=''
+  article.markdown='![图](data:image/png;base64,'+encoded+')'
+  const old='---\ntitle: "格式"\n---\n\n![图](assets/previous/file-1.png)'
+  const key='note:'+article.destinations.obsidian.account+':previous'
+  await vaultRecord(key,{hash:await digest(new Blob([old])),name:'旧格式.md',pipeTables:true,assetPaths:2})
+  await saveObsidian(article,'previous',()=>{})
+  assert.equal(await readFile(join(dir,'旧格式.md'),'utf8'),old)
+  await saveObsidian(article,'next',()=>{})
+  await saveObsidian(article,'next',()=>{})
+  assert.equal(await readFile(join(dir,'格式.md'),'utf8'),old.replace('previous/file-1.png','next/file-1.gif'))
+  assert.equal((await readFile(join(dir,'assets/next/file-1.gif'))).toString('base64'),encoded)
+})

@@ -681,3 +681,90 @@ test('older plugins can still send a separate cover and untrusted filenames are 
     await assert.rejects(prepareObsidian(form,signal),/路径无效/)
   }
 })
+
+test('desktop transfer excludes commented files after a code sample and preserves the next equation',async()=>{
+  const body=['~~~md','$$','~~~','','甲%%仅备注 ![[藏图.png]] [附件](内部.pdf)%%乙','','$$x$$','','![[正文.png]]'].join('\n')
+  const {plan}=await prepareObsidian(desktopForm(body,'文章/笔记.md',['文章/藏图.png','文章/正文.png']),signal)
+  assert.deepEqual(plan.files.map(f=>f.name),['正文.png'])
+  assert.doesNotMatch(plan.source,/仅备注|藏图|内部.pdf/)
+  assert.match(plan.source,/甲乙\n\n\$\$x\$\$/)
+})
+
+for(const [original,link,alt] of [
+  ['![[末图.png\\|预览]]','末图.png','预览'],
+  ['![[末图.png\\|180x90]]','末图.png',''],
+  ['![图\\]示](<图表 (2).png> "注释")','图表 (2).png','图]示'],
+  ['![图 B](图表(2).png)','图表(2).png','图 B']
+]){
+  test('a delayed Obsidian table embed survives a partial metadata cache '+original,async t=>{
+    const row='|示例|结束|\n|---|---|\n|'+original+'|同一行|\n\n'
+    const {app,view,cache,reads,take,opened}=await launch(t,row)
+    const offset=view.getViewData().indexOf(original)
+    const last={link,original,position:{start:{offset},end:{offset:offset+original.length}}}
+    let attempts=0
+    app.metadataCache.getFileCache=()=>++attempts===1?cache:{...cache,embeds:[...cache.embeds,last]}
+    app.metadataCache.getFirstLinkpathDest=name=>({name,path:'图片/'+name,stat:{size:3}})
+    await document.querySelector('.lg-actions button').onclick()
+    assert.deepEqual(reads,['图片/配图 1.png','图片/'+link])
+    assert.equal(attempts,2)
+    const {plan}=await prepareObsidian(await (await take(opened[0].split('obsidian-')[1])).formData(),signal)
+    assert.deepEqual(plan.missing,[])
+    const draft=await importMarkdown(plan,signal,()=>{},async f=>'/_linkgo/files/image/'+plan.files.indexOf(f))
+    const body=document.createElement('template')
+    body.innerHTML=draft.body
+    const table=body.content.querySelectorAll('table')[1]
+    assert.equal(table.rows[1].cells.length,2)
+    assert.equal(table.querySelector('img')?.alt,alt)
+    assert.equal(table.querySelector('img')?.getAttribute('src'),'/_linkgo/files/image/1')
+    assert.equal(table.rows[1].cells[1].textContent.trim(),'同一行')
+    assert.equal(body.content.lastElementChild.textContent,'末段')
+  })
+}
+
+test('an incomplete cache entry is retried before a single vault picture is read',async t=>{
+  const {app,cache,reads,opened}=await launch(t)
+  let attempts=0
+  app.metadataCache.getFileCache=()=>++attempts===1?{embeds:[...cache.embeds,{link:'待更新.png'}]}:cache
+  const lookups=[]
+  app.metadataCache.getFirstLinkpathDest=name=>{
+    lookups.push(name)
+    return {name,path:'素材/'+name,stat:{size:3}}
+  }
+  await document.querySelector('.lg-actions button').onclick()
+  assert.equal(attempts,2)
+  assert.ok(lookups.every(n=>n==='配图 1.png'))
+  assert.deepEqual(reads,['素材/配图 1.png'])
+  assert.equal(opened.length,1)
+})
+
+test('desktop handoff localizes encoded links to an embedded image without opening unreferenced or double-escaped files',async t=>{
+  const source='图像/甲%20(2).png'
+  const thumb='![预览](<'+source+'> "图题")'
+  const linked='['+thumb+'](图像/甲%20%282%29.png#view "放大")'
+  const full='[跳转](<图像/甲%20(2).png#section>)'
+  const other='[同名](归档/甲%20%282%29.png)'
+  const literal='[另一个名字](图像/甲%2520(2).png)'
+  const {app,view,cache,reads,take,opened}=await launch(t,[linked,full,other,literal,''].join('\n\n'))
+  const entry=(original,link)=>{
+    const offset=view.getViewData().indexOf(original)
+    return {original,link,position:{start:{offset},end:{offset:offset+original.length}}}
+  }
+  cache.embeds.push(entry(thumb,'图像/甲 (2).png'))
+  cache.links=[entry(linked,'图像/甲 (2).png#view'),entry(full,'图像/甲 (2).png#section'),
+    entry(other,'归档/甲 (2).png'),entry(literal,'图像/甲%20(2).png')]
+  const lookups=[]
+  app.metadataCache.getFirstLinkpathDest=path=>{
+    lookups.push(path)
+    return {name:path.split('/').at(-1),path:'素材/'+path,stat:{size:3}}
+  }
+  await document.querySelector('.lg-actions button').onclick()
+  assert.deepEqual(reads,['素材/配图 1.png','素材/图像/甲 (2).png'])
+  assert.ok(lookups.every(name=>name==='配图 1.png'||name==='图像/甲 (2).png'))
+  const form=await (await take(opened[0].split('obsidian-')[1])).formData()
+  const content=await form.get('note').text()
+  const path='../'+encodeURIComponent('素材')+'/'+encodeURIComponent('图像')+'/'+encodeURIComponent('甲')+'%20%282%29.png'
+  assert.ok(content.includes('[![预览]('+path+' "图题")]('+path+'#view "放大")'))
+  assert.ok(content.includes('[跳转]('+path+'#section)'))
+  assert.ok(content.includes(other))
+  assert.ok(content.includes(literal))
+})

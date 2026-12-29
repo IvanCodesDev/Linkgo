@@ -17,7 +17,10 @@ if(!legacy){
   assert.ok(readFileSync(new URL('main.js',plugin),'utf8').includes('linkgo-entry'))
   assert.match(css,/\.linkgo-entry::before/)
   const icons=[...css.matchAll(/\.lg-icon\[data-platform="([a-z0-9]+)"\] \{ background-image:url\(data:image\//g)]
-  assert.equal(new Set(icons.map(match=>match[1])).size,27)
+  // The desktop plugin can send to every target except its own vault.
+  const platforms=JSON.parse(readFileSync(new URL('apps/extension/notionPlatforms.json',root),'utf8'))
+  const online=platforms.map(([id])=>id).filter(id=>id!=='obsidian')
+  assert.deepEqual(icons.map(match=>match[1]).sort(),online.sort())
 }
 const extension=JSON.parse(readFileSync(new URL('apps/extension/manifest.json',root),'utf8'))
 assert.equal(manifest.version,extension.version)

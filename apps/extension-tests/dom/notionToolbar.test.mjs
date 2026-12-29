@@ -462,15 +462,18 @@ test('Notion stops on cancellation, page switches, and skipped sections',async t
 test('recycled Notion image blocks can follow the Notion media redirect only',async t=>{
   const worker={tabs:{query:async()=>[]}}
   globalThis.chrome=worker
-  globalThis.FileReader=ui.window.FileReader
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){this.result='data:'+blob.type+';base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64');this.onload()}
+  }
   t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
   const media='https://img.notionusercontent.com/file'
   let destination=media
   const opts=[]
   t.mock.method(globalThis,'fetch',async(address,init)=>{
     opts.push([init.credentials,init.redirect])
-    return {ok:true,redirected:address.href!==destination,url:destination,
-      blob:async()=>new ui.window.Blob(['abc'],{type:'image/png'})}
+    return Object.defineProperties(new Response('abc',{headers:{'content-type':'image/png'}}),{
+      redirected:{value:address.href!==destination},url:{value:destination}
+    })
   })
   const link=origin+'/image/file'
   assert.equal((await importNotionImage(link,id)).data,'data:image/png;base64,YWJj')
@@ -519,4 +522,155 @@ test('Notion SPA handoff uses the live URL, an inactive tab, and a tab-bound one
   await assert.rejects(notionRequest({...open,platform:'csdn'},sender))
   await notionRequest(open,sender)
   assert.deepEqual(events.at(-1),{platform:'juejin'})
+})
+
+function numberedBlock(key,n,label,nested=''){
+  return '<div class="notion-numbered_list-block" data-block-id="'+key+'"><div><div contenteditable="false" aria-hidden="true">'+n+'.</div>'+
+    '<div><div contenteditable="true">'+label+'</div>'+nested+'</div></div></div>'
+}
+
+for(const via of ['toolbar','paste']){
+  async function notionSelection(html){
+    if(via==='toolbar')return (await prepareNotion(capture(html),'list',new Map(),()=>{},new AbortController().signal)).markdown
+    const {notionPaste}=await import('../../studio/src/notionPaste.ts')
+    const paste=notionPaste({types:['text/html'],getData:key=>key==='text/html'?html:'',files:[]})
+    return (await paste(new AbortController().signal,()=>{})).source
+  }
+
+  test('Notion '+via+' retains the visible first ordinal of a selection, numbered children and a later restart',async()=>{
+    const {renderMarkdown}=await import('../../studio/src/markdown.ts')
+    const child=numberedBlock('sub1',7,'子项一')+numberedBlock('sub2',8,'子项二')
+    const html=numberedBlock('one',3,'项目三',child)+numberedBlock('two',4,'项目四')+numberedBlock('last',10,'自定义编号')
+    const md=await notionSelection(html)
+    const doc=document.createElement('template')
+    doc.innerHTML=renderMarkdown(md,new Map())
+    assert.deepEqual([...doc.content.querySelectorAll('ol')].map(el=>[el.start,el.children.length]),[[3,2],[7,2],[10,1]],md)
+    assert.equal(doc.content.querySelector('li > ol')?.start,7)
+    assert.equal(doc.content.textContent.replace(/\s/g,''),'项目三子项一子项二项目四自定义编号')
+  })
+
+  test('Notion '+via+' keeps accessible checklist controls and never strips a real numbered paragraph',async()=>{
+    const task=(id,label,state)=>'<div class="notion-to_do-block" data-block-id="'+id+'"><button role="checkbox" aria-checked="'+state+'"><svg></svg></button><div contenteditable="true">'+label+'</div></div>'
+    const html=task('a','已完成','true')+task('b','未完成','false')+
+      '<div class="notion-bulleted-list-block" data-block-id="c"><p>2.</p><div><div contenteditable="true">原文</div></div></div>'
+    const md=await notionSelection(html)
+    assert.match(md,/\[x\]\s+已完成/i)
+    assert.match(md,/\[ \]\s+未完成/)
+    assert.match(md,/2\\?\./)
+    assert.ok(md.includes('原文'))
+  })
+}
+
+test('structured Notion selections pair each ordinal by block ID and preserve rich runs instead of the HTML label',async()=>{
+  const {notionPaste}=await import('../../studio/src/notionPaste.ts')
+  const {renderMarkdown}=await import('../../studio/src/markdown.ts')
+  const entry=(key,label,nested=[])=>({id:key,type:'numbered_list',properties:{title:[[label,[['b']]]]},content:nested})
+  const rows=[entry('first','三',['child']),entry('second','四'),entry('child','下层'),entry('final','另起')]
+  const block=Object.fromEntries(rows.map(value=>[value.id,{value}]))
+  const blocks=[{blockId:'first',blockSubtree:{block}},{blockId:'second'},{blockId:'final'}]
+  const type='web text/_notion-blocks-v3-123'
+  for(const html of [
+    numberedBlock('first',3,'标题',numberedBlock('child',7,'子标题'))+numberedBlock('second',4,'标题')+numberedBlock('final',10,'标题'),
+    '<ol start="3"><li data-block-id="first">标题<ol start="7"><li data-block-id="child">子标题</li></ol></li><li data-block-id="second">标题</li><li data-block-id="final" value="10">标题</li></ol>'
+  ]){
+    const paste=notionPaste({types:[type,'text/html'],getData:k=>k===type?JSON.stringify({blocks}):k==='text/html'?html:'',files:[]})
+    const {source}=await paste(new AbortController().signal,()=>{})
+    const doc=document.createElement('template')
+    doc.innerHTML=renderMarkdown(source,new Map())
+    assert.equal(doc.content.querySelectorAll('strong').length,4,source)
+    assert.deepEqual([...doc.content.querySelectorAll('ol')].map(el=>[el.start,el.children.length]),[[3,2],[7,1],[10,1]],source)
+    assert.equal(doc.content.textContent.replace(/\s/g,''),'三下层四另起')
+  }
+})
+
+test('Notion worker never hands the editor partial, oversized or mislabeled sign-in bytes',async t=>{
+  const media='https://img.notionusercontent.com/photo'
+  const headers={'Content-Type':'image/png'}
+  let reads=0
+  const bytes=[
+    new Response('ab',{status:206,headers}),
+    new Response('ab',{headers:{...headers,'Content-Range':'bytes 0-1/50'}}),
+    new Response('ab',{headers:{...headers,'Content-Length':'26000000'}}),
+    new Response('<html>sign in</html>',{headers})
+  ]
+  globalThis.chrome={tabs:{query:async()=>[]}}
+  globalThis.FileReader=class{
+    readAsDataURL(blob){reads++;this.result='data:'+blob.type+';base64,YWI=';this.onload()}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
+  t.mock.method(globalThis,'fetch',async()=>bytes.shift())
+  for(let i=0;i<4;i++)await assert.rejects(importNotionImage(media,id),/无法读取/)
+  assert.equal(reads,0)
+  assert.equal(bytes.length,0)
+})
+
+test('Notion tab image lookup accepts exact URLs without a block, falls back safely and observes cooldown',async t=>{
+  const media='https://img.notionusercontent.com/photo'
+  const headers={'Content-Type':'image/png'}
+  const queue=[
+    new Response('bad',{status:206,headers}),new Response('good',{headers}),
+    new Response(null,{status:429}),new Response('good',{headers})
+  ]
+  const calls=[]
+  const img=ui.window.document.createElement('img')
+  img.src=media
+  ui.window.document.body.append(img)
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){this.result='data:'+blob.type+';base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64');this.onload()}
+  }
+  globalThis.chrome={tabs:{query:async()=>[{id:33}]},scripting:{executeScript:async({func,args})=>{
+    // Serialize it as the browser does. No helpers from the worker scope.
+    const run=Function('return ('+String(func)+')')()
+    return [{result:await run(...args)}]
+  }}}
+  t.after(()=>{img.remove();delete globalThis.chrome;delete globalThis.FileReader})
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(String(url),media)
+    calls.push(options.credentials)
+    return queue.shift()
+  })
+  assert.equal((await importNotionImage(media)).data,'data:image/png;base64,Z29vZA==')
+  await assert.rejects(importNotionImage(media),/稍后/)
+  assert.equal((await importNotionImage(media)).data,'data:image/png;base64,Z29vZA==')
+  assert.deepEqual(calls,['same-origin','omit','same-origin','same-origin'])
+})
+
+test('Notion toolbar keeps article destinations on pictures and drops same-image or private preview links',async()=>{
+  const src='https://media.example.org/p.png'
+  const urls=['https://example.org/plan?item=5&b=8#detail','/note',src,src+'#zoom','blob:https://app.notion.com/xyz','file:///folder/image.png','https://media.example.org/p?x-oss-signature=PRIVATE','https://user:PRIVATE@media.example.org/p']
+  const article=capture(urls.map((link,i)=>'<p><a href="'+link+'"><img alt="图'+i+'" src="'+src+'"></a></p>').join('')+
+    '<p><a href="/section">查看说明<img src="'+src+'" alt="说明"></a></p>')
+  const draft=await prepareNotion(article,'pic',new Map(),()=>{},new AbortController().signal,
+    async()=>new Blob(['bytes'],{type:'image/png'}),async()=>'/_linkgo/files/image/abc')
+  const content=document.createElement('template')
+  content.innerHTML=draft.body
+  assert.deepEqual(Array.from(content.content.querySelectorAll('a'),a=>a.getAttribute('href')),
+    [urls[0],origin+'/note',origin+'/section'])
+  assert.equal(content.content.querySelectorAll('img').length,9)
+  assert.doesNotMatch(draft.markdown,/PRIVATE|media\.example|blob:|file:\/\//)
+})
+
+test('Notion toolbar excludes hidden placeholders, preserves math source and reads only visible image blocks',async()=>{
+  const article=capture('<div hidden><div class="notion-image-block"><img></div>隐藏原稿</div>'+
+    '<div style="display:none"><img src="/hidden">隐藏图</div><span aria-hidden="true"><img src="/icon"></span>'+
+    '<p>计算<span class="katex"><span class="katex-mathml" hidden><math><annotation encoding="application/x-tex">x_i</annotation></math></span><span aria-hidden="true">预览</span></span></p>'+
+    '<div class="notion-image-block" data-block-id="visible"><a href="/target"><img alt="配图" src="/shown"></a></div>')
+  const seen=[]
+  const draft=await prepareNotion(article,'pic',new Map(),()=>{},new AbortController().signal,
+    async(url,block)=>{seen.push([url,block]);return new Blob(['bytes'],{type:'image/png'})},async()=>'/_linkgo/files/image/abc')
+  assert.deepEqual(seen,[[origin+'/shown','visible']])
+  assert.match(draft.markdown,/计算\$x_i\$/)
+  assert.doesNotMatch(draft.markdown,/隐藏|预览/)
+  assert.match(draft.body,/<a href="https:\/\/app\.notion\.com\/target"/)
+  await assert.rejects(prepareNotion({...article,count:article.count+1},'pic',new Map(),()=>{},new AbortController().signal),/配图数量/)
+})
+
+test('a hidden stale placeholder does not block current content while scrolling through a long Notion page',async t=>{
+  const {scroll,read}=virtualPage(t,(line,index)=>index===3?
+    '<div style="display:none!important"><div class="notion-selectable-placeholder">重复块</div><img src="/unused"></div>'+line:line)
+  const {html,count}=await read()
+  assert.equal(count,1)
+  assert.doesNotMatch(html,/重复块|unused/)
+  assert.match(html,/最后一段/)
+  assert.equal(scroll.scrollTop,425)
 })

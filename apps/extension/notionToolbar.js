@@ -428,7 +428,7 @@ header:active{cursor:grabbing}
       list.replaceChildren()
       const match=query.value.trim().toLowerCase()
       for(const [id,name,data] of catalog){
-        if(onlySelected&&!chosen.has(id)||!(name+' '+id+(id==='bilibili'?'B站':'')).toLowerCase().includes(match))continue
+        if(onlySelected&&!chosen.has(id)||!(name+' '+id+(id==='bilibili'?'B站':id==='aistudio'?'飞浆 百度飞桨 PaddlePaddle':'')).toLowerCase().includes(match))continue
         const row=el('label','row'),box=el('input')
         box.type='checkbox'
         box.checked=chosen.has(id)
@@ -470,7 +470,7 @@ header:active{cursor:grabbing}
         const row=el('div','row result')
         row.append(logo(platform[2]),platform[1])
         if(open){
-          const link=button(id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'?'打开文档 ↗':'打开草稿 ↗',async()=>{
+          const link=button(label==='待核对'?'打开核对 ↗':id==='dingtalk'||id==='tencentdocs'||id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'?'打开文档 ↗':'打开草稿 ↗',async()=>{
             link.disabled=true
             try{await request('open',{ticket,platform:id})}finally{setTimeout(()=>link.disabled=false,1500)}
           },'link')

@@ -1,5 +1,5 @@
 import {isMap,parseDocument} from 'yaml'
-import {convertObsidian,hasObsidianSyntax} from './obsidianSyntax'
+import {convertObsidian,hasObsidianSyntax,withoutComments} from './obsidianSyntax'
 import {readMarkdownHeader} from './markdownMetadata'
 import {inspectMarkdownSource,readMarkdownFile,relativeName,resolvePath,validatePicture,type ImportOptions} from './markdownImport'
 
@@ -107,7 +107,12 @@ export async function inspectFolderMarkdown(file:File,selection:File[],supplemen
   if((hasHeader&&!plugin)||(!inVault&&!delivered&&!hasObsidianSyntax(source))){
     // A LinkGo header selects Markdown syntax, but the selected folder can
     // still contain separate Obsidian vaults and private plugin assets.
-    return inspectMarkdownSource(source,file,selection,supplements,{validatePath(path){
+    // In a confirmed vault even an exported file can have subsequently
+    // authored private comments. Keep the LinkGo header, description and
+    // literal wiki examples intact and exclude hidden files before indexing.
+    const visible=currentVault&&hasHeader&&header.source.includes('%%')?
+      source.slice(0,source.length-header.source.length)+withoutComments(header.source):source
+    return inspectMarkdownSource(visible,file,selection,supplements,{validatePath(path){
       if(vaultFor(path)!==currentVault)throw Error('请使用当前笔记库内的图片路径')
       if(inVault&&path.slice(currentVault?.length??0).split('/').some(part=>part.startsWith('.')))
         throw Error('不支持隐藏文件或越界路径')

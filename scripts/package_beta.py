@@ -40,7 +40,7 @@ def desktop_plugin():
     ]
     for icon in sorted((assets / "platforms").iterdir()):
         platform = icon.stem
-        if platform in ("cnblogs", "obsidian") or not re.fullmatch(r"[a-z0-9]+", platform):
+        if platform == "obsidian" or not re.fullmatch(r"[a-z0-9]+", platform):
             continue
         styles.append(f'.linkgo-modal .lg-icon[data-platform="{platform}"] {{ background-image:{image(icon)}; }}')
     plugin["linkgo/styles.css"] += ("\n" + "\n".join(styles) + "\n").encode()

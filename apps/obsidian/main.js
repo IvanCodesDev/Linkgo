@@ -8,11 +8,13 @@ const platforms=[
   ['51cto','51CTO'],['infoq','InfoQ'],['xiaohongshu','小红书'],['zhihu','知乎'],['douyin','抖音'],
   ['x','X'],['weibo','微博'],['aliyun','阿里云开发者社区'],['huawei','华为云开发者社区'],
   ['huaweidev','华为开发者社区'],['googledev','谷歌开发者社区'],['microsoft','微软开发者社区'],
+  ['reddit','Reddit'],['stackoverflow','Stack Overflow'],
   ['volcengine','火山引擎开发者社区'],['primebot','启元机器人开发者社区'],['bilibili','哔哩哔哩'],
   ['toutiao','头条号'],['baijiahao','百家号'],['sohu','搜狐号'],['netease','网易号'],
-  ['oschina','开源中国'],['feishu','飞书'],['yuque','语雀'],['notion','Notion']
+  ['cnblogs','博客园'],['modelscope','魔搭社区'],['aistudio','飞桨 AI Studio'],
+  ['oschina','开源中国'],['feishu','飞书'],['yuque','语雀'],['dingtalk','钉钉文档'],['tencentdocs','腾讯文档'],['notion','Notion']
 ]
-const image=/\.(png|jpe?g|webp|bmp|gif|avif)$/i
+const image=/\.(a?png|jpe?g|jfif|webp|bmp|gif|avif)$/i
 const unavailable='请先启动本机 LinkGo 文章编辑器，再重新发送'
 
 function imageFile(link){
@@ -103,16 +105,24 @@ function resolvedEmbed(embed,note,item){
 // whose label is itself an embed. Never open a link's target to resolve it.
 function imageLinkEdits(note,links,aliases){
   const edits=[]
-  for(const {original,position} of links){
-    if(!original?.startsWith('[')||!position)continue
-    const start=position.start.offset,end=position.end.offset
+  for(const link of links){
+    const {original,position}=link||{}
+    if(typeof original!=='string'||!original.startsWith('['))continue
+    const start=position?.start?.offset,end=position?.end?.offset
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end>note.source.length)continue
     if(start<note.source.length-note.body.length||note.source.slice(start,end)!==original)continue
     const delimiter=original.lastIndexOf('](')
     if(delimiter<0)continue
     const md=/^(\s*)(<[^>]+>|\S+?)(\s*(?:(?:"[^"]*"|'[^']*')\s*)?\))$/.exec(original.slice(delimiter+2))
     if(!md)continue
     const key=imageFile(md[2].replace(/^<(.+)>$/,'$1'))
-    const item=aliases.get(key)
+    // Obsidian may index a decoded path even though the link uses
+    // percent escapes. Try that spelling once, preferring an exact literal
+    // file name. Never resolve another vault entry for a text link.
+    let item=aliases.get(key)
+    if(!item&&key.includes('%')){
+      try{item=aliases.get(decodeURIComponent(key))}catch{/* Malformed URL: preserve the text link. */}
+    }
     if(!item)continue
     const from=start+delimiter+2+md[1].length
     edits.push({from,to:from+md[2].length,value:imageURL(relativeImage(note,item),md[2])})
@@ -124,16 +134,17 @@ function imageLinkEdits(note,links,aliases){
 // after them. Unindexed syntax can only trigger a bounded wait. Never use it
 // as authority to open a file (it may be a literal example in a code block).
 function maybePendingImage(note,cache,from){
-  const indexed=new Set((cache.embeds||[]).map(item=>item.position?.start?.offset))
+  const indexed=new Set((cache.embeds||[]).map(item=>item?.position?.start?.offset))
   let candidates=0
   for(const mark of note.body.matchAll(/!\[/g)){
     if(indexed.has(from+mark.index)||/[\x60\\]/.test(note.body[mark.index-1]||''))continue
     if(++candidates>64)return true
     const token=note.body.slice(mark.index,mark.index+2048)
-    const local=/^!\[\[([^\n\]|]+)|^!\[[^\]\n]*\]\(\s*<?([^\n)]+)/.exec(token)
-    if(!local)continue
-    const path=local[1]||local[2]
-    if(!/^(?:[\w+.-]+:|\/)/.test(path)&&/\.(?:png|jpe?g|webp|bmp|gif|avif)(?:$|[#>\s])/i.test(path))return true
+    // A table escapes the separator in ![[photo.png\|240]]. Ordinary
+    // Markdown may have an escaped ] in the label or (2) in the filename.
+    const wiki=/^!\[\[([^\n\]|]+)/.exec(token)
+    const path=wiki?wiki[1].replace(/\\$/,''):/^!\[(?:\\.|[^\]\\\n])*\]\(\s*<?([^\n]+)/.exec(token)?.[1]
+    if(path&&!/^(?:[\w+.-]+:|\/)/.test(path)&&/\.(?:a?png|jpe?g|jfif|webp|bmp|gif|avif)(?:$|[#>)\s])/i.test(path))return true
   }
   return false
 }
@@ -146,16 +157,20 @@ async function indexedPictures(app,note){
   for(const delay of [0,100,200,400]){
     if(delay)await new Promise(resolve=>setTimeout(resolve,delay))
     const cache=app.metadataCache.getFileCache(note.file)
-    if(!cache)continue
-    const embeds=(cache.embeds||[]).filter(e=>image.test(imageFile(e.link))&&!/^(?:[\w+.-]+:|\/)/.test(e.link))
-      .sort((a,b)=>a.position.start.offset-b.position.start.offset)
+    if(!cache||cache.embeds!=null&&!Array.isArray(cache.embeds))continue
+    const embeds=(cache.embeds||[]).filter(e=>image.test(imageFile(e?.link))&&!/^(?:[\w+.-]+:|\/)/.test(e.link))
+    // The index can expose a link before both offsets have been updated.
+    // Wait for the complete list before resolving even the first file.
+    if(embeds.some(e=>!Number.isSafeInteger(e.position?.start?.offset)||!Number.isSafeInteger(e.position?.end?.offset)||
+      typeof e.original!=='string'||!e.original.startsWith('![')))continue
+    embeds.sort((a,b)=>a.position.start.offset-b.position.start.offset)
     let cursor=from
     const valid=embeds.every(({position:{start,end},original})=>{
-      if(start.offset<cursor||end.offset<=start.offset||note.source.slice(start.offset,end.offset)!==original)return false
+      if(start.offset<cursor||end.offset<=start.offset||end.offset>note.source.length||note.source.slice(start.offset,end.offset)!==original)return false
       cursor=end.offset
       return true
     })
-    if(valid&&(delay===400||!maybePendingImage(note,cache,from)))return {embeds,links:cache.links||[]}
+    if(valid&&(delay===400||!maybePendingImage(note,cache,from)))return {embeds,links:Array.isArray(cache.links)?cache.links:[]}
   }
   throw Error('图片索引正在更新，请稍后再试')
 }
@@ -433,7 +448,7 @@ class SendNote extends Modal{
     const thumb=row.createEl('img',{attr:{alt:'封面预览'}})
     thumb.onerror=()=>{thumb.hidden=true}
     const name=row.createSpan()
-    const input=row.createEl('input',{type:'file',attr:{accept:'.png,.jpg,.jpeg,.webp,.gif,.bmp,.avif'}})
+    const input=row.createEl('input',{type:'file',attr:{accept:'.png,.apng,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.avif'}})
     input.hidden=true
     const choose=row.createEl('button')
     const fromBody=row.createEl('button',{text:'从正文选'})
@@ -529,7 +544,7 @@ class SendNote extends Modal{
       label.createSpan({cls:'lg-icon',attr:{'data-platform':id,'aria-hidden':'true'}})
       label.createSpan({text:title})
       box.onchange=()=>{if(box.checked)selected.add(id);else selected.delete(id);rememberSelection();refresh()}
-      return {id,label,box,key:(id+title+(id==='bilibili'?'B站':'')).toLowerCase()}
+      return {id,label,box,key:(id+title+(id==='bilibili'?'B站':id==='aistudio'?'飞浆 百度飞桨 PaddlePaddle':'')).toLowerCase()}
     })
     const empty=list.createSpan({text:'未找到匹配的平台'})
     empty.hidden=true
