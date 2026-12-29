@@ -143,3 +143,32 @@ test('blocked reconciliation prevents a stale retry and permits read-only recove
   assert.equal(attempts,1)
   assert.deepEqual((await deliveryStatus(message,origin)).result,saved)
 })
+
+test('51CTO protects a hosted image inside a pipe table and reuses its single save',async t=>{
+  const storage={},calls=[]
+  const entry='https://blog.51cto.com/blogger/publish'
+  const url='https://blog.51cto.com/blogger/draft/303'
+  const file='https://s2.51cto.com/folder(a|b)/1.png?width=2&copy;=3'
+  const body='| 图片 | 值 |\n| --- | --- |\n| ![图](PHOTO) | 0 |'
+  let content
+  globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,AA==';this.onload()}}
+  globalThis.chrome={storage:{local:{get:async()=>storage,set:async change=>Object.assign(storage,change)}},
+    tabs:{create:async()=>({id:1}),get:async()=>({url:entry}),remove:async()=>{}},
+    scripting:{executeScript:async({func,args})=>{
+      if(func===readCtoBlock)return [{result:null}]
+      if(func!==saveCtoDraft){
+        calls.push('image')
+        return [{result:{url:file}}]
+      }
+      calls.push(args[0])
+      if(args[0]==='save')content=args[2]
+      return [{result:args[0]==='ready'?{ready:true}:{url}}]
+    }}}
+  t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
+  const job={platform:'51cto',title,markdown:body,images:[{marker:'PHOTO',source:'data:image/png;base64,AA=='}],taskId:'table'}
+  assert.deepEqual(await communityDraft(job,()=>{}),{url})
+  assert.equal(content,body.replace('PHOTO','https://s2.51cto.com/folder%28a%7Cb%29/1.png?width=2&amp;copy;=3'))
+  assert.deepEqual(await communityDraft({...job,verifyOnly:true},()=>{}),{url})
+  assert.equal(calls.filter(c=>c==='image').length,1)
+  assert.equal(calls.filter(c=>c==='save').length,1)
+})

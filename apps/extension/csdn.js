@@ -1,5 +1,5 @@
 import {withDraftTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {imageData,insertMarkdownImage} from './imageData.js'
 import {imageDigest} from './uploadCache.js'
 
 const editor='https://editor.csdn.net/md/'
@@ -109,7 +109,9 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
       report(40+Math.floor(40*i/embedded.length),'处理图片 '+(i+1)+'/'+embedded.length)
       const url=saved?.urls?.[i]??(/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(source)?source:
         (await run('upload',{index:i+1,data:await imageData(source)})).url)
-      markdown=markdown.replaceAll(marker,()=>url)
+      // Old receipts predate Markdown escaping. Reconstruct their exact
+      // submitted body when verifying, without changing the HTML or URL.
+      markdown=saved?markdown.replaceAll(marker,()=>url):insertMarkdownImage(markdown,marker,url)
       html=html.replaceAll(marker,()=>url.replaceAll('&','&amp;').replaceAll('"','&quot;'))
     }
     markdown=(markdown||'').replace(/\r\n?/g,'\n')

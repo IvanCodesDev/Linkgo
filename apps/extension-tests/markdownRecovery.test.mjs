@@ -253,3 +253,57 @@ test('Huawei checks the submitted title, Markdown and cover together even when t
   location.search='?type=article&id=234'
   assert.match((await pending).error,/编号不匹配/)
 })
+
+test('CSDN escapes a Markdown image only once, preserves its HTML equivalent and reads old unescaped receipts',async t=>{
+  const image='https://i-blog.csdnimg.cn/direct/test(x|y).png?a=b&copy;=1&value=$&'
+  const dest='https://i-blog.csdnimg.cn/direct/test%28x%7Cy%29.png?a=b&amp;copy;=1&value=$&'
+  const payload={taskId:'punctuation',title,markdown:'| 记录 | 值 |\n|---|---|\n| ![图](PIC) | 0 |',html:'<img src="PIC">',images:[{marker:'PIC',source:image}]}
+  const source=payload.markdown.replace('PIC',()=>image)
+  const escaped=payload.markdown.replace('PIC',()=>dest)
+  let legacy=false
+  const calls=[]
+  const {records}=fixture(t,(_,action,message)=>{
+    calls.push(action)
+    if(action==='ready')return {ready:true}
+    if(action==='save'){
+      assert.equal(message.markdown,escaped)
+      assert.equal(message.html,'<img src="'+image.replaceAll('&','&amp;')+'">')
+      return {id}
+    }
+    assert.equal(action,'verify')
+    assert.equal(message.bodyDigest,sha([title,legacy?source:escaped]))
+    return {verified:true}
+  })
+  const expected={url:platforms[0][2]}
+  assert.deepEqual(await csdnDraft(payload,()=>{}),expected)
+  assert.deepEqual(await csdnDraft(payload,()=>{}),expected)
+  records['csdn-draft:'+payload.taskId]={id,urls:[image]}
+  legacy=true
+  assert.deepEqual(await csdnDraft(payload,()=>{}),expected)
+  assert.equal(calls.filter(c=>c==='save').length,1)
+})
+
+test('Huawei Cloud submits an escaped Markdown table with a separate unchanged cover URL',async t=>{
+  const link='https://example.org/data.png?a=1|2&copy;=4'
+  const dest='https://example.org/data.png?a=1%7C2&amp;copy;=4'
+  const markdown='| 图 | 甲 |\n| --- | --- |\n| ![图](PHOTO) | 0 |'
+  const expected=markdown.replace('PHOTO',dest)
+  let received
+  const source='data:image/png;base64,AA=='
+  const fetchData=globalThis.fetch
+  fixture(t,(_,action,payload)=>{
+    if(action==='ready')return {ready:true}
+    if(action==='image')return {image:link}
+    if(action==='save'){received=payload;return {id}}
+    assert.equal(action,'verify')
+    assert.equal(payload.bodyDigest,sha([title,expected,link]))
+    return {verified:true}
+  })
+  globalThis.fetch=uri=>{assert.equal(uri,source);return fetchData(uri)}
+  globalThis.FileReader=class{readAsDataURL(){this.result=source;this.onload()}}
+  t.after(()=>{delete globalThis.FileReader;globalThis.fetch=fetchData})
+  const input={title,markdown,images:[{marker:'PHOTO',source}],cover:'PHOTO',taskId:'punctuation'}
+  assert.deepEqual(await huaweiDraft(input,()=>{}),{url:platforms[1][2],coverPlacement:'native'})
+  assert.equal(received.markdown,expected)
+  assert.equal(received.cover,link)
+})

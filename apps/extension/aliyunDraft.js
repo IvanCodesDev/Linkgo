@@ -1,5 +1,5 @@
 import {withDraftTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {imageData,insertMarkdownImage} from './imageData.js'
 import {uploadCache} from './uploadCache.js'
 
 const origin='https://developer.aliyun.com'
@@ -14,12 +14,16 @@ export async function aliyunEditorRequest(action, payload) {
   const unknownSave='阿里云未确认保存，请先核对平台草稿箱'
   let saving=false
   try {
-    if (location.origin!=='https://developer.aliyun.com' || location.pathname.replace(/\/$/,'')!=='/article/new')
+    if (location.origin!=='https://developer.aliyun.com' || location.pathname.replace(/\/$/,'')!=='/article/new'||
+        new URLSearchParams(location.search).has('edit'))
       throw new Error('阿里云写作页未就绪')
     async function api(path, body) {
       const url=new URL('/developer/api/'+path,location.origin)
       const options={credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(30000)}
       if (body) {
+        // The writer can render its title before its request config is ready.
+        for(let i=0;i<16&&(!window.GLOBAL_CONFIG?.csrf_key||!window.GLOBAL_CONFIG.csrf_val);i++)
+          await new Promise(resolve=>setTimeout(resolve,250))
         const config=window.GLOBAL_CONFIG
         if (!config?.csrf_key || !config.csrf_val) throw new Error('阿里云编辑器缺少本次请求所需的配置')
         url.searchParams.set(config.csrf_key,config.csrf_val)
@@ -37,7 +41,7 @@ export async function aliyunEditorRequest(action, payload) {
     }
     if (action==='session') {
       const user=await api('my/user/getUser')
-      if (!user?.uccId) throw new Error('阿里云未返回社区用户身份')
+      if (!user?.uccId||String(user.uccId)==='0') throw new Error('阿里云未返回社区用户身份')
       return {ready:true,account:String(user.uccId)}
     }
     if (action==='image') {
@@ -72,7 +76,7 @@ export async function aliyunEditorRequest(action, payload) {
     // Network exceptions can contain signed URLs. A disconnected save may
     // already have committed and must not be retried automatically.
     if (error instanceof TypeError || error instanceof SyntaxError || error.name==='TimeoutError')
-      return {error:saving?unknownSave:'阿里云'+(action==='image'?'图片上传':'编辑器请求')+'未完成，请稍后重试'}
+      return {error:saving?unknownSave:'阿里云'+(action==='image'?'图片上传':'编辑器请求')+'未完成，请稍后重试',reconnect:action!=='save'}
     return {error:error.message}
   }
 }
@@ -80,7 +84,11 @@ export async function aliyunEditorRequest(action, payload) {
 export async function waitForEditor(tabId) {
   for (let i=0;i<100;i++) {
     await new Promise(resolve=>setTimeout(resolve,300))
-    const tab=await chrome.tabs.get(tabId)
+    const tab=await chrome.tabs.get(tabId).catch(error=>{
+      if(/no tab with id|tab (?:was |is )?closed/i.test(error.message))
+        throw Object.assign(new Error('阿里云写作页连接已中断'),{reconnect:true})
+      throw error
+    })
     // A login redirect may never finish loading its secondary resources.
     for(const address of [tab.pendingUrl,tab.url]){
       if(!address)continue
@@ -111,45 +119,53 @@ export async function waitForEditor(tabId) {
 }
 
 export async function aliyunDraft(message,report) {
-  return withDraftTab(editor,async tab=>{
+  const images=message.images||[]
+  let account,cache,markdown=message.markdown,index=0
+  async function work(tab) {
+    let documentId
     async function run(action,payload=null) {
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:aliyunEditorRequest,args:[action,payload]})
-        .catch(()=>{throw new Error(action==='save'?uncertain:'阿里云写作页连接已中断')})
-      if (!frame?.result) throw new Error(action==='save'?uncertain:'阿里云编辑器未响应')
-      if (frame.result.error) throw new Error(frame.result.error)
+      // Pin uploads and the final save to the document that proved identity.
+      // Redirects and extension tab discards can invalidate it mid-upload.
+      const target={tabId:tab.id,...(documentId?{documentIds:[documentId]}:{})}
+      const [frame]=await chrome.scripting.executeScript({target,world:'MAIN',func:aliyunEditorRequest,args:[action,payload]})
+        .catch(()=>[])
+      if (!frame?.result||documentId&&frame.documentId&&frame.documentId!==documentId) {
+        if(action==='save')throw new Error(uncertain)
+        throw Object.assign(new Error('阿里云写作页连接已中断'),{reconnect:true})
+      }
+      if (frame.result.error) throw Object.assign(new Error(frame.result.error),{reconnect:action!=='save'&&frame.result.reconnect===true})
+      documentId??=frame.documentId
       return frame.result
     }
-    report(34,'检查阿里云写作会话')
     await waitForEditor(tab.id)
-    const {account}=await run('session')
-    const cache=await uploadCache('aliyun',message.taskId,account)
-    let markdown=message.markdown
-    const images=message.images||[]
-    for (const [i,{marker,source}] of images.entries()) {
-      if (!markdown.includes(marker)) throw new Error('阿里云正文图片位置缺失，请重新检查稿件')
-      report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
-      let data=await imageData(source)
-      if (data.startsWith('data:image/webp;')) {
-        const bitmap=await createImageBitmap(await (await fetch(data)).blob())
-        try {
-          const canvas=new OffscreenCanvas(bitmap.width,bitmap.height)
-          canvas.getContext('2d').drawImage(bitmap,0,0)
-          const blob=await canvas.convertToBlob({type:'image/png'})
-          data=await new Promise((resolve,reject)=>{
-            const reader=new FileReader()
-            reader.onload=()=>resolve(reader.result)
-            reader.onerror=()=>reject(new Error('无法转换 WebP 图片'))
-            reader.readAsDataURL(blob)
-          })
-        } finally { bitmap.close() }
-      }
+    const session=await run('session')
+    if (!session.account||session.account==='0')throw new Error('阿里云未返回社区用户身份')
+    if (account&&session.account!==account)throw new Error('阿里云账号已切换，请确认后重试')
+    account=session.account
+    cache??=await uploadCache('aliyun',message.taskId,account)
+    for (;index<images.length;index++) {
+      const {marker,source}=images[index]
+      if (!marker||!markdown.includes(marker)) throw new Error('阿里云正文图片位置缺失，请重新检查稿件')
+      report(40+Math.floor(48*index/images.length),'上传第 '+(index+1)+'/'+images.length+' 张图片')
+      const data=await imageData(source,{portable:true})
       const asset=await cache.use(data,async()=>({url:(await run('image',{marker,data})).image}))
-      markdown=markdown.replaceAll(marker,()=>asset.url)
+      if(!/^https:\/\/[^\s<>]+$/i.test(asset.url))throw new Error('阿里云第 '+(index+1)+' 张图片未返回有效链接')
+      markdown=insertMarkdownImage(markdown,marker,asset.url)
     }
     if(account&&(await run('session')).account!==account)throw new Error('阿里云账号已切换，请确认后重试')
     report(92,'保存阿里云草稿')
     const {id,excerptMismatch}=await run('save',{title:message.title,excerpt:message.excerpt||'',markdown})
+    if(!/^[1-9]\d*$/.test(id))throw new Error(uncertain)
     await cache.clear()
     return {url:editor+'?edit='+id,...(excerptMismatch?{excerptMismatch:true}:{})}
-  })
+  }
+  report(34,'检查阿里云写作会话')
+  for(let attempt=0;;attempt++){
+    try{return await withDraftTab(editor,work)}
+    catch(error){
+      if(!error.reconnect||attempt>=2)throw error
+      report(40+Math.floor(48*index/Math.max(1,images.length)),'重新连接阿里云写作页并核对账号')
+      await new Promise(resolve=>setTimeout(resolve,600*(attempt+1)))
+    }
+  }
 }

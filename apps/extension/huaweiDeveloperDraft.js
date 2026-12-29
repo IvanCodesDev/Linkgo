@@ -1,5 +1,5 @@
 import {withDraftTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {imageData,markdownImageAddress} from './imageData.js'
 import {bindDraftAccount,imageDigest} from './uploadCache.js'
 import {draftLink,validDigestId} from './draftLinks.mjs'
 
@@ -16,7 +16,11 @@ export async function allianceEditor(action,payload){
   const pending='华为开发者社区未确认保存，请核对草稿箱'
   const signIn='请登录华为开发者社区后继续分发'
   const unavailable='华为开发者社区写作服务未就绪'
-  if(location.href!=='https://developer.huawei.com/consumer/cn/blog/create?editorType=2')
+  const page=new URL(location.href)
+  if(page.origin!=='https://developer.huawei.com'||!/^\/consumer\/cn\/blog\/create\/?$/.test(page.pathname)||
+    page.username||page.password||page.searchParams.getAll('editorType').join(',')!=='2'||
+    [...page.searchParams.keys()].some(key=>!/^(editorType|from|source|spm|utm_\w+)$/.test(key))||
+    page.hash&&!/^#[\w-]+$/.test(page.hash))
     return {error:unavailable}
   const validFile=url=>typeof url==='string'&&/^https:\/\/(?:communityfile-dr(?:cn|a|ru|e)\.op\.hicloud\.com|alliance-communityfile-drcn\.dbankcdn\.com)\/[^\s<>"']+$/i.test(url)
   const sha=async buffer=>{
@@ -24,17 +28,15 @@ export async function allianceEditor(action,payload){
     return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
   }
   function editorContext(){
-    const chunks=window.webpackChunkcommunity_forum_portal
-    if(!document.querySelector('[ng-version]')||!chunks||chunks.push===Array.prototype.push)return
-    let app
-    chunks.push([['linkgo-'+crypto.randomUUID()],{},load=>{
-      // Angular's platform factory returns the running platform on this page.
-      const factory=load(17705).oH4,token=load(73664).o8S
-      const ref=factory(null,'LinkGo')()._modules.find(m=>m.injector.get(token,null)?.components?.length)
-      app=ref?.injector.get(token)
-    }])
+    const host=document.querySelector('[ng-version]')
+    if(!host)return
     const seen=new Set()
     let editor,upload
+    function component(item){
+      if(!item?.forumHttpCallService)return
+      if(item.blogDataForm&&item.markdownAuthService&&typeof item.getSubmitData==='function')editor=item
+      if(typeof item.fileupload==='function'&&(item.coverImageUpload||item.myUpload))upload=item
+    }
     // Only follow Angular views/containers. Do not inspect arbitrary service
     // objects, editor text, authentication storage or user profiles.
     function view(array){
@@ -42,13 +44,30 @@ export async function allianceEditor(action,payload){
       seen.add(array)
       for(const item of array){
         if(Array.isArray(item))view(item)
-        else if(item?.forumHttpCallService){
-          if(item.blogDataForm&&item.markdownAuthService&&typeof item.getSubmitData==='function')editor=item
-          if(typeof item.fileupload==='function'&&(item.coverImageUpload||item.myUpload))upload=item
-        }
+        else component(item)
       }
     }
-    for(const root of app?.components||[])view(root.hostView?._lView)
+    // Prefer the already mounted editor. Releases can change the bundle
+    // module numbers independently of the form and its Angular services.
+    const controls=host.querySelectorAll?.('app-blog-create,app-blog-editor,app-blog-edit,app-upload,form,[formcontrolname="title"],input[type=file]')||[]
+    for(const node of [host,...controls]){
+      view(node.__ngContext__)
+      for(const read of ['getComponent','getOwningComponent']){
+        try{component(window.ng?.[read]?.(node))}catch{/* A plain HTML control may have no component. */}
+      }
+    }
+    const needUpload=action==='image'||action==='ready'&&payload.images
+    if(editor&&(!needUpload||upload))return {editor,upload}
+    const chunks=window.webpackChunkcommunity_forum_portal
+    if(chunks&&chunks.push!==Array.prototype.push){
+      try{
+        chunks.push([['linkgo-'+crypto.randomUUID()],{},load=>{
+          const factory=load(17705).oH4,token=load(73664).o8S
+          const ref=factory(null,'LinkGo')()._modules.find(m=>m.injector.get(token,null)?.components?.length)
+          for(const root of ref?.injector.get(token)?.components||[])view(root.hostView?._lView)
+        }])
+      }catch{/* The legacy bundle is optional while the editor is mounting. */}
+    }
     return {editor,upload}
   }
   function response(source,upload=false){
@@ -72,9 +91,10 @@ export async function allianceEditor(action,payload){
   try{
     const {editor,upload}=editorContext()||{}
     if(!editor){
-      if(document.querySelector('a[href*="login"]')&&/登录后|请先登录/.test(document.body.innerText))return {error:signIn}
+      if(document.querySelector('a[href*="login"]')&&/登录后|请先登录/.test(document.body?.innerText))return {error:signIn}
       return {waiting:'编辑器'}
     }
+    if(typeof editor.authService?.isLogin!=='function'||document.readyState==='loading')return {waiting:'账号信息'}
     if(!editor.authService.isLogin())return {error:signIn}
     if(!editor.userInfo?.uid)return {waiting:'账号信息'}
     const account=String(editor.userInfo.uid)
@@ -147,6 +167,14 @@ export async function allianceEditor(action,payload){
       blogDataForm:{value:{title,abstract:excerpt||'',column_classification:'',tech_classification:''}},
       coverImage:cover?{fileDestUlr:cover}:null
     })
+    // The native serializer may copy the literal Markdown spelling into
+    // pictureList. Only undo our own escaping of known uploads, and keep
+    // the separate HTML and cover in their original representations.
+    if(payload.rewrites?.length&&Array.isArray(params.pictureList)){
+      const originals=new Map(payload.rewrites)
+      params.pictureList=params.pictureList.map(file=>originals.has(file.filePath)?
+        {...file,filePath:originals.get(file.filePath)}:file)
+    }
     if(params.blogId||params.tid||params.title!==title||params.editorType!==2||!params.mdContent||!params.content||
       (params.coverPic||'')!==cover||params.summary!==(excerpt||'')||
       payload.urls.some(url=>!params.pictureList?.some(p=>p.filePath===url)))
@@ -167,22 +195,25 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
       throw Error('华为开发者社区缺少原稿校验记录，请核对草稿箱')
   }else if(!title?.trim()||title.length>120||excerpt.length>200||!message.markdown?.trim()||!message.html)
     throw Error('请检查华为开发者社区稿件的标题、简介和正文')
-  return withDraftTab(writer,async tab=>{
-    let account
+  async function work(tab){
+    let account,documentId
     async function run(action,payload){
       if(account)payload.account=account
       const page=await chrome.tabs.get(tab.id)
-      if(page.pendingUrl||page.url!==writer){
+      if(page.pendingUrl||page.url?.split(/[?#]/)[0].replace(/\/$/,'')!==base+'create'){
         if(/login|passport|id[0-9]*\.cloud\.huawei\.com/i.test(page.pendingUrl||page.url||''))throw Error(login)
         if(action==='ready')return {waiting:'写作页'}
         throw Error('华为开发者社区写作页已变化')
       }
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:allianceEditor,args:[action,payload]}).catch(()=>[])
+      const target={tabId:tab.id,...(documentId?{documentIds:[documentId]}:{})}
+      const [frame]=await chrome.scripting.executeScript({target,world:'MAIN',func:allianceEditor,args:[action,payload]}).catch(()=>[])
       const result=frame?.result
+      if(action==='ready'&&!result)return {waiting:'写作页'}
       if(!result||result.error)throw Error(result?.error||(action==='save'?uncertain:'华为开发者社区写作页未响应'))
+      if(action==='ready'&&result.ready)documentId=frame.documentId
+      if(action!=='ready'&&result.waiting)throw Error('华为开发者社区'+result.waiting+'未就绪')
       return result
     }
-    report(34,'连接华为开发者社区')
     for(let i=0;i<60;i++){
       await sleep(400)
       const ready=await run('ready',{images:!verifyOnly&&images.length>0,verifyOnly:!!verifyOnly})
@@ -191,7 +222,7 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
         await bindDraftAccount('huaweidev',message.taskId,account,verifyOnly)
         break
       }
-      if(i===59)throw Error('华为开发者社区'+(ready.waiting||'写作页')+'未就绪')
+      if(i===59)throw Object.assign(Error('华为开发者社区'+(ready.waiting||'写作页')+'未就绪'),{loading:true})
     }
     async function verify(id,digest){
       report(95,'核对华为开发者社区草稿')
@@ -215,7 +246,7 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
     if(verifyOnly)return verify(receiptId,bodyDigest)
     let markdown=message.markdown.replace(/\r\n?/g,'\n'),html=message.html,cover=''
     let proof=markdown,coverProof=''
-    const urls=[]
+    const urls=[],rewrites=[]
     for(const [i,{source,marker}] of images.entries()){
       const isCover=marker===message.cover,body=markdown.includes(marker)
       if(!marker||!isCover&&!body)throw Error('华为开发者社区正文缺少图片位置')
@@ -226,17 +257,29 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
       proof=proof.replaceAll(marker,hash)
       if(isCover)coverProof=hash
       if(isCover)cover=url
-      if(body)urls.push(url)
-      markdown=markdown.replaceAll(marker,()=>url)
+      if(body){
+        urls.push(url)
+        const address=markdownImageAddress(url)
+        if(address!==url)rewrites.push([address,url])
+        markdown=markdown.replaceAll(marker,()=>address)
+      }
       html=html.replaceAll(marker,()=>url.replaceAll('&','&amp;'))
     }
     const digest=await imageDigest(JSON.stringify([title,proof.trimEnd(),coverProof]))
     if(markdown.length>50000)throw Error('华为开发者社区正文不能超过 50000 字符')
     if(message.cover&&!cover)throw Error('华为开发者社区未收到封面')
     report(88,'保存华为开发者社区草稿')
-    const {id}=await run('save',{title,markdown,html,cover,urls,excerpt})
+    const {id}=await run('save',{title,markdown,html,cover,urls,rewrites,excerpt})
     if(!validDigestId('huaweidev',id))throw Error(uncertain)
     await checkpoint(id,undefined,digest)
     return verify(id,digest)
-  })
+  }
+  report(34,'连接华为开发者社区')
+  try{return await withDraftTab(writer,work)}
+  catch(error){
+    if(!error.loading)throw error
+    // No upload or save was attempted during the readiness loop.
+    report(35,'重新加载华为开发者社区写作页')
+    return withDraftTab(writer,work)
+  }
 }

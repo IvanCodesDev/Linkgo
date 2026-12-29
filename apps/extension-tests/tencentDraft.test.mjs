@@ -97,8 +97,11 @@ function editor({picker=true,insert='',delay=0,previews=[],profileAt=Infinity}={
   const control={accept:'image/*',closest:()=>null,dispatchEvent(e){
     if(e.type==='change')upload('change',this.files)
   }}
-  const input={dispatchEvent:e=>upload('paste',e.clipboardData.files)}
-  const state={body:'',events,field}
+  const input={getBoundingClientRect:()=>({left:0,top:0,width:300,height:200}),dispatchEvent(e){
+    if(e.type==='paste')upload('paste',e.clipboardData.files)
+    if(e.type==='drop')upload('drop',e.dataTransfer.files)
+  }}
+  const state={body:'',events,field,input}
   const cm={
     getInputField:()=>input,focus(){},firstLine:()=>0,lastLine:()=>0,
     getValue(){
@@ -115,6 +118,7 @@ function editor({picker=true,insert='',delay=0,previews=[],profileAt=Infinity}={
   const document=input.ownerDocument={
     images:previews,
     defaultView:{File,Event,DataTransfer:class{files=[];items={add:f=>this.files.push(f)}},
+      DragEvent:class extends Event{constructor(type,opt){super(type,opt);this.dataTransfer=opt.dataTransfer}},
       ClipboardEvent:class extends Event{constructor(type,opt){super(type,opt);this.clipboardData=opt.clipboardData}}},
     querySelectorAll(selector){
       if(selector.startsWith('header a')&&now>=profileAt)return [{...visible,getAttribute:()=>'/developer/user/123'}]
@@ -237,6 +241,40 @@ test('Tencent uses paste only without a matching picker, and leaves restored dra
   assert.match((await e.run('image')).error,/停止写入/)
   assert.equal(e.body,'已恢复的正文')
   assert.deepEqual(e.events,['paste'])
+})
+
+test('Tencent reads only the current file after an editor remount',async()=>{
+  const fresh=editor({insert:file=>'!['+file.name+'](https://example.com/latest.png)'})
+  fresh.input.isConnected=false
+  assert.equal((await fresh.run('image')).url,'https://example.com/latest.png')
+  const other=editor({insert:'![](https://example.com/other.png)'})
+  other.input.isConnected=false
+  assert.ok((await other.run('image')).error)
+  assert.equal(other.body,'![](https://example.com/other.png)')
+})
+
+test('Tencent switches to a fresh editor for a missing second image, then keeps the working path',async t=>{
+  const entry='https://cloud.tencent.com/developer/article/write-new'
+  const url=entry+'?draftId=asset_7'
+  const images=Array.from({length:7},(_,i)=>({marker:'pic'+i,source:'data:image/png;base64,'+btoa(String(i))}))
+  const inserted=images.map((_,i)=>'![](https://example.com/'+i+'.png)')
+  const first=editor({insert:[inserted[0],'']}),second=editor({insert:''}),third=editor({insert:inserted.slice(1)})
+  const pages=[first,second,third,third],store={}
+  let opened=0
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  globalThis.FileReader=class{async readAsDataURL(blob){this.result='data:image/png;base64,'+btoa(await blob.text());this.onload()}}
+  globalThis.chrome={
+    tabs:{create:async()=>({id:opened++}),get:async()=>({url:third.events.includes('save')?url:entry}),remove:async()=>{}},
+    storage:{local:{get:async()=>store,set:async data=>Object.assign(store,structuredClone(data))}},
+    scripting:{executeScript:async({target,args})=>[{result:await pages[target.tabId].run(...args.slice(1))}]}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
+  assert.deepEqual(await communityDraft({platform:'tencent',title:'七张图',taskId:'test',images,
+    markdown:images.map(i=>'![]('+i.marker+')').join('\n')},()=>{}),{url})
+  assert.deepEqual(first.events,['change','change'])
+  assert.deepEqual(second.events,['paste'])
+  assert.deepEqual(third.events,[...Array(6).fill('drop'),'save'])
+  assert.equal(third.body,inserted.join('\n'))
 })
 
 test('Tencent rejects long titles before preparing any files',async()=>{
@@ -505,4 +543,37 @@ test('Tencent resumes separate failures at 4 and 7 without restarting or creatin
   assert.deepEqual(attempts,[1,2,3,4,4,5,6,7,7,8,9,10,11])
   assert.equal(writes,1)
   assert.equal(opens,4)
+})
+
+test('Tencent protects table syntax on new writes and restores both current and historical image mappings',async t=>{
+  const entry='https://cloud.tencent.com/developer/article/write-new'
+  const url=entry+'?draftId=399'
+  const link='https://example.org/sample.png?a=1&copy;=2&sizes=3|4'
+  const dest='https://example.org/sample.png?a=1&amp;copy;=2&sizes=3%7C4'
+  const store={},calls=[]
+  const key='community:tencent:punctuation'
+  const markdown='| 记录 | 值 |\n|---|---|\n| ![图](PIC) | 0 |'
+  const job={platform:'tencent',taskId:'punctuation',title:'表格',markdown,images:[{marker:'PIC',source:'data:image/png;base64,AA=='}]}
+  let expected=markdown.replace('PIC',dest)
+  t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
+  globalThis.FileReader=class{readAsDataURL(){this.result=job.images[0].source;this.onload()}}
+  globalThis.chrome={
+    storage:{local:{get:async()=>store,set:async data=>Object.assign(store,data)}},
+    tabs:{create:async()=>({id:1}),get:async()=>({url:calls.includes('write')?url:entry}),remove:async()=>{}},
+    scripting:{executeScript:async({args})=>{
+      const mode=args[1]
+      calls.push(mode)
+      if(mode==='image')return [{result:{url:link}}]
+      if(mode==='write'||mode==='verify')assert.equal(args[3],expected)
+      return [{result:{account:'123',verified:true}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
+  assert.deepEqual(await communityDraft(job,()=>{}),{url})
+  assert.deepEqual(await communityDraft({...job,verifyOnly:true},()=>{}),{url})
+  store[key]={url,urls:[link]}
+  expected=markdown.replace('PIC',link)
+  assert.deepEqual(await communityDraft({...job,verifyOnly:true},()=>{}),{url})
+  assert.equal(calls.filter(c=>c==='write').length,1)
+  assert.equal(calls.filter(c=>c==='image').length,1)
 })

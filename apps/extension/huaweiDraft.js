@@ -1,5 +1,5 @@
 import {editTab,withDraftTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {imageData,insertMarkdownImage} from './imageData.js'
 import {imageDigest} from './uploadCache.js'
 
 const site='https://huaweicloud.atomgit.com'
@@ -16,7 +16,11 @@ export async function huaweiEditor(action,payload) {
   const draftId=()=>new URLSearchParams(location.search).get('id')
   const coverUrl=()=>document.querySelector('.cover-preview img')?.src||''
   const button=()=>Array.from(document.querySelectorAll('.editor-actions button')).find(b=>b.textContent.trim()==='存草稿')
-  const editor=()=>document.querySelector('.md-editor .cm-content')?.cmTile?.root?.view
+  const content=()=>document.querySelector('.md-editor .cm-content')
+  const editor=()=>{
+    const node=content()
+    return node?.cmTile?.root?.view||node?.cmView?.rootView?.view||node?.cmView?.view
+  }
   const title=()=>document.querySelector('input.title-input')
   const summary=()=>document.querySelector('.editor-card textarea[maxlength="200"]')
   const normalized=text=>text.replace(/\r\n?/g,'\n')
@@ -65,27 +69,90 @@ export async function huaweiEditor(action,payload) {
     if (draftId()) throw new Error('当前写作页已有草稿编号，已停止写入')
     await wait(()=>button() && title() && summary() && editor(),30000,'华为云写作页未就绪')
     if (title().value || editor().state.doc.length || summary().value) throw new Error('当前写作页已有稿件内容，已停止填写')
+    if ((action==='ready'||action==='image')&&coverUrl())throw new Error('当前写作页已有封面，已停止填写')
     if (action==='ready') return {ready:true}
     if (action==='image') {
-      const input=document.querySelector('.upload-btn input[type=file][accept^="image/"]')
-      if (!input) throw new Error('未找到华为云原生图片上传入口')
-      const previous=coverUrl()
       const blob=await (await fetch(payload.data)).blob()
+      if(!blob.size||!/^image\/(png|jpeg|gif)$/i.test(blob.type))throw new Error('图片为空或格式不支持')
       const files=new DataTransfer()
-      files.items.add(new File([blob],payload.marker+'.'+blob.type.split('/')[1].split('+')[0],{type:blob.type}))
+      const filename=payload.marker+'.'+(blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1])
+      files.items.add(new File([blob],filename,{type:blob.type}))
+      const hosted=value=>{
+        if(!/^https:\/\/[^\s<>"']+$/i.test(value)||value.includes('!['))return false
+        try{
+          const url=new URL(value)
+          return !url.username&&!url.password&&url.pathname!=='/'
+        }catch{return false}
+      }
+      function checkPage(){
+        if(!isWriter()||draftId()||title()?.value!==''||summary()?.value!==''||!editor())
+          throw new Error('华为云写作页已变化，已停止上传')
+        const note=document.querySelector('.editor-card .notice.error-text,.el-message--error,.ant-message-error')?.textContent?.trim()
+        if(note&&/上传失败|格式不支持|图片过大|大小超出|超过.*MB|请先登录/i.test(note))
+          throw new Error('华为云上传提示：'+note.slice(0,100))
+      }
+      checkPage()
+      if(editor().state.doc.length||coverUrl())throw new Error('华为云写作页已有内容，已停止上传')
+      // Cherry normally inserts a temporary Markdown image and replaces it
+      // asynchronously. Only clear a single, stable hosted image in this
+      // empty editor. Never clear text or an unrelated restored document.
+      if(!payload.cover&&!payload.usePicker&&typeof ClipboardEvent==='function'){
+        const view=editor(),target=content()
+        view.focus?.()
+        const event=new ClipboardEvent('paste',{clipboardData:files,bubbles:true,cancelable:true})
+        target.dispatchEvent(event)
+        const start=Date.now()
+        let previous
+        do{
+          checkPage()
+          if(editor()!==view||coverUrl())throw new Error('华为云写作页已变化，已停止上传')
+          const body=view.state.doc.toString().trim()
+          const md=body.match(/^!\[([^\]\n]*)\]\(\s*(?:<([^<>\s]+)>|([^\s<>]+?))(?:\s+"[^"]*")?\s*\)$/)
+          const url=md?.[2]||md?.[3]
+          const ownImage=md&&(md[1]===filename||md[1]===payload.marker||/^(?:image|图片)?(?:\.(?:png|jpe?g|gif))?$/i.test(md[1]))
+          if(ownImage&&hosted(url)&&previous===body){
+            view.dispatch({changes:{from:0,to:view.state.doc.length,insert:''}})
+            await sleep(250)
+            checkPage()
+            if(editor()!==view||view.state.doc.length)throw new Error('华为云编辑器未清空临时图片')
+            return {image:url}
+          }
+          previous=body
+          if(!body&&!event.defaultPrevented&&Date.now()-start>=1200)break
+          await sleep(200)
+        }while(Date.now()-start<45000)
+        checkPage()
+        if(editor().state.doc.length)throw new Error('华为云未将正文图片转为可用链接，已停止写入')
+      }
+      // Some builds ignore pasted files. Use the original native picker
+      // only on a blank form, resetting its preview between temporary files.
+      const formats=['image/*',blob.type,'.'+filename.split('.').at(-1)]
+      if(blob.type==='image/jpeg')formats.push('image/jpg','.jpeg')
+      const input=await wait(()=>[...document.querySelectorAll('.upload-btn input[type=file]')].find(el=>
+        !el.disabled&&(!el.accept||el.accept.split(',').some(v=>formats.includes(v.trim().toLowerCase())))),
+        5000,'未找到华为云原生图片上传入口')
+      checkPage()
+      if(editor().state.doc.length||coverUrl())throw new Error('华为云写作页已有内容，已停止上传')
+      input.value=''
       input.files=files.files
       input.dispatchEvent(new Event('change',{bubbles:true}))
+      let previous
       const image=await wait(()=>{
+        checkPage()
+        if(editor().state.doc.length)throw new Error('华为云写作页已有内容，已停止上传')
         const current=coverUrl()
-        return current && current!==previous && /^https:\/\//.test(current) && current
-      },45000,'华为云未确认图片上传，请检查图片格式和大小')
-      return {image}
+        if(hosted(current)&&current===previous)return current
+        previous=current
+      },45000,'华为云未返回可用的图片链接')
+      if(!payload.cover){
+        checkPage()
+        if(coverUrl()!==image)throw new Error('华为云封面已变化，已停止上传')
+        document.querySelector('.cover-remove')?.click()
+        await wait(()=>!coverUrl(),3000,'无法清除临时封面')
+      }
+      return {image,usePicker:true}
     }
     if (action!=='save') throw new Error('不支持的华为云编辑操作')
-    if (!payload.cover && coverUrl()) {
-      document.querySelector('.cover-remove')?.click()
-      await wait(()=>!coverUrl(),2000,'无法清除临时封面')
-    }
     if (coverUrl()!==payload.cover) throw new Error('华为云封面尚未就绪')
     for (const [control,value] of [[title(),payload.title],[summary(),payload.excerpt]]) {
       control.value=value
@@ -166,16 +233,33 @@ export async function huaweiDraft(message,report,checkpoint) {
       if (!page.url || new URL(page.url).pathname==='/login') throw new Error(login)
       throw error
     }
-    // The writer's native image control uploads to community storage. Apply
-    // the selected cover last, or remove the temporary preview before saving.
+    // Apply the selected cover last. Repeated body images share one confirmed
+    // upload, but a matching cover still needs the native cover control.
     const images=[...(message.images||[])].sort((a,b)=>Number(a.marker===message.cover)-Number(b.marker===message.cover))
-    let cover=''
+    const uploaded=new Map()
+    let cover='',usePicker=false
     for (const [i,{marker,source}] of images.entries()) {
-      if (marker!==message.cover && !markdown.includes(marker)) throw new Error('华为云正文缺少图片位置')
+      if (!marker||marker!==message.cover && !markdown.includes(marker)) throw new Error('华为云正文缺少图片位置')
       report(40+Math.floor(45*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
-      const {image}=await run('image',{marker,data:await imageData(source)})
-      markdown=markdown.replaceAll(marker,()=>image)
-      if (marker===message.cover) cover=image
+      try{
+        const isCover=marker===message.cover
+        const data=await imageData(source,{portable:true,maxBytes:5*1024*1024-1})
+        const digest=await imageDigest(data)
+        let image=!isCover&&uploaded.get(digest)
+        if(!image){
+          const result=await run('image',{marker,data,cover:isCover,usePicker})
+          image=result.image
+          if(!/^https:\/\//i.test(image))throw new Error('未取得有效的图片链接')
+          if(!isCover){
+            uploaded.set(digest,image)
+            usePicker=!!result.usePicker
+          }
+        }
+        markdown=insertMarkdownImage(markdown,marker,image)
+        if(isCover)cover=image
+      }catch(error){
+        throw new Error('华为云第 '+(i+1)+'/'+images.length+' 张图片上传失败：'+error.message)
+      }
     }
     if (message.cover && !cover) throw new Error('华为云未收到封面图片')
     report(88,'保存华为云草稿')

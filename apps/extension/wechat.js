@@ -1,3 +1,4 @@
+import {readUploadImage} from './imageData.js'
 import {editTab,withDraftTab} from './draftTabs.js'
 import {uploadCache} from './uploadCache.js'
 const home = 'https://mp.weixin.qq.com/'
@@ -48,12 +49,10 @@ function refused(label, code, reason = '') {
 }
 
 async function readImage(source, label) {
-  if (!/^(https:\/\/|data:image\/)/i.test(source)) throw new Error('图片地址无效')
-  const response = await fetch(source, {credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(25000)})
-    .catch(() => {throw new Error('读取' + label + '失败')})
-  if (!response.ok) throw new Error('读取' + label + '失败（HTTP ' + response.status + '）')
-  const blob = await response.blob()
-  if (!blob.type.startsWith('image/')) throw new Error(label + '格式无效')
+  const blob = await readUploadImage(source,25000).catch(error=>{
+    const reason=error.name==='TimeoutError'?'读取原图超时':error.message
+    throw new Error(label + '：' + reason)
+  })
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result)

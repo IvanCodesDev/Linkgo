@@ -73,8 +73,68 @@ function setup(t){
   const timer=globalThis.setTimeout
   t.mock.method(globalThis,'setTimeout',(fn,ms,...a)=>timer(fn,[400,600].includes(ms)?1:ms,...a))
   t.after(()=>{for(const k of ['chrome','FileReader','window','document','location'])delete globalThis[k]})
-  return {state,editor,send:(job=content)=>huaweiDeveloperDraft(job,()=>{},(...proof)=>{state.proof=proof})}
+  return {state,editor,upload,send:(job=content)=>huaweiDeveloperDraft(job,()=>{},(...proof)=>{state.proof=proof})}
 }
+
+for(const mode of ['angular views','mounted form']){
+  test('Alliance can use '+mode+' after a bundle change and benign writer redirect',async t=>{
+    const {state,editor,upload,send}=setup(t)
+    const root={},form={},input={}
+    root.querySelectorAll=()=>[form,input]
+    globalThis.window={}
+    globalThis.document={querySelector:selector=>selector==='[ng-version]'?root:null}
+    if(mode==='angular views'){
+      root.__ngContext__=[[editor],[upload]]
+      root.__ngContext__.push(root.__ngContext__)
+    }else window.ng={getComponent:()=>null,getOwningComponent:node=>node===form?editor:node===input?upload:null}
+    globalThis.location=new URL(base+'create/?from=blog&editorType=2#top')
+    chrome.tabs.get=async()=>({url:location.href})
+    assert.deepEqual(await send(),{url})
+    assert.equal(state.uploads.length,2)
+    assert.equal(state.saves.length,1)
+    assert.equal(state.tabs.length,1)
+    assert.equal(editor.blogDataForm.value.title,'用户旧稿')
+  })
+}
+
+test('Alliance rejects ambiguous create URLs even if the form looks ready',async t=>{
+  const {state}=setup(t)
+  for(const invalid of [writer+'&did=11',writer+'&editorType=2',writer+'#/edit',writer.replace('=2','=1'),
+    writer.replace('.com/','.com.invalid/'),writer.replace('create','edit')]){
+    globalThis.location=new URL(invalid)
+    assert.ok((await allianceEditor('ready',{images:false})).error)
+  }
+  assert.equal(state.saves.length,0)
+})
+
+test('Alliance retries lost readiness messages, reopens a stalled editor once and never replays a lost save',async t=>{
+  const {state,send}=setup(t)
+  const execute=chrome.scripting.executeScript
+  let probes=0
+  chrome.scripting.executeScript=async params=>{
+    if(params.args[0]==='ready'){
+      if(++probes===1)throw Error('Frame removed')
+      if(params.target.tabId===1)return [{result:{waiting:'编辑器'}}]
+    }
+    const result=await execute(params)
+    if(params.args[0]==='save')return []
+    return result
+  }
+  await assert.rejects(send(),/核对草稿箱/)
+  assert.equal(state.saves.length,1)
+  assert.equal(state.uploads.length,2)
+  assert.equal(state.tabs.length,2)
+  assert.deepEqual(state.closed,[1,2])
+})
+
+test('Alliance stops after a bounded wait when the editor never mounts',async t=>{
+  const {state,send}=setup(t)
+  window.webpackChunkcommunity_forum_portal.push=()=>{throw Error('bundle changed')}
+  await assert.rejects(send(),/编辑器未就绪/)
+  assert.equal(state.saves.length,0)
+  assert.equal(state.uploads.length,0)
+  assert.deepEqual(state.closed,[1,2])
+})
 
 test('Alliance draft links retain leading zeros and cannot refer to cloud, published or ambiguous posts',()=>{
   assert.deepEqual(draftLink('huaweidev',url+'&from=feed'),{id,url,direct:true})
@@ -186,4 +246,20 @@ test('Alliance resumes only its own saved ID and digest after a stalled readback
   assert.equal(state.uploads.length,2)
   assert.ok(state.reads.every(value=>value===id))
   assert.doesNotMatch(JSON.stringify(state.records),/用户旧稿|样例简介|采样|base64/)
+})
+
+test('Alliance Markdown protects a table slot while the native image list and cover use the returned file paths',async t=>{
+  const {send,state,editor}=setup(t)
+  const prefix=host+'set(a|b)/'
+  state.host=prefix
+  const job={...content,markdown:'| 记录 | 数值 |\n|---|---|\n| ![图](PHOTO) | 0 |'}
+  let input
+  const serialize=editor.getSubmitData
+  editor.getSubmitData=function(){input=this.markdownContent;return serialize.call(this)}
+  assert.deepEqual(await send(job),{url})
+  assert.equal(input,job.markdown.replace('PHOTO',host+'set%28a%7Cb%29/linkgo-1.png'))
+  assert.equal(state.saves.length,1)
+  assert.equal(state.saves[0].pictureList[0].filePath,prefix+'linkgo-1.png')
+  assert.equal(state.saves[0].coverPic,prefix+'linkgo-2.jpeg')
+  assert.ok(state.downloads.every(item=>item.startsWith(prefix)))
 })

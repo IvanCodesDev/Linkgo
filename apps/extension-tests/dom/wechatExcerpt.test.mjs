@@ -162,3 +162,17 @@ test('WeChat readback ignores hidden, ambiguous, stale and unrelated controls, a
   assert.equal(await check(),true)
   assert.equal(inputs,0)
 })
+
+test('Wechat refuses partial or empty originals before the image upload and draft save',async t=>{
+  const {state}=browser(t)
+  const responses=[new Response('ab',{status:206,headers:{'Content-Type':'image/png'}}),
+    new Response('ab',{headers:{'Content-Type':'image/png','Content-Range':'bytes 0-1/3'}}),
+    new Response('',{headers:{'Content-Type':'image/png'}})]
+  t.mock.method(globalThis,'fetch',async()=>responses.shift())
+  const images=[{marker:'img1',source:'data:image/png;base64,QQ=='}]
+  for(let count=0;count<3;count++){
+    await assert.rejects(wechatDraft({title,html:'<img src="img1">',images},()=>{}),/第 1\/1 张图片.*(?:206|未传输完整|原图为空)/)
+  }
+  assert.equal(responses.length,0)
+  assert.equal(state.posts.length,0)
+})

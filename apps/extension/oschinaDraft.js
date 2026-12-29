@@ -1,6 +1,6 @@
 import {checkExcerpt} from './draftExcerpt.js'
 import {withDraftTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {imageData,insertMarkdownImage} from './imageData.js'
 import {uploadCache} from './uploadCache.js'
 
 const home='https://my.oschina.net/'
@@ -139,7 +139,7 @@ export async function oschinaDraft(article,report){
           if(typeof src!=='string'||!src||link.protocol!=='https:'||link.username||link.password||!src.startsWith('/')&&!/^https:\/\//i.test(src))throw new Error('图片地址无效')
           return {url:link.href}
         },'body',()=>report(38+Math.floor(44*i/images.length),'复用已上传图片 '+position))
-        content=content.replaceAll(image.marker,()=>asset.url.replaceAll('(','%28').replaceAll(')','%29'))
+        content=insertMarkdownImage(content,image.marker,asset.url)
       }catch(error){
         if(error.message===login)throw error
         throw new Error('开源中国第 '+position+' 张图片上传失败。'+error.message)

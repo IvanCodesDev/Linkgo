@@ -1,7 +1,7 @@
 // Run in a dedicated Node process. Exercise both real adapters against
 // in-memory transports. No accounts, network or local manuscripts required.
 import assert from 'node:assert/strict'
-import {crc32,deflateSync} from 'node:zlib'
+import {photo} from './fixturePng.mjs'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {distributeJuejin} from '../extension/juejinUpload.js'
 import {communityDraft,markdownForm} from '../extension/communityDraft.js'
@@ -13,24 +13,6 @@ const burst=requested.startsWith('--rounds=')?Number(requested.slice(9)):undefin
 if(burst!==undefined)assert.ok(Number.isInteger(burst)&&burst>0&&burst<=1000)
 const seconds=burst?0:Number(requested)
 assert.ok(Number.isInteger(seconds)&&seconds>=0&&seconds<=86400)
-function uint(value){
-  const b=Buffer.alloc(4)
-  b.writeUInt32BE(value)
-  return b
-}
-function chunk(name,data){
-  const content=Buffer.concat([Buffer.from(name),data])
-  return Buffer.concat([uint(data.length),content,uint(crc32(content))])
-}
-// Ten distinct 512 x 512 RGBA PNG files, ~1 MiB each. Uncompressed
-// DEFLATE makes the memory load deterministic even for flat test colors.
-function photo(i){
-  const pixels=Buffer.alloc(512*(1+512*4),i*20+55)
-  for(let y=0;y<512;y++)pixels[y*2049]=0
-  return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),
-    chunk('IHDR',Buffer.concat([uint(512),uint(512),Buffer.from([8,6,0,0,0])])),
-    chunk('IDAT',deflateSync(pixels,{level:0})),chunk('IEND',Buffer.alloc(0))])
-}
 const photos=Array.from({length:10},(_,i)=>photo(i))
 const sources=photos.map(p=>'data:image/png;base64,'+p.toString('base64'))
 const excerpt='降水前后，十个站点的骑行量变化 🌿'
