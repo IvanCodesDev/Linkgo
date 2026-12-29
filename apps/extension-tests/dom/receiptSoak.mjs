@@ -6,6 +6,7 @@ import {setTimeout as sleep} from 'node:timers/promises'
 import {IDBFactory} from 'fake-indexeddb'
 import {JSDOM} from 'jsdom'
 import {mockReceipts} from './mockReceipts.mjs'
+import {articleReceipt} from '../../extension/deliveryIntegrity.mjs'
 
 const seconds=Number(process.argv[2]??3600)
 assert.ok(Number.isInteger(seconds)&&seconds>=30&&seconds<=86400)
@@ -17,12 +18,29 @@ const hooks=registerHooks({resolve(name,ctx,next){
   return next(name,ctx)
 }})
 const {detachedReceiptReader}=await import('../../studio/src/deliveryReceipts.ts')
-const {awaitingReceipt,saveTask,readTasks,readHistoryPage,watchTasks}=await import('../../studio/src/tasks.ts')
+const {awaitingReceipt,saveTask,saveTaskResult,readTasks,readHistoryPage,historyTargets,watchTasks}=await import('../../studio/src/tasks.ts')
 const {pollReceipt}=await import('../../studio/src/deliveryProgress.ts')
 const id='local-soak'
 const receipts=mockReceipts(id)
+// Mix older save-only receipts with newer readbacks during background recovery.
+for(const platform of ['tencentdocs','dingtalk','reddit','stackoverflow']){
+  receipts[platform].integrity={version:1,platform,title:'match',
+    ...(platform==='reddit'?{body:'text',images:'links',picturePlan:'lpt'}:
+      platform==='stackoverflow'?{body:'markdown',images:'links',picturePlan:'lpp'}:
+      platform==='dingtalk'?{body:'text',tables:'changed',changedTable:1}:{})}
+}
+// Preserve each tech blog's own readback through a closed Studio page.
+// A later status query only needs an attempt ID. No article is resent.
+for(const platform of ['cnblogs','modelscope','aistudio']){
+  const reply=articleReceipt({platform,integrityVersion:1,excerpt:platform==='aistudio'?'':'模拟简介'},receipts[platform])
+  assert.equal(reply.integrity?.body,platform==='modelscope'?'blocks':'markdown')
+  assert.equal(reply.integrity?.excerpt,platform==='aistudio'?undefined:'match')
+  receipts[platform]=reply
+}
 const platforms=Object.keys(receipts)
-const article={id:'sample',title:'本地回执稳定性测试',excerpt:'只能保存在本地快照，核对状态不应发送简介',body:'<p>模拟正文</p>'.repeat(2500),targets:platforms}
+const article={id:'sample',title:'本地回执稳定性测试',excerpt:'只能保存在本地快照，核对状态不应发送简介',body:'<p>模拟正文</p>'.repeat(2500)+
+  '<img src="https://example.org/one.png"><img src="/_linkgo/files/image/2"><img src="/_linkgo/files/image/3">'+
+  '<table><tr><td>样本</td></tr></table>',targets:platforms}
 const start=performance.now()
 const elapsed=()=>Math.round((performance.now()-start)/1000)
 const counts=Object.fromEntries(platforms.map(p=>[p,0]))
@@ -97,11 +115,26 @@ try{
   for(const p of platforms){
     assert.equal(row[p].state,'created')
     assert.equal(row[p].url??row[p].mediaId,receipts[p].url??receipts[p].mediaId)
+    assert.deepEqual(row[p].integrity,receipts[p].integrity)
   }
   if(seconds>=750)assert.deepEqual(recovered,new Set(platforms))
   assert.equal(row.yuque.cataloged,true)
   assert.equal(monitors.size,0)
+  // These receipts represent real content differences, not a failed
+  // handoff. Only those three targets need manual work after recovery.
+  const attention=await readHistoryPage(1,{status:'attention'})
+  assert.equal(attention.total,1)
+  const ids=historyTargets(attention.rows[0],'all','attention')
+  assert.deepEqual(ids.slice().sort(),['dingtalk','reddit','stackoverflow'])
+  for(const platform of ids){
+    const current=row[platform]
+    assert.ok(await saveTaskResult({...row,[platform]:{...current,contentReviewed:true}},platform,current))
+  }
+  const [updated]=await readTasks(id)
+  assert.deepEqual(updated.article,article)
+  for(const platform of ids)assert.deepEqual(updated[platform],{...row[platform],contentReviewed:true})
   assert.equal((await readHistoryPage(1,{status:'attention'})).total,0)
+  assert.deepEqual(writes,[])
   console.log(JSON.stringify({elapsed:elapsed(),counts,verified:platforms.length,writes:writes.length,backgroundCycles,hiddenReads}))
 }finally{
   for(const monitor of monitors.values())monitor.close()

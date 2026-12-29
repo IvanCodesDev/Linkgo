@@ -1,5 +1,9 @@
 // Simulated extension replies. No network requests.
 export const mockReceipts=id=>({
+  reddit:{url:'https://www.reddit.com/submit/#linkgo-'+'c'.repeat(64)},
+  stackoverflow:{url:'https://stackoverflow.com/questions/ask#linkgo-'+'b'.repeat(64)},
+  dingtalk:{url:'https://alidocs.dingtalk.com/i/nodes/Example1abc'},
+  tencentdocs:{url:'https://docs.qq.com/doc/Example2abc'},
   wechat:{mediaId:'1234567890'},
   csdn:{url:'https://editor.csdn.net/md/?articleId=1'},
   tencent:{url:'https://cloud.tencent.com/developer/article/write-new?draftId=2'},
@@ -18,6 +22,9 @@ export const mockReceipts=id=>({
   volcengine:{url:'https://developer.volcengine.com/articles/draft/10'},
   toutiao:{url:'https://mp.toutiao.com/profile_v4/graphic/publish?pgc_id=11'},
   baijiahao:{url:'https://baijiahao.baidu.com/builder/rc/edit?type=news&article_id=12'},
+  cnblogs:{url:'https://i.cnblogs.com/posts/edit;postId=16'},
+  modelscope:{url:'https://www.modelscope.cn/posts/edit/17'},
+  aistudio:{url:'https://aistudio.baidu.com/blog/edit/18'},
   oschina:{url:'https://my.oschina.net/u/1/blog/ai-write/draft/13'},
   xiaohongshu:{mediaId:'local-'+id},
   douyin:{mediaId:'douyin-'+id},
