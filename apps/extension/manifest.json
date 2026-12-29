@@ -15,6 +15,10 @@
     "type": "module"
   },
   "host_permissions": [
+    "https://alidocs.dingtalk.com/*",
+    "https://docs.qq.com/*",
+    "https://www.reddit.com/*",
+    "https://stackoverflow.com/*",
     "https://www.yuque.com/*",
     "https://open.feishu.cn/*",
     "https://my.feishu.cn/*",
@@ -55,6 +59,9 @@
     "https://zhuanlan.zhihu.com/*",
     "https://www.zhihu.com/*",
     "https://xie.infoq.cn/*",
+    "https://i.cnblogs.com/*",
+    "https://www.modelscope.cn/*",
+    "https://aistudio.baidu.com/*",
     "https://my.oschina.net/*",
     "https://apiv1.oschina.net/*",
     "https://creator.douyin.com/*",

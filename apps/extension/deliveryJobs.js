@@ -1,9 +1,11 @@
+import {techSites,preparationInterrupted} from './techSites.mjs'
+import {browserErrorPage,numberedReceipt,readPicturePlan} from './deliveryIntegrity.mjs'
 import {ctoLookupBlocked} from './ctoAccess.mjs'
 import {queueCto,isCtoQueued,dequeueCto} from './ctoWait.js'
 import {attemptOf,readJobRecord,saveCheckpoint,saveConfirmed} from './deliveryQueue.js'
 import {columnLink} from './columnLinks.mjs'
 import {documentLink,checkedDocumentLink} from './documentLinks.mjs'
-import {validDigestId,baijiahaoEditor,browserErrorPage,draftLink,mediaManagement,numberedReceipt,tracksDraftId,usesBodyDigest} from './draftLinks.mjs'
+import {redditBoard,validDigestId,baijiahaoEditor,draftLink,mediaManagement,tracksDraftId,usesBodyDigest} from './draftLinks.mjs'
 
 const active = new Map()
 const interrupted = '分发已中断，尚未确认保存结果，请先核对平台草稿箱'
@@ -19,18 +21,24 @@ function sameDraft(platform,id,url){
     // A personal Feishu import uses a task-bound lookup tag until the
     // document becomes visible. The adapter verifies that tag and account.
     if(platform==='feishu'&&id.startsWith('web_'))return checkedDocumentLink(platform,url)===url
-    if(platform==='yuque'||platform==='feishu'||platform==='notion')return documentLink(platform,id)===url
+    if(platform==='dingtalk'||platform==='tencentdocs'||platform==='yuque'||platform==='feishu'||platform==='notion')return documentLink(platform,id)===url
     return draftLink(platform,url).id===id
   }catch{return false}
 }
 
 function jobKey(origin, platform, taskId) {
-  if (!['yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'].includes(platform) ||
+  if (!['dingtalk','tencentdocs','reddit','stackoverflow','yuque','feishu','notion','weibo','bilibili','cnblogs','modelscope','aistudio','oschina','douyin','x','juejin','tencent','51cto','zhihu','xiaohongshu','infoq','csdn','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'].includes(platform) ||
       typeof taskId !== 'string' || !/^[\w-]{1,80}$/.test(taskId)) throw new Error('分发任务编号无效')
   return ['delivery', origin, platform, taskId].join(':')
 }
 
 function readStored(platform,saved){
+  // Only an explicit local pre-save record is safe to replay. Older workers,
+  // an interrupted save and a conflicting receipt remain check-only.
+  if(Object.hasOwn(techSites,platform)&&saved?.pending===true&&saved.stage==='preparing'&&
+    !saved.result&&!saved.receiptId&&!saved.needsCheck&&!saved.bodyDigest)
+    return {...attemptOf(saved),result:{error:techSites[platform].name+preparationInterrupted,
+      ...(attemptOf(saved).attempt?{beforeSaveAttempt:saved.attempt}:{})}}
   // Only migrate an actual failed job from this origin. Caller-supplied
   // errors and draft IDs must never authorize a list lookup.
   if(mediaManagement(platform)&&browserErrorPage(saved?.result?.error))
@@ -52,11 +60,14 @@ export async function startDelivery(message, origin, deliver, context={}) {
     return
   }
   const attempt=attemptOf(message)
-  const documentTarget=message.platform==='yuque'||message.platform==='feishu'||message.platform==='notion'
+  const documentTarget=message.platform==='dingtalk'||message.platform==='tencentdocs'||message.platform==='yuque'||message.platform==='feishu'||message.platform==='notion'
   const column=documentTarget||message.platform==='weibo'||message.platform==='bilibili'
   const job = {...attempt,progress:{percent:30,label:message.verifyOnly?'准备核对原稿':'准备分发'}}
-  let savedDraft,uploadHash,bodyDigest
+  let savedDraft,uploadHash,bodyDigest,postBoard,picturePlan,tableDigest
+  const redditDigest=value=>message.platform==='reddit'&&typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)?value:undefined
+  const draftProof=()=>({...(bodyDigest?{bodyDigest}:{}),...(picturePlan?{picturePlan}:{}),...(tableDigest?{tableDigest}:{})})
   const digestOnly=usesBodyDigest(message.platform)
+  let preparing=false
   active.set(key, job)
   try {
     const saved = readStored(message.platform,await readJobRecord(key))
@@ -103,7 +114,9 @@ export async function startDelivery(message, origin, deliver, context={}) {
         total!==message.html?.match(/<img\b/gi)?.length)
         throw new Error('InfoQ 配图回执已变化，请重新核对草稿箱')
     }
-    if(message.repair && (!['infoq','xiaohongshu','douyin','x','yuque'].includes(message.platform)||message.verifyOnly||
+    if(message.resumeReddit&&(message.platform!=='reddit'||message.repair!==true||message.resumeReddit!==true))
+      throw Error('请从 Reddit 原任务核对草稿')
+    if(message.repair && (!['reddit','infoq','xiaohongshu','douyin','x','yuque'].includes(message.platform)||message.verifyOnly||
         message.confirmedNoDraft||message.openOnly||!saved?.result?.error||!saved.needsCheck)){
       throw new Error('尚无可修复的分发回执，请先核对草稿箱')
     }
@@ -117,10 +130,26 @@ export async function startDelivery(message, origin, deliver, context={}) {
         if(!validDigestId(message.platform,storedReceiptId)||!/^[a-f0-9]{64}$/.test(saved.bodyDigest))
           throw Error('缺少原稿校验记录，请核对平台草稿箱')
         bodyDigest=saved.bodyDigest
+        picturePlan=readPicturePlan(saved.picturePlan,message.platform)
+        tableDigest=redditDigest(saved.tableDigest)
       }
-      message={...message,receiptId:undefined,bodyDigest}
+      message={...message,receiptId:undefined,bodyDigest,picturePlan,tableDigest,tablePlan:undefined}
     }
     if(message.platform==='infoq')message={...message,emptyOnly:!!(message.repair&&!message.imagesOnly&&saved?.result?.error==='InfoQ 原稿仅有标题，正文为空，请核对草稿箱')}
+    // A repaired Reddit post can move to a different board. The original
+    // article snapshot must never redirect a read-only retry to a stale one.
+    const board=id=>id==='@me'?id:redditBoard(id)
+    if(message.platform==='reddit'){
+      postBoard=board(saved?.postBoard)
+      if(postBoard&&storedReceiptId&&!message.repair)message={...message,destination:{id:postBoard}}
+    }
+    const resumeReddit=message.platform==='reddit'&&message.repair
+    if(resumeReddit){
+      // A post fingerprint alone cannot authorize writing another draft.
+      // This explicit action also requires a live, empty Drafts drawer.
+      if(!message.resumeReddit||!message.requireDraftId||!storedReceiptId||bodyDigest!==storedReceiptId)
+        throw Error('缺少 Reddit 原稿校验记录，请先核对草稿箱')
+    }
     const resumeYuque=message.platform==='yuque'&&message.repair
     if(message.platform==='yuque'){
       uploadHash=saved?.uploadHash
@@ -155,21 +184,23 @@ export async function startDelivery(message, origin, deliver, context={}) {
       const retry=!!message.confirmedNoDraft&&!candidate&&!message.verifyOnly
       message={...message,candidateId:candidate,verifyOnly:!retry,confirmedNoDraft:retry,checkBeforeRetry:retry}
     }
-    if(message.requireDraftId&&!message.verifyOnly&&!resumeYuque)throw Error('已记录草稿，请核对原稿')
-    if(storedReceiptId&&!resumeYuque)message={...message,verifyOnly:true,confirmedNoDraft:false}
+    if(message.requireDraftId&&!message.verifyOnly&&!resumeYuque&&!resumeReddit)throw Error('已记录草稿，请核对原稿')
+    if(storedReceiptId&&!resumeYuque&&!resumeReddit)message={...message,verifyOnly:true,confirmedNoDraft:false}
     // A lookup without an ID must be tied to an interrupted handoff. Never
     // use a caller-provided ID as evidence that a draft was written.
-    const interruptedLookup=['microsoft','netease','sohu'].includes(message.platform)&&
+    const interruptedLookup=['dingtalk','tencentdocs','microsoft','netease','sohu'].includes(message.platform)&&
       !!(saved?.needsCheck||saved?.pending)&&!message.requireDraftId
     if(mediaManagement(message.platform)){
       const retry=interruptedLookup&&!storedReceiptId&&message.confirmedNoDraft===true&&!message.verifyOnly
       message={...message,checkBeforeRetry:retry}
     }
-    const searchable=interruptedLookup||message.platform==='tencent'||message.platform==='juejin'||searchBjh
+    // The Volcengine adapter can also recover its own older, account-bound
+    // receipt. Never trust a caller ID when neither store has a checkpoint.
+    const searchable=interruptedLookup||['tencent','juejin','volcengine'].includes(message.platform)||searchBjh
     if(searchable&&!storedReceiptId&&message.receiptId)message={...message,receiptId:undefined}
     const verifyReceipt=message.verifyOnly&&tracksDraftId(message.platform)&&(!searchable||!!storedReceiptId)
-    const readOnly = verifyReceipt || message.verifyOnly && (searchable||['oschina','douyin','x','volcengine','xiaohongshu','infoq','51cto'].includes(message.platform))
-    if (verifyReceipt||resumeYuque) {
+    const readOnly = verifyReceipt || message.verifyOnly && (searchable||['oschina','douyin','x','xiaohongshu','infoq','51cto'].includes(message.platform))
+    if (verifyReceipt||resumeYuque||resumeReddit) {
       // Older completed receipts kept only the exact editor URL.
       const storedId=prior?.url.match(/^https:\/\/baijiahao\.baidu\.com\/builder\/rc\/edit\?type=news&article_id=([1-9]\d{0,24})$/)?.[1]
       const id=storedReceiptId||storedId
@@ -181,7 +212,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
       // A restart during a check must not leave the previous attempt's
       // failure as the only visible receipt for the new attempt.
       if(!prior&&attempt.attempt&&attempt.attempt!==saved.attempt){
-        await saveCheckpoint(key,{...attempt,receiptId:id,...(bodyDigest?{bodyDigest}:{}),...(uploadHash?{uploadHash}:{}),...(saved.coverUri?{coverUri:saved.coverUri}:{}),
+        await saveCheckpoint(key,{...attempt,receiptId:id,...(postBoard?{postBoard}:{}),...draftProof(),...(uploadHash?{uploadHash}:{}),...(saved.coverUri?{coverUri:saved.coverUri}:{}),
           needsCheck:true,result:{error:'原稿核对已中断，请继续核对'}})
       }
       if(message.platform==='baijiahao')message={...message,numbered:saved.result?.numbered}
@@ -202,8 +233,11 @@ export async function startDelivery(message, origin, deliver, context={}) {
       active.delete(key)
       return
     }
-    if (!verifyReceipt&&!resumeYuque) await chrome.storage.local.set({[key]:{...attempt,pending:true,
-      ...(message.candidateId?{candidateId:message.candidateId}:{})}})
+    if (!verifyReceipt&&!resumeYuque&&!resumeReddit) {
+      preparing=Object.hasOwn(techSites,message.platform)
+      await chrome.storage.local.set({[key]:{...attempt,pending:true,...(preparing?{stage:'preparing'}:{}),
+        ...(message.candidateId?{candidateId:message.candidateId}:{})}})
+    }
     if(context.resume)await dequeueCto(key)
   } catch (error) {
     active.delete(key)
@@ -211,13 +245,15 @@ export async function startDelivery(message, origin, deliver, context={}) {
   }
   async function run() {
     let result,unconfirmed=false
-    let receiptId=(message.verifyOnly||message.platform==='yuque'&&message.repair)&&tracksDraftId(message.platform)?message.receiptId:undefined
+    let receiptId=(message.verifyOnly||['yuque','reddit'].includes(message.platform)&&message.repair)&&tracksDraftId(message.platform)?message.receiptId:undefined
     let coverUri=receiptId&&message.coverUri
     let suspendedUpload
     try {
-      const checkpoint=tracksDraftId(message.platform)&&message.platform!=='baijiahao'?async(id,uri,hash)=>{
+      const checkpoint=tracksDraftId(message.platform)&&message.platform!=='baijiahao'?async(id,uri,hash,plan,tables)=>{
         if(receiptId&&id!==receiptId)throw new Error('草稿编号不一致，已停止核对')
-        if(receiptId===id&&!(message.platform==='yuque'&&message.rejectedPreview&&!uploadHash&&!suspendedUpload&&/^[a-f0-9]{64}$/.test(hash))){
+        const board=message.platform==='reddit'&&!message.verifyOnly?message.destination?.id:undefined
+        const nextBoard=board==='@me'?board:redditBoard(board)
+        if(receiptId===id&&(!nextBoard||postBoard===nextBoard)&&!(message.platform==='yuque'&&message.rejectedPreview&&!uploadHash&&!suspendedUpload&&/^[a-f0-9]{64}$/.test(hash))){
           // A failed preview conversion may restore only the very same
           // checkpoint closed by this invocation, never a prior save.
           if(message.platform!=='yuque'||hash!==null&&(!suspendedUpload||hash!==suspendedUpload))return
@@ -230,8 +266,10 @@ export async function startDelivery(message, origin, deliver, context={}) {
         if(digestOnly){
           if(!/^[a-f0-9]{64}$/.test(hash))throw Error('缺少草稿校验值，请核对平台草稿箱')
           bodyDigest=hash
+          picturePlan=readPicturePlan(plan,message.platform)
+          tableDigest=redditDigest(tables)
         }
-        const record={...attempt,receiptId:id,...(bodyDigest?{bodyDigest}:{}),...(nextHash?{uploadHash:nextHash}:{}),...(uri?{coverUri:uri}:{}),needsCheck:true,result:{error:interrupted}}
+        const record={...attempt,receiptId:id,...(nextBoard?{postBoard:nextBoard}:{}),...draftProof(),...(nextHash?{uploadHash:nextHash}:{}),...(uri?{coverUri:uri}:{}),needsCheck:true,result:{error:interrupted}}
         // Do not allow a worker/browser restart to expose the old writable
         // checkpoint after sending the PUT. If storage fails, stop before it.
         try{await saveCheckpoint(key,record,{durable:closing})}
@@ -239,6 +277,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
           if(closing)throw Error('无法保存本地续传记录，尚未提交语雀正文，请释放存储空间后续传')
           throw error
         }
+        if(nextBoard)postBoard=nextBoard
         if(yuque){
           suspendedUpload=closing?uploadHash:undefined
           uploadHash=nextHash
@@ -247,6 +286,15 @@ export async function startDelivery(message, origin, deliver, context={}) {
         receiptId=id
         await saveConfirmed(key,{...attempt,receiptId:id,result:receipt})
       }:undefined
+      // These three APIs only create a draft on the final POST. The
+      // pre-save marker must be closed on disk before that request. A
+      // worker restart can lose both in-memory and session-only receipts.
+      if(preparing)checkpoint.beforeSave=async()=>{
+        if(!preparing)throw Error(interrupted)
+        try{await chrome.storage.local.set({[key]:{...attempt,pending:true}})}
+        catch{throw Error('无法更新本地分发记录，未提交草稿，请释放存储空间后重试')}
+        preparing=false
+      }
       result = await deliver(message, (percent,label) => { job.progress = {percent,label} },checkpoint)
       if(savedDraft&&result?.url!==savedDraft.url)throw new Error('未能核对原草稿，已保留原编辑地址')
       if(receiptId&&!sameDraft(message.platform,receiptId,result?.url))throw new Error('草稿编号与原记录不符，请核对平台草稿箱')
@@ -271,15 +319,22 @@ export async function startDelivery(message, origin, deliver, context={}) {
     }
     // These adapters track remote IDs independently and always verify a
     // saved ID first. A login failure during readback must allow login retry.
-    const loginRequired=(column||['oschina','x','douyin','huaweidev','googledev','microsoft','sohu','netease'].includes(message.platform))&&/^(?:请登录|请连接 Notion)/.test(result?.error||'')
+    const loginRequired=(column||['reddit','stackoverflow','cnblogs','modelscope','aistudio','oschina','x','douyin','huaweidev','googledev','microsoft','sohu','netease'].includes(message.platform))&&/^(?:请登录|请连接 Notion)/.test(result?.error||'')
     const needsCheck=Boolean(!loginRequired&&result?.error && (unconfirmed || message.verifyOnly || message.repair || /核对.*草稿箱|尚未确认|未确认保存|未收到.*草稿编号/.test(result.error)))
-    const record={...attempt,result,needsCheck,...(bodyDigest&&result?.error?{bodyDigest}:{}),...(uploadHash&&result?.error?{uploadHash}:{}),...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}
+    if(preparing&&attempt.attempt&&result?.error&&!needsCheck&&!receiptId)
+      result={...result,beforeSaveAttempt:attempt.attempt}
+    const record={...attempt,result,needsCheck,...(postBoard&&result?.error?{postBoard}:{}),...(result?.error?draftProof():{}),...(uploadHash&&result?.error?{uploadHash}:{}),...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}
     if(result?.url||result?.mediaId)await saveConfirmed(key,record)
     else if(receiptId)await saveCheckpoint(key,record)
     else await chrome.storage.local.set({[key]:record})
     active.delete(key)
   }
-  const done=run().catch(() => {job.result={error:'无法保存分发回执，请先核对平台草稿箱'}})
+  const done=run().catch(() => {
+    // A failed storage write before submission leaves a durable, retryable
+    // preparation marker. Do not pin a misleading terminal error in memory.
+    if(preparing)active.delete(key)
+    else job.result={error:'无法保存分发回执，请先核对平台草稿箱'}
+  })
   if(context.resume||context.waitForResult)await done
 }
 

@@ -1,7 +1,9 @@
 import {accountPlatforms,accountStatus,checkIdentity,loginChecks,openAccountStates,reviewAccount,reviewPlatforms} from './accountStatus.js'
+import {articleReceipt} from './deliveryIntegrity.mjs'
 import {startDelivery,deliveryStatus} from './deliveryJobs.js'
 import {usesBodyDigest,microsoftBoard} from './draftLinks.mjs'
 import {importNotionImage} from './notionImage.js'
+import {ImageBackoff} from './imageMetadata.mjs'
 import {openLinkedDraft} from './openLinkedDraft.js'
 import {wechatDraft,openWechatEditor} from './wechat.js'
 import {startWechatJob,wechatJobStatus} from './wechatJobs.js'
@@ -17,6 +19,8 @@ import {volcengineDraft} from './volcengineDraft.js'
 import {primebotDraft} from './primebotDraft.js'
 import {mediaDraft} from './mediaDraft.js'
 import {googleForumDraft} from './googleForum.js'
+import {driveFolders,driveDocument} from './driveDocument.js'
+import {communityPost} from './communityPost.js'
 import {microsoftForumDraft} from './microsoftForum.js'
 import {huaweiDeveloperDraft} from './huaweiDeveloperDraft.js'
 import {huaweiDraft} from './huaweiDraft.js'
@@ -25,6 +29,7 @@ import {yuqueDraft,yuqueFolders,addYuqueEntry} from './yuque.js'
 import {personalDraft,personalFolders} from './feishuWeb.js'
 import {feishuDraft,feishuFolders} from './feishu.js'
 import {columnDraft} from './columnDraft.js'
+import {techDraft} from './techDraft.js'
 import {oschinaDraft} from './oschinaDraft.js'
 import {creatorDraft,openCreatorDraft} from './creatorDraft.js'
 import {enqueueDelivery} from './deliveryQueue.js'
@@ -84,16 +89,23 @@ async function deliverLegacy(message,origin,notify=()=>{}){
 
 function deliverArticle(message,report=()=>{},checkpoint){
   if(message.repair&&message.type!=='deliveryStart')return Promise.reject(new Error('请从原任务修复草稿'))
-  return enqueueDelivery(message.platform??'juejin',report,()=>runArticle(message,report,checkpoint))
+  return enqueueDelivery(message.platform??'juejin',report,async()=>articleReceipt(message,await runArticle(message,report,checkpoint)))
 }
 
 async function runArticle(message,report,checkpoint){
   switch(message.platform??'juejin'){
+    case 'dingtalk':
+    case 'tencentdocs':return driveDocument(message,report,checkpoint)
+    case 'reddit':
+    case 'stackoverflow':return communityPost(message,report,checkpoint)
     case 'notion':return notionDraft(message,report,checkpoint)
     case 'yuque':return yuqueDraft(message,report,checkpoint)
     case 'feishu':return (message.destination?.id==='personal-drive'?personalDraft:feishuDraft)(message,report,checkpoint)
     case 'weibo':
     case 'bilibili':return columnDraft(message,report,checkpoint)
+    case 'cnblogs':
+    case 'modelscope':
+    case 'aistudio':return techDraft(message,report,checkpoint)
     case 'oschina':return oschinaDraft(message,report)
     case 'x':
     case 'douyin':return creatorDraft(message,report)
@@ -107,7 +119,7 @@ async function runArticle(message,report,checkpoint){
     case 'aliyun':return aliyunDraft(message,report)
     case 'baijiahao':return baijiahaoDraft(message,report,checkpoint)
     case 'toutiao':return toutiaoDraft(message,report,checkpoint)
-    case 'volcengine':return volcengineDraft(message,report)
+    case 'volcengine':return volcengineDraft(message,report,checkpoint)
     case 'primebot':return primebotDraft(message,report,checkpoint)
     case 'sohu':
     case 'netease':return mediaDraft(message,report,checkpoint)
@@ -217,12 +229,16 @@ function studioMessage(message,sender,reply){
     chrome.tabs.create({url:chrome.runtime.getURL('notionConnect.html')}).then(()=>reply({opened:true}),()=>reply({error:'无法打开 Notion 连接页'}))
     return true
   }
+  if(message.type==='documentFolders'&&['dingtalk','tencentdocs'].includes(message.platform)){
+    driveFolders(message.platform,message.title,message.lookup===true).then(reply,error=>reply({error:error.message}))
+    return true
+  }
   if(message.type==='documentFolders'&&['yuque','feishu','notion'].includes(message.platform)){
     const list=message.platform==='notion'?notionFolders():message.platform==='yuque'?yuqueFolders(message.parent):message.personal?personalFolders():feishuFolders(message.access,message.parent)
     list.then(reply,error=>reply({error:error.message}))
     return true
   }
-  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,loginChecks:[...loginChecks],accountPlatforms:[...accountPlatforms],reviewPlatforms:[...reviewPlatforms],platforms:['yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'],articleExcerpt:true,baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
+  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,loginChecks:[...loginChecks],accountPlatforms:[...accountPlatforms],reviewPlatforms:[...reviewPlatforms],platforms:['dingtalk','tencentdocs','reddit','stackoverflow','yuque','feishu','notion','weibo','bilibili','cnblogs','modelscope','aistudio','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'],articleExcerpt:true,baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,notionOutline:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
   if(message.type==='ctoCancelWait'&&message.platform==='51cto'){
     startDelivery(message,sender.origin,deliverArticle,{cancelWait:true})
       .then(()=>reply({cancelled:true}),error=>reply({error:error.message}))
@@ -242,7 +258,8 @@ function studioMessage(message,sender,reply){
     return true
   }
   if(message.type==='importNotionImage'){
-    importNotionImage(message.url,message.blockId,message.spaceId).then(reply,error=>reply({error:error.message}))
+    importNotionImage(message.url,message.blockId,message.spaceId).then(reply,error=>
+      reply(error instanceof ImageBackoff?{imageBackoff:true}:{error:error.message}))
     return true
   }
   if(message.type==='openLinkedDraft'){

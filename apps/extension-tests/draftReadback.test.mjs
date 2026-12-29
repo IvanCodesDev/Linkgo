@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {csdnEditor} from '../extension/csdn.js'
 import {createJuejinDraft,juejinBody,saveJuejin} from '../extension/juejinDraft.js'
+import {volcengineBody} from '../extension/volcengineDraft.js'
 import {primebotInline} from '../studio/src/formulaRenderer.ts'
 
 test('CSDN preserves an existing article and saves and verifies a distinct draft',async t=>{
@@ -106,3 +107,45 @@ test('Primebot does not flatten structures that cannot be represented in one lin
     assert.equal(primebotInline(tex),undefined)
   }
 })
+
+for(const [name,normalize,cdn] of [
+  ['Juejin',juejinBody,'https://p0-xtjj-private.juejin.cn/tos-cn-i-73owjymdk6/'],
+  ['Volcengine',volcengineBody,'https://p3-volc-community-sign.byteimg.com/tos-cn-i-tlddhu82om/']
+]){
+  const link=cdn+'a-3.png~tplv-one.webp?x-sign=old&x-expires=111'
+  const renewed=link.replace('one','two').replace('old','new')
+  test(name+' matches refreshed HTML picture addresses without masking the rest of the table',()=>{
+    for(const quoted of ['"',"'"]){
+      const src=quoted+link+quoted
+      const table='<table><tr><td><img alt="a > b" src='+src+'></td><td>甲</td><td><img src='+src+' alt="图"></td></tr></table>'
+      assert.equal(normalize(table),normalize(table.replaceAll(link,renewed)))
+      assert.notEqual(normalize(table),normalize(table.replace('甲','乙')))
+      assert.notEqual(normalize(table),normalize(table.replace('</td><td>甲','甲</td><td>')))
+      assert.notEqual(normalize(table),normalize(table.replace('a-3.png','a-3.jpg')))
+      assert.notEqual(normalize(table),normalize(table.replace('a-3.png','z-4.png')))
+    }
+    const example='<details><summary>图集</summary><img src="'+link+'"></details>'
+    const marker='linkgoasset'+'1'.repeat(32)
+    assert.equal(normalize(example,true),normalize(example.replace(link,marker),true))
+    assert.notEqual(normalize(example),normalize(example.replace('图集','样例')))
+  })
+  test(name+' keeps literal URLs, code samples and neighbouring prose in read-back checks',()=>{
+    const picture='![image]('+link+')'
+    for(const literal of [link,'[网页]('+link+')','\x60'+picture+'\x60','~~~markdown\n'+picture+'\n~~~',
+      '    '+picture,'示例\n\n\t'+picture,'\x60示例\n'+picture+'\n结束\x60',
+      '<p title="'+picture+'">说明</p>','\\'+picture,'<!-- '+picture+' -->',
+      '<pre><code>'+picture+'</code></pre>','<a href="'+link+'">文档</a>','<p title="'+link+'">说明</p>']){
+      assert.notEqual(normalize(literal),normalize(literal.replace(link,renewed)),literal)
+    }
+    assert.equal(normalize(picture+'，相同图片'),normalize(picture.replace(link,renewed)+'，相同图片'))
+    assert.notEqual(normalize(picture+'，原文'),normalize(picture+'，改文'))
+    assert.notEqual(normalize(picture),normalize(picture.replace('a-3.png','a-3.jpg')))
+    const inList='1. 列表\n\n    '+picture
+    assert.equal(normalize(inList),normalize(inList.replace(link,renewed)))
+    const escaped='\\\\'+picture
+    assert.equal(normalize(escaped),normalize(escaped.replace(link,renewed)))
+    const wrapped='<a href="'+link+'"><img src="'+link+'"></a>'
+    assert.notEqual(normalize(wrapped),normalize(wrapped.replace(link,renewed)))
+    assert.equal(normalize(wrapped),normalize(wrapped.replace('src="'+link,'src="'+renewed)))
+  })
+}

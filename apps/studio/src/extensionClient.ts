@@ -1,7 +1,7 @@
 import type {CapturedArticle} from './sourceArticle'
 import type {DeliveryProgress} from './deliveryProgress'
 
-export type Reply = {reviewPlatforms?:string[],reason?:string,accountPlatforms?:string[],status?:'in'|'out'|'expired'|'unknown',boards?:string[],loginChecks?:string[],loginRequired?:boolean,candidateId?:string,hasDraftId?:boolean,cataloged?:boolean,version?:string,articleExcerpt?:boolean,excerptMismatch?:boolean,excerptMatches?:boolean,infoqReadback?:boolean,redReadback?:boolean,infoqImageRepair?:boolean,socialRepair?:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,canResumeYuque?:boolean,verificationWarning?:string,baijiahaoHint?:boolean,baijiahaoReadback?:boolean,lookupOnly?:boolean,waitForEditor?:boolean,deliveryJobs?:boolean,zhihuCover?:boolean,coverPlacement?:"native"|"firstImage",data?:string,mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:Reply,unknown?:boolean}
+export type Reply = {beforeSaveAttempt?:string,integrity?:unknown,reviewPlatforms?:string[],reason?:string,accountPlatforms?:string[],status?:'in'|'out'|'expired'|'unknown',boards?:string[],loginChecks?:string[],loginRequired?:boolean,candidateId?:string,hasDraftId?:boolean,cataloged?:boolean,version?:string,imageBackoff?:boolean,articleExcerpt?:boolean,excerptMismatch?:boolean,excerptMatches?:boolean,excerptLimited?:boolean,infoqReadback?:boolean,redReadback?:boolean,infoqImageRepair?:boolean,socialRepair?:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,notionOutline?:boolean,canResumeYuque?:boolean,verificationWarning?:string,baijiahaoHint?:boolean,baijiahaoReadback?:boolean,lookupOnly?:boolean,waitForEditor?:boolean,deliveryJobs?:boolean,zhihuCover?:boolean,coverPlacement?:"native"|"firstImage",data?:string,mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:Reply,unknown?:boolean}
 type StreamMessage={progress?:DeliveryProgress,result?:Reply}
 type ExtensionPort={
   postMessage:(message:unknown)=>void
@@ -77,6 +77,10 @@ export async function finishImport(ticket:string,signal?:AbortSignal){
 export async function readNotionImage(url:string,blockId:string,spaceId:string,signal?:AbortSignal){
   const reply=await sendExtensionMessage({type:'importNotionImage',url,blockId,spaceId},'读取受限图片需要 LinkGo 扩展',
     {signal,timeoutMs:60000,timeoutMessage:'读取 Notion 图片超时'})
+  if(reply.imageBackoff){
+    const {ImageBackoff}=await import('../../extension/imageMetadata.mjs')
+    throw new ImageBackoff()
+  }
   if(!reply.data?.startsWith('data:image/'))throw new Error('未收到 Notion 原图')
   return reply.data
 }
