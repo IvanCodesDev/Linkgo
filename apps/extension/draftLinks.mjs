@@ -1,21 +1,18 @@
+import {techSites} from './techSites.mjs'
+
 // The workbench and the opener must agree on what identifies one editable
 // draft. Rebuild the URL from the ID, without incidental parameters or hashes.
 const number=/^[1-9]\d*$/
 const longId=/^[1-9]\d{0,24}$/
 const invalid='任务记录中缺少这篇文章的编辑地址'
 
-const tracked=new Set(['yuque','feishu','notion','weibo','bilibili','primebot','toutiao','baijiahao','tencent','juejin'])
-export function usesBodyDigest(platform){return platform==='csdn'||platform==='huawei'||platform==='huaweidev'||platform==='googledev'||platform==='microsoft'||platform==='sohu'||platform==='netease'}
+const tracked=new Set(['dingtalk','tencentdocs','yuque','feishu','notion','weibo','bilibili','primebot','toutiao','baijiahao','tencent','juejin','volcengine'])
+export function usesBodyDigest(platform){return Object.hasOwn(techSites,platform)||platform==='reddit'||platform==='stackoverflow'||platform==='csdn'||platform==='huawei'||platform==='huaweidev'||platform==='googledev'||platform==='microsoft'||platform==='sohu'||platform==='netease'}
 export const sohuWriter='https://mp.sohu.com/mpfe/v4/contentManagement/news/addarticle'
 export const neteaseWriter='https://mp.163.com/subscribe_v4/index.html#/article-publish'
 export function mediaManagement(platform){
   if(platform==='sohu')return 'https://mp.sohu.com/mpfe/v4/contentManagement/news'
   if(platform==='netease')return 'https://mp.163.com/subscribe_v4/index.html#/content-manage'
-}
-// Old workers relayed this Chromium error without recording whether it
-// happened on the blank page or while reopening a newly saved draft.
-export function browserErrorPage(message){
-  return typeof message==='string'&&/^Frame with ID \d+ is showing error page\.?$/i.test(message.trim())
 }
 const neteaseId=/^(?:id|docId|docid|articleId|articleid|draftId|draftid|postId)=(?!0+$)[A-Za-z0-9_-]{1,64}$/
 export function mediaEditor(platform,id){
@@ -28,10 +25,40 @@ const googleTopic=/^[1-9]\d{23}$/
 const microsoftProof=/^[a-f0-9]{64}$/
 export function validDigestId(platform,id){
   if(typeof id!=='string')return false
+  if(Object.hasOwn(techSites,platform))return /^[1-9]\d{0,19}$/.test(id)
   if(platform==='sohu'||platform==='netease')return !!mediaEditor(platform,id)
-  if(platform==='microsoft')return microsoftProof.test(id)
+  if(platform==='reddit'||platform==='stackoverflow'||platform==='microsoft')return microsoftProof.test(id)
   if(platform==='googledev')return googleTopic.test(id)
   return (platform==='huaweidev'?huaweiDeveloperId:number).test(id)
+}
+// Only a community name reaches the composer URL. Profile posts are an
+// explicit choice and resolved from the signed-in account in the browser.
+export function redditBoard(value){
+  if(typeof value!=='string'||value.length>128)return
+  const name=value.trim().match(/^(?:(?:https:\/\/www\.reddit\.com)?\/?r\/)?([a-z0-9][a-z0-9_]{1,20})\/?$/i)?.[1]
+  if(name&&!/^(?:u_|all$|popular$|friends$|mod$|random$|randnsfw$)/i.test(name))return name.toLowerCase()
+}
+// Forum drafts have no private media storage shared with LinkGo. Never
+// paste local paths, signed query strings or credential-bearing links.
+// This checks syntax only. The user still decides which URLs are public.
+export function postImageLink(value){
+  if(typeof value!=='string'||value.length>2048||!/^https:\/\/[^\s?#@<>\\\u0000-\u001f]+$/i.test(value))return ''
+  try{
+    const url=new URL(value),host=url.hostname
+    if(url.username||url.password||url.port||!host.includes('.')||host.startsWith('[')||
+      /(?:^|\.)(?:localhost|local|internal|lan|home|localdomain|corp|onion)\.?$/i.test(host)||
+      /^[\d.]+$/.test(host)||host.endsWith('.'))return ''
+    return url.href
+  }catch{return ''}
+}
+
+// A title can change after the user edits a draft. Keep the canonical
+// community draft URL only after the re-opened post has passed verification.
+export function redditDraftPage(value){
+  if(typeof value!=='string'||value.length>240)return
+  const route=value.match(/^https:\/\/www\.reddit\.com\/r\/([a-z0-9_]+)\/submit\/\?draft=([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/i)
+  const community=route&&redditBoard(route[1])
+  if(community)return 'https://www.reddit.com/r/'+community+'/submit/?draft='+route[2].toLowerCase()
 }
 export function microsoftBoard(value){
   if(typeof value!=='string'||value.length>1024)return
@@ -62,25 +89,6 @@ export function baijiahaoCandidate(value){
     const ids=url.searchParams.getAll('id')
     if(ids.length===1&&longId.test(ids[0]))return ids[0]
   }catch{/* Reject incomplete and malformed links. */}
-}
-
-// Only these complete, platform-specific messages were emitted with IDs
-// before the extension stored the number separately from the diagnostic.
-export function numberedReceipt(platform,message){
-  if(typeof message!=='string')return
-  let match
-  switch(platform){
-    case 'primebot':
-      match=message.match(/^启元未确认保存结果，请先核对平台草稿箱。草稿编号 ([a-zA-Z0-9_-]{1,80})。(.*)$/s)
-      break
-    case 'toutiao':
-      match=message.match(/^头条号未确认保存，请先核对平台草稿箱。草稿编号 ([1-9]\d{0,24}|LOCAL\d{13})。(.*)$/s)
-      break
-    case 'baijiahao':
-      match=message.match(/^百家号未确认保存，请先核对平台草稿箱。草稿编号 ([1-9]\d{0,24})。(.*)$/s)
-      break
-  }
-  if(match)return {id:match[1],detail:match[2]||'尚未完成内容核对'}
 }
 
 export function draftLink(platform,address){
@@ -116,6 +124,17 @@ export function draftLink(platform,address){
       if(editor)return {id,url:editor,direct:false}
       break
     }
+    case 'reddit':
+    case 'stackoverflow':{
+      const composer=platform==='reddit'?'https://www.reddit.com/submit/':'https://stackoverflow.com/questions/ask'
+      const id=url.hash.match(/^#linkgo-([a-f0-9]{64})$/)?.[1]
+      if(origin+path===composer&&!url.search)return link(composer+'#linkgo-',id)
+      if(platform==='reddit'){
+        const draft=redditDraftPage(address.split('#')[0])
+        if(draft)return link(draft+'#linkgo-',id,true)
+      }
+      break
+    }
     case 'googledev':
       if(origin==='https://discuss.google.dev'&&path==='/my/activity/drafts'&&!url.search)
         return link(origin+path+'#new_topic_',url.hash.match(/^#new_topic_([1-9]\d{23})$/)?.[1])
@@ -123,6 +142,14 @@ export function draftLink(platform,address){
     case 'microsoft': {
       const board=microsoftBoard(address)
       if(board&&!url.search)return link(board+'#linkgo-',url.hash.match(/^#linkgo-([a-f0-9]{64})$/)?.[1])
+      break
+    }
+    case 'cnblogs':
+    case 'modelscope':
+    case 'aistudio': {
+      const {origin:site,editor:root}=techSites[platform]
+      if(origin===site&&path.startsWith(root)&&!url.search&&!url.hash)
+        return link(site+root,path.slice(root.length).match(/^([1-9]\d{0,19})\/?$/)?.[1],true)
       break
     }
     case 'oschina': {

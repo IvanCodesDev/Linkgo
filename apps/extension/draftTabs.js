@@ -11,6 +11,37 @@ export async function editTab(change){
   }
 }
 
+// Some web editors defer requestAnimationFrame while their tab is hidden.
+// Limit visibility to the action that needs it. Never switch windows or
+// switch the reader back if they have already moved to another tab.
+// Different platforms can run concurrently. Serialize just their foreground
+// phases within each browser window, or one editor could hide another's
+// save timer and restore focus to the wrong tab.
+const foreground=new Map()
+export async function whileVisible(tab,work){
+  const key=tab.windowId
+  const previous=foreground.get(key)
+  const next=(previous||Promise.resolve()).then(()=>showTab(tab,work))
+  const done=next.then(()=>{},()=>{})
+  foreground.set(key,done)
+  try{return await next}
+  finally{if(foreground.get(key)===done)foreground.delete(key)}
+}
+
+async function showTab(tab,work){
+  const [prior]=await chrome.tabs.query({windowId:tab.windowId,active:true})
+  if(!prior||prior.id===tab.id)return work()
+  await editTab(()=>chrome.tabs.update(tab.id,{active:true}))
+  try{return await work()}
+  finally{
+    try{
+      const current=await chrome.tabs.get(tab.id)
+      if(current.active&&current.windowId===tab.windowId&&(await chrome.tabs.get(prior.id)).windowId===tab.windowId)
+        await editTab(()=>chrome.tabs.update(prior.id,{active:true}))
+    }catch{/* Either tab may have closed. Do not replay the action. */}
+  }
+}
+
 // A writer may keep loading ads or images after its DOM is usable. Probe
 // only the committed document. Never replay a writer operation as a probe.
 export async function draftDocumentReady(tabId,current,origin){
@@ -39,7 +70,10 @@ export async function withDraftTab(url, work) {
       await editTab(()=>chrome.tabs.update(tab.id,{active:true}))
       revealed = true
     }
-    return await work(tab,reveal)
+    // A text composer without a confirmed server receipt may still hold
+    // the only editable copy. Keep it open in the background on request.
+    function retain(){revealed=true}
+    return await work(tab,reveal,retain)
   } finally {
     if (!revealed) {
       // A native beforeunload prompt can hold tabs.remove indefinitely.
