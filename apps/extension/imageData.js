@@ -1,9 +1,24 @@
-import {animatedImage,headerLimit} from './imageMetadata.mjs'
+import {pictureAnimation,partialImage,incompleteLength,rasterType,IncompleteImage,ImageBackoff} from './imageMetadata.mjs'
+
+// Insert an upload address only in the outgoing Markdown. Pipes delimit
+// cells even in a link, and both Markdown and HTML decode named entities.
+// Preserve query separators, existing percent escapes and the raw cover URL.
+export function markdownImageAddress(url){
+  return url.replace(/[()|<>"\\\x00-\x20]/g,c=>'%'+c.charCodeAt(0).toString(16).padStart(2,'0').toUpperCase())
+    .replace(/&(?=(?:[a-z]\w{1,31}|#\d{1,7}|#x[\da-f]{1,6});)/gi,'&amp;')
+}
+
+export function insertMarkdownImage(body,marker,url){
+  const address=markdownImageAddress(url)
+  // A literal dollar sign in the query string must not expand as a matched
+  // substring, prefix or suffix when replacing the marker.
+  return body.replaceAll(marker,()=>address)
+}
 
 async function requireStill(blob){
   if(blob.type==='image/gif')throw new Error('动图尺寸不符合要求，请调整尺寸后重试')
   if(/^image\/(?:webp|a?png|avif)$/i.test(blob.type)&&
-    animatedImage(new Uint8Array(await blob.slice(0,headerLimit).arrayBuffer()))){
+    await pictureAnimation(blob)){
     throw new Error('转换图片会丢失动画，请换用平台支持的 GIF 或静态图片')
   }
 }
@@ -30,28 +45,53 @@ async function fitUpload(blob,{maxBytes,minSide=0,formulaWidth=0}){
   }finally{image.close()}
 }
 
-// Only repeat a transient source read, within the original 30 second budget.
-async function readImage(source){
-  const signal=AbortSignal.timeout(30000)
+// One read path for original uploads and canvas conversions. A retry is
+// allowed only before handoff, within the original time budget.
+export async function readUploadImage(source,timeoutMs=30000){
+  if(!/^(https:\/\/|data:image\/)/i.test(source))throw new Error('图片地址无效')
+  const signal=AbortSignal.timeout(timeoutMs)
   const remote=/^https:/i.test(source)
   for(let attempt=0;attempt<2;attempt++){
     const retry=remote&&attempt===0
+    let delayed=false
     try{
       const response=await fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal})
-      const delayed=response.headers?.has?.('retry-after')
-      if(!response.ok||response.status===206){
+      delayed=response.headers?.has?.('retry-after')
+      const partial=partialImage(response)
+      if(!response.ok||partial){
         await response.body?.cancel().catch(()=>{})
-        if(!retry||delayed||![206,408,502,503,504].includes(response.status))
+        if(!retry||delayed||!(response.ok&&partial||[408,502,503,504].includes(response.status))){
+          if(partial&&response.status!==206)throw new Error('原图未传输完整')
           throw new Error('原图读取失败（HTTP '+response.status+'）')
+        }
       }else{
         // Fetch may succeed and the body stream can still be interrupted.
         const blob=await response.blob()
-        if(!blob.type.startsWith('image/'))throw new Error('原图地址未返回图片')
-        if(blob.size)return blob
+        signal.throwIfAborted()
+        if(incompleteLength(response,blob.size))throw new IncompleteImage('原图未传输完整')
+        if(blob.size){
+          const type=await rasterType(blob)
+          if(!type)throw new Error('原图地址未返回图片')
+          const file=type===blob.type?blob:blob.slice(0,blob.size,type)
+          // A bare binary response may contain little more than a valid
+          // signature. Validate a small preview, never upload its first frame.
+          if(!blob.type.startsWith('image/')){
+            try{
+              const preview=await createImageBitmap(file,{resizeWidth:1,resizeHeight:1})
+              preview.close()
+            }catch{throw new Error('原图数据不完整或无法解码，请检查图片地址')}
+          }
+          return file
+        }
         if(!retry||delayed)throw new Error('原图为空，请检查图片地址')
       }
     }catch(error){
-      if(!retry||signal.aborted||error.name!=='TypeError')throw error
+      if(signal.aborted||!(error instanceof TypeError||error instanceof IncompleteImage))throw error
+      if(delayed)throw new ImageBackoff()
+      if(!retry){
+        if(error instanceof IncompleteImage)throw error
+        throw new Error('原图读取中断，请稍后重试')
+      }
     }
     await new Promise(resolve=>setTimeout(resolve,400))
     signal.throwIfAborted()
@@ -59,8 +99,9 @@ async function readImage(source){
 }
 
 export async function imageData(source,options={}) {
-  if (!/^(https:\/\/|data:image\/)/i.test(source)) throw new Error('图片地址无效')
-  let blob=await readImage(source)
+  let blob=await readUploadImage(source)
+  if(options.limitGif&&options.maxBytes&&blob.type==='image/gif'&&blob.size>options.maxBytes)
+    throw Error('GIF 超过 '+options.maxBytes/1024/1024+' MB，请更换图片以保留动画')
   if(options.minSide||options.formulaWidth||options.maxSide){
     const bitmap=await createImageBitmap(blob)
     try{

@@ -1,3 +1,5 @@
+import {pictureMime} from './markdownMetadata.ts'
+import {rasterType} from '../../extension/imageMetadata.mjs'
 import {cacheName,ensureFileService,fileCacheKey} from './fileService.ts'
 export {ensureFileService,existingFileCache,openFileCache,resumeFileService} from './fileService.ts'
 
@@ -7,13 +9,46 @@ export function kindOf(file:Pick<File,'type'>):FileKind{
   for(const kind of ['image','video','audio'] as const)if(file.type.startsWith(kind+'/'))return kind
   return 'file'
 }
-// Page, time and crop fragments belong to each occurrence, not to the
-// shared file. Escape delimiters when inserting a URL back into Markdown.
-export function assetFragment(raw:string){
+// The native file picker and Windows clipboard may omit a MIME type.
+// Use the suffix to reserve a slot only. imageFile must still recognize
+// the bytes before storage. Never reclassify old attachment identities.
+export function pictureInput(file:File){
+  return file.type.startsWith('image/')||(!file.type||file.type==='application/octet-stream')&&!!pictureMime(file.name)
+}
+export async function incomingFile(file:File){
+  return pictureInput(file)?imageFile(file):file
+}
+// Match the browser's single attribute decoding pass on rendered image
+// sources. Only isolated character references enter this inert template.
+const entities=new Map<string,string>()
+function decodeEntity(token:string){
+  const cached=entities.get(token)
+  if(cached!==undefined)return cached
+  const template=document.createElement('template')
+  template.innerHTML='<span data-char="'+token+'"></span>'
+  const value=template.content.firstElementChild!.getAttribute('data-char')!
+  if(entities.size<256)entities.set(token,value)
+  return value
+}
+export function markdownFileAddress(raw:string){
+  return raw.replace(/^<(.+)>$/,'$1').replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
+    .replace(/&(?:#\d{1,10}|#x[\da-f]{1,8}|[a-z][\da-z]{0,31});/gi,decodeEntity)
+}
+
+// Page, time and crop fragments belong to the occurrence, never the asset.
+// HTML and rendered attributes have already been decoded once. A Markdown
+// destination still has escapes. Old vault reservations require exact bytes.
+export function assetFragment(raw:string,syntax:'url'|'markdown'|'v2'='url'){
   const index=raw.indexOf('#')
   if(index<0)return ''
-  return raw.slice(index).replace(/[\s"'<>\\()\x60]/g,c=>
+  const value=raw.slice(index)
+  if(syntax==='v2')return value.replace(/[\s"'<>\\()\x60]/g,c=>
     /['()]/.test(c)?'%'+c.charCodeAt(0).toString(16):encodeURIComponent(c))
+  const fragment=syntax==='markdown'?markdownFileAddress(value):value
+  return fragment.replace(/[^\x21-\x7e]|["'<>\\()\x60|\[\]^{}]/gu,c=>{
+    if(/['()]/.test(c))return '%'+c.charCodeAt(0).toString(16)
+    return encodeURIComponent(/^[\ud800-\udfff]$/.test(c)?'\ufffd':c)
+  }).replace(/&(?=(?:#\d{1,10}|#x[\da-f]{1,8}|[a-z][\da-z]{0,31});)/gi,'%26')
 }
 // Identify local media without following URLs from the document.
 export function filePath(raw:string|null|undefined){
@@ -118,11 +153,24 @@ export async function checkedLocalImage(response:Response,path:string,signal:Abo
 export function isLocalImage(src:string){
   return src.startsWith('/_linkgo/files/image/')||!!filePath(src)?.startsWith('/_linkgo/files/image/')
 }
+// Image keys depend only on their bytes. Normalize the metadata on new
+// writes so another import of the same photo cannot change its decoder.
+// A validated File is immutable and can go straight from preview to storage.
+const labeledPictures=new WeakSet<File>()
+export async function imageFile(file:File,declared=file.type){
+  if(labeledPictures.has(file)&&file.type===declared)return file
+  const type=await rasterType(file,declared)
+  if(!type)throw Error('无法识别图片格式，请重新选择')
+  const result=file.type===type?file:new File([file],file.name,{type,lastModified:file.lastModified})
+  labeledPictures.add(result)
+  return result
+}
 export async function storeFile(file:File,signal?:AbortSignal){
   signal?.throwIfAborted()
   if(!file.size)throw new Error('文件为空，请重新选择。')
   await ensureFileService()
   const kind=kindOf(file)
+  if(kind==='image')file=await imageFile(file)
   const hash=await digest(file,signal)
   return writeFile(file,kind,await assetPath(file,hash,signal),signal,hash)
 }
@@ -176,15 +224,28 @@ export async function repairFiles(missing:string[],files:File[],signal:AbortSign
     if(!needed.size)break
     progress(index+1)
     const kind=kindOf(file)
-    if(!file.size||!kinds.has(kind))continue
-    const url=await assetPath(file,await digest(file,signal),signal)
-    if(!needed.has(url))continue
+    const picture=kinds.has('image')&&pictureInput(file)
+    if(!file.size||!kinds.has(kind)&&!picture)continue
+    const hash=await digest(file,signal)
+    const matches:[string,File][]=[]
+    if(kind!=='image'&&kinds.has(kind)){
+      const url=await assetPath(file,hash,signal)
+      if(needed.has(url))matches.push([url,file])
+    }
+    const src='/_linkgo/files/image/'+hash
+    if(picture&&needed.has(src)){
+      const typed=await imageFile(file).catch(()=>undefined)
+      if(typed)matches.push([src,typed])
+    }
     signal.throwIfAborted()
+    if(!matches.length)continue
     await ensureFileService()
-    signal.throwIfAborted()
-    await writeFile(file,kind,url,signal)
-    restored.push(url)
-    needed.delete(url)
+    for(const [url,original] of matches){
+      signal.throwIfAborted()
+      await writeFile(original,kindOf(original),url,signal)
+      restored.push(url)
+      needed.delete(url)
+    }
   }
   return restored
 }

@@ -1,3 +1,24 @@
+import {ImageBackoff} from '../../extension/imageMetadata.mjs'
+
+// One limiter per user action. Finish reads already in flight, but do not
+// probe another size or another queued file on a rate-limited origin.
+// Cached bytes, independent mirrors and the next explicit retry still work.
+export function imageBatchReader<Args extends unknown[],Result>(read:(url:string,...args:Args)=>Promise<Result>){
+  const blocked=new Set<string>()
+  return async(url:string,...args:Args)=>{
+    let site=''
+    if(/^https:\/\//i.test(url)){
+      try{site=new URL(url).origin}catch{ /* Leave address validation to the reader. */ }
+    }else if(url.startsWith('attachment:'))site='notion:attachment'
+    if(site&&blocked.has(site))throw new ImageBackoff()
+    try{return await read(url,...args)}
+    catch(error){
+      if(site&&error instanceof ImageBackoff)blocked.add(site)
+      throw error
+    }
+  }
+}
+
 // Keep four reads in flight without waiting for the slowest image in a group.
 // A cancelled import or fatal storage error stops all remaining work, including
 // progress updates and late writes to the caller's retry cache.

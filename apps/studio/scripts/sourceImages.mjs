@@ -1,8 +1,7 @@
 import {desktopImageUrl, isNotionMedia} from '../../extension/notionAttachment.mjs'
 import {isArticleCdn} from '../../extension/articleCdn.mjs'
 import {isClipboardCdn} from './clipboardCdn.mjs'
-
-const limit = 24 * 1024 * 1024
+import {ImageBackoff, IncompleteImage, readImageResponse} from '../../extension/imageMetadata.mjs'
 
 // Desktop attachment URLs redirect to short-lived media. Retry only the
 // current hop once, sharing a single deadline across the entire chain.
@@ -11,7 +10,7 @@ async function requestNotionImage(url,signal){
   let response
   try{
     response=await request()
-    if(![408,500,502,503,504].includes(response.status))return response
+    if(response.headers.has('retry-after')||![408,500,502,503,504].includes(response.status))return response
     await response.body?.cancel()
   }catch(error){
     if(signal.aborted||!['UND_ERR_CONNECT_TIMEOUT','UND_ERR_SOCKET','ECONNRESET','EAI_AGAIN','ETIMEDOUT'].includes(error.cause?.code))throw error
@@ -34,24 +33,13 @@ async function fetchImage(url, allowed, rasterOnly) {
       if (!allowed(url)) break
       continue
     }
-    const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
-    if ([206,408,500,502,503,504].includes(response.status)) {
-      await response.body?.cancel()
-      throw new Error('Image source unavailable')
-    }
-    if (!response.ok || !mime?.startsWith('image/') || rasterOnly && !/^image\/(?:png|jpeg|webp|gif|avif)$/.test(mime) || Number(response.headers.get('content-length')) > limit) {
-      await response.body?.cancel()
+    try {
+      const blob=await readImageResponse(response,{signal,localReader:true,rasterOnly})
+      return {mime:blob.type,bytes:Buffer.from(await blob.arrayBuffer())}
+    } catch (error) {
+      if(error instanceof ImageBackoff||error instanceof IncompleteImage||error instanceof TypeError||signal.aborted)throw error
       break
     }
-    let size = 0
-    const chunks = []
-    for await (const chunk of response.body) {
-      size += chunk.length
-      if (size > limit) throw new Error('Image too large')
-      chunks.push(chunk)
-    }
-    if (size) return {mime, bytes:Buffer.concat(chunks, size)}
-    break
   }
 }
 
@@ -78,7 +66,7 @@ function install(server) {
         if (!image) return fail(404)
         res.setHeader('Content-Type', image.mime)
         res.end(image.bytes)
-      } catch {fail(502)}
+      } catch (error) {fail(error instanceof ImageBackoff?429:502)}
     })
   }
   endpoint('/_linkgo/notion-image', p=>desktopImageUrl(p?.address,p?.blockId,p?.spaceId),isNotionMedia)

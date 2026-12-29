@@ -1,6 +1,16 @@
 export const markdownBytes=5*1024*1024
 export const pictureBytes=24*1024*1024
 export const archiveAssets=10000
+
+// Only import known raster files. Paths may come from a ZIP without a MIME
+// type. Store the real container when a supported filename has been renamed.
+const rasterFiles=new Map(Object.entries({
+  png:'image/png',apng:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',jfif:'image/jpeg',
+  webp:'image/webp',gif:'image/gif',avif:'image/avif',bmp:'image/bmp'
+}))
+export const pictureMime=(path:string)=>rasterFiles.get(/\.([a-z]+)$/i.exec(path)?.[1].toLowerCase()??'')
+export const inlinePicture=/^data:image\/(?:a?png|jpe?g|pjpeg|jfif|gif|webp|avif|bmp|x-(?:png|gif|ms-bmp))[;,]/i
+
 export const backupAsset=/^assets\/file-[1-9]\d*\.[a-z0-9]+$/
 export const backupCover=/^cover\.(?:jpg|png|webp|gif|avif|bmp)$/
 export const backupDocument=/^[^/\\:\x00-\x1f]+\.md$/i

@@ -1,9 +1,10 @@
+import {completeImageBlob} from '../../extension/imageMetadata.mjs'
+
 export async function imageFile(source:string,svgScale=2){
   const sourceUrl=new URL(source,location.href)
   if(sourceUrl.protocol==='https:' && /(^|\.)csdnimg\.cn$/.test(sourceUrl.hostname))return sourceUrl.href
   const response=await fetch(source,{credentials:'same-origin',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(22000)})
-  if(!response.ok)throw new Error('读取公众号图片失败')
-  const blob=await response.blob()
+  const blob=await completeImageBlob(response)
   if(blob.type==='image/png'||blob.type==='image/jpeg')return blob
   const canvas=document.createElement('canvas')
   const blobUrl=URL.createObjectURL(blob)
