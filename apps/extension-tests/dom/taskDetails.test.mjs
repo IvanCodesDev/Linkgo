@@ -397,6 +397,12 @@ test('navigation protects targets and parses headings outside code',async t=>{
   const refs='[demo] ![demo][] [demo][demo] [demo](https://demo.test) [demo-note]\n\n[demo]: /demo'
   const links=navigationIndex(studio('@codemirror/state').Text.of(refs.split('\n')))
   assert.deepEqual(findPositions(links,'demo',true),['[demo][demo]','[demo](','[demo-note]'].map(label=>refs.indexOf(label)+1))
+  for(const label of ['早|晚','早\\|晚']){
+    const grid='| 图 | 说明 |\n| --- | --- |\n| !['+label+'][] | 早晚 |\n| [早晚]['+label+'] | 原文 |\n\n[早|晚]: /早.png\n\n## 早安'
+    const view=navigationIndex(studio('@codemirror/state').Text.of(grid.split('\n')))
+    assert.deepEqual(findPositions(view,'早',true),[grid.indexOf('早晚'),grid.indexOf('[早晚]')+1,grid.lastIndexOf('早')])
+    assert.equal(view.sections[0].from,grid.indexOf('##'))
+  }
 })
 
 test('editor search replaces a single match or all and outline jumps to source',async t=>{
@@ -1427,15 +1433,15 @@ test('inspection is read-only and lets users recheck a custom title and actual o
   assert.deepEqual(accounts.map(msg=>msg.platform).sort(),['douyin','juejin'])
   field('关闭账号状态').click()
   await t.waitFor(()=>assert.equal(document.querySelectorAll('.account-row').length,0))
-  assert.match(document.body.textContent,/1 \/ 3 个平台已选且格式通过/)
+  assert.match(document.body.textContent,/已选 1 \/ 3/)
   change(field('抖音本次标题'),'本次使用的短标题')
   change(field('掘金本次简介'),'专门为掘金准备的摘要')
   await t.waitFor(()=>assert.equal(document.querySelector('.review .primary').textContent,'重新检查'))
   document.querySelector('.review .primary').click()
-  await t.waitFor(()=>assert.match(document.body.textContent,/2 \/ 3 个平台已选且格式通过/))
+  await t.waitFor(()=>assert.match(document.body.textContent,/已选 2 \/ 3/))
   assert.equal(field('本次分发到百家号').checked,false)
   field('本次分发到百家号').click()
-  await t.waitFor(()=>assert.match(document.body.textContent,/3 \/ 3 个平台已选且格式通过/))
+  await t.waitFor(()=>assert.match(document.body.textContent,/已选 3 \/ 3/))
   assert.equal(field('抖音本次标题').value,'本次使用的短标题')
   assert.equal(field('掘金本次简介').value,'专门为掘金准备的摘要')
   assert.equal(field('抖音本次简介').value,'自定义')
@@ -1452,6 +1458,161 @@ test('inspection is read-only and lets users recheck a custom title and actual o
   await state.inspect({...draft,title:'短标题',excerpt:'自定义'})
   await t.waitFor(()=>assert.ok(document.querySelector('dialog')))
   assert.deepEqual(await readTasks(),[])
+})
+
+test('preflight keeps each platform to a single summary and discloses only the relevant warnings on demand',async t=>{
+  const {root}=await setup(t,'preflight-compact')
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {inspectBody}=await import('../../studio/src/preflight.ts')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const previous=globalThis.Image
+  globalThis.Image=class{
+    naturalWidth=640
+    naturalHeight=360
+    set src(value){queueMicrotask(()=>this.onload?.())}
+  }
+  t.after(()=>{globalThis.Image=previous})
+  const draft={id:'filters',title:'我的分发示例文章',excerpt:'定'.repeat(112),
+    body:'<p>第一段</p><img src="https://example.org/pic.png?secret=PRIVATE"><p>最后一段</p>',
+    targets:['csdn','juejin','reddit','volcengine'],variants:{volcengine:{title:'超'.repeat(51)}}}
+  const original=structuredClone(draft)
+  let state,skipped=[]
+  const preview={info:inspectBody(draft.body),reportFailure:()=>assert.fail('image was already displayed')}
+  function View(){
+    state=useDistribution(draft,preview,false,{onSkip:ids=>{skipped=ids}})
+    return state.dialog
+  }
+  root.render(createElement(View))
+  await t.waitFor(()=>assert.ok(state))
+  await state.inspect(draft)
+  const find=selector=>document.querySelector(selector)
+  const all=selector=>[...document.querySelectorAll(selector)]
+  const row=id=>find('.review-row[data-platform="'+id+'"]')
+  const header=()=>find('.review-note span')?.textContent
+  const summary=id=>row(id).querySelector('summary')
+  await t.waitFor(()=>assert.equal(header(),'已选 3 / 4'))
+  assert.equal(state.error,'')
+  assert.deepEqual(all('.review-row').map(el=>el.dataset.platform),['volcengine','reddit','juejin','csdn'])
+  assert.equal(all('.review-row[hidden],.review-target[open],.review-filters,.review-note small,.review-target dl').length,0)
+  assert.deepEqual(all('.review-target summary small').map(el=>el.textContent),['需处理','需补图','有调整','格式通过'])
+  assert.ok(all('.review-target summary').every(el=>el.children.length===3&&!el.querySelector('.review-message')))
+  assert.doesNotMatch(find('.review').textContent,/PRIVATE|https:|linkgoasset|非空白字符/)
+  assert.ok(!row('volcengine').querySelector(':scope>input'))
+  assert.ok(!row('csdn').querySelector('.review-message'))
+  assert.match(row('volcengine').querySelector('.review-message').textContent,/当前 51 个字符/)
+  assert.match(row('juejin').querySelector('.review-message').textContent,/简介将保留前 100 个字/)
+  assert.equal(row('juejin').querySelectorAll('.review-message').length,1)
+  summary('reddit').click()
+  assert.equal(all('.review-target[open]').length,1)
+  assert.match(find('.review-target[open]').textContent,/待补配图 1/)
+  assert.doesNotMatch(summary('reddit').textContent,/待补配图|链接|个人资料/)
+  summary('reddit').click()
+  row('reddit').querySelector('input').click()
+  await t.waitFor(()=>assert.equal(header(),'已选 2 / 4'))
+  assert.match(find('.review .primary').textContent,/仅分发到其余 2 个平台/)
+  assert.deepEqual(skipped,['reddit'])
+  summary('juejin').click()
+  const intro=row('juejin').querySelector('textarea')
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(intro),'value').set.call(intro,'短简介')
+  intro.dispatchEvent(new window.Event('input',{bubbles:true}))
+  await t.waitFor(()=>assert.equal(find('.review .primary').textContent,'重新检查'))
+  assert.ok(!row('juejin').querySelector('.review-message'))
+  assert.match(summary('juejin').textContent,/待检查/)
+  assert.match(row('reddit').textContent,/待补配图 1/)
+  find('.review .primary').click()
+  await t.waitFor(()=>assert.equal(header(),'已选 2 / 4'))
+  assert.equal(row('juejin').querySelector('textarea').value,'短简介')
+  assert.equal(all('.review-target[open]').length,0)
+  assert.equal(all('.review-target summary small').filter(el=>el.textContent==='格式通过').length,2)
+  assert.equal(row('reddit').querySelector('input').checked,false)
+  row('csdn').querySelector('input').click()
+  row('juejin').querySelector('input').click()
+  await t.waitFor(()=>assert.equal(header(),'请勾选平台'))
+  assert.ok(!find('.review .primary'))
+  assert.deepEqual(draft,original)
+  assert.deepEqual(await readTasks(),[])
+})
+
+test('one click catches an unrenderable formula before reserving any task and keeps Markdown viable',async t=>{
+  const {root}=await setup(t,'preflight-math-error')
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const draft={id:'math-error',title:'检查数学公式的转换',body:'<p>$x$ 和 $\\frac{$</p>',targets:['csdn','wechat']}
+  let state
+  function View(){state=useDistribution(draft);return state.dialog}
+  root.render(createElement(View))
+  await t.waitFor(()=>assert.ok(state))
+  await state.start(draft)
+  await t.waitFor(()=>assert.match(document.querySelector('.review')?.textContent||'',/第 2 处公式转换失败/))
+  assert.equal(document.querySelector('.review .primary').textContent,'仅分发到 CSDN')
+  assert.match(document.querySelector('[data-platform=csdn] summary').textContent,/格式通过/)
+  assert.doesNotMatch(document.querySelector('[data-platform=wechat] summary').textContent,/第 2 处公式/)
+  document.querySelector('[data-platform=wechat] summary').click()
+  assert.match(document.querySelector('.review-target[open] .review-message').textContent,/第 2 处公式转换失败/)
+  assert.deepEqual(await readTasks(),[])
+  document.querySelector('[aria-label="关闭"]').click()
+  await t.waitFor(()=>assert.ok(!document.querySelector('dialog')))
+  assert.equal(location.hash.includes('task/'),false)
+})
+
+test('personal Feishu rechecks its filename and formulas once the destination is known, without a location loop',async t=>{
+  const {root}=await setup(t,'feishu-review')
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url,'/_linkgo/feishu/session')
+    return Response.json({},{status:503})
+  })
+  const {createElement}=studio('react')
+  const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const calls=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    calls.push(message.type)
+    assert.equal(message.type,'documentFolders')
+    reply({account:'test-personal',folders:[{id:'personal-drive',name:'我的文件夹'}]})
+  }}}
+  const draft={id:'feishu-review',title:'封面 / 正文',body:'<p>简单的符号 $x$ 应当留在这一行。</p>',targets:['feishu']}
+  let state,reservations=0
+  // Stop at the last read-only guard, before any reservation or writer runs.
+  const options={checkSource:async()=>{reservations++;return false}}
+  function View(){state=useDistribution(draft,undefined,false,options);return state.dialog}
+  root.render(createElement(View))
+  await t.waitFor(()=>assert.ok(state))
+  const find=s=>document.querySelector(s)
+  const primary=()=>find('.review .primary')
+  await state.start(draft)
+  await t.waitFor(()=>assert.ok(find('.doc-row button')))
+  find('.doc-row button').click()
+  await t.waitFor(()=>assert.ok(find('.doc-locations .primary:enabled')))
+  find('.doc-locations .primary').click()
+  await t.waitFor(()=>assert.match(find('.review')?.textContent||'',/文件名/))
+  assert.ok(!primary())
+  const field=find('.review-fields input')
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field),'value').set.call(field,'封面与正文')
+  field.dispatchEvent(new window.Event('input',{bubbles:true}))
+  await t.waitFor(()=>assert.equal(primary()?.textContent,'重新检查'))
+  primary().click()
+  await t.waitFor(()=>assert.match(find('.review-target summary')?.textContent||'',/有调整/))
+  find('.review-target summary').click()
+  assert.match(find('.review-target[open] .review-message').textContent,/行内文字/)
+  assert.equal(primary().textContent,'确认转换并分发')
+  assert.equal(reservations,0)
+  primary().click()
+  await t.waitFor(()=>assert.equal(reservations,1))
+  assert.deepEqual(calls,['documentFolders'])
+  assert.deepEqual(await readTasks(),[])
+  assert.equal(draft.title,'封面 / 正文')
+  assert.ok(!find('.doc-locations'))
 })
 
 test('only explicit confirmation sends the reviewed introduction once and the next identical confirmation finds that receipt',async t=>{
@@ -1685,11 +1846,12 @@ test('preflight routes only body failures to repair, excluding standalone covers
   assert.deepEqual([...checks],[[good,true],[bad,false]])
   await state.start({...original,cover})
   await t.waitFor(()=>assert.match(document.body.textContent,/封面图片无法读取/))
+  assert.match(document.querySelector('.review-note').textContent,/请先处理下方问题/)
   assert.ok(!repair())
   document.querySelector('.review-cover input').click()
   await t.waitFor(()=>assert.equal(document.querySelector('.review .primary').textContent,'重新检查'))
   document.querySelector('.review .primary').click()
-  await t.waitFor(()=>assert.match(document.body.textContent,/1 \/ 1 个平台已选且格式通过/))
+  await t.waitFor(()=>assert.match(document.body.textContent,/已选 1 \/ 1/))
   assert.doesNotMatch(document.body.textContent,/封面图片无法读取/)
 })
 
@@ -1977,7 +2139,7 @@ test('imported targets offer a review even when all selected platforms require t
   assert.deepEqual(await readTasks(),[])
 })
 
-test('editor repairs repeated broken pictures in one undo step and resumes only on click',async t=>{
+for(const linked of [false,true])test('editor repairs repeated broken pictures in one undo step and resumes only on click'+(linked?' (linked local originals)':''),async t=>{
   const {root}=await setup(t)
   const {createElement}=studio('react')
   const {MarkdownEditor}=await import('../../studio/src/MarkdownEditor.tsx')
@@ -1997,8 +2159,9 @@ test('editor repairs repeated broken pictures in one undo step and resumes only 
     delete w.cancelAnimationFrame
     delete w.HTMLDialogElement.prototype.showModal
   })
-  const bad='https://pic.test/bad.png',good='https://pic.test/ok.png'
-  const source='[![甲]('+bad+' "标题")](https://outer.test)\n\n![乙][ref]\n\n[ref]: '+bad+'\n\n![丙]('+good+')\n\n~~~\n![代码]('+bad+')\n~~~'
+  const bad=linked?'/_linkgo/files/image/old':'https://pic.test/bad.png',good='https://pic.test/ok.png'
+  const originals=path=>'[![甲]('+path+' "标题")]('+path+')\n\n<table><tr><td><a href="'+path+'"><img src="'+path+'" alt="乙"></a></td></tr></table>'
+  const source=linked?originals(bad):'[![甲]('+bad+' "标题")](https://outer.test)\n\n![乙][ref]\n\n[ref]: '+bad+'\n\n![丙]('+good+')\n\n~~~\n![代码]('+bad+')\n~~~'
   let draft={id:'repair',title:'样稿',targets:['csdn','juejin'],body:'<p>正文</p>',markdown:source}
   let resumed
   let repair={checks:new Map([[bad,false],[good,true]]),resume:()=>{resumed=draft},close:()=>{repair=undefined;edit()}}
@@ -2012,9 +2175,9 @@ test('editor repairs repeated broken pictures in one undo step and resumes only 
   const picker=document.querySelector('.md-editor input[type=file]')
   Object.defineProperty(picker,'files',{value:[new File(['picture'],'new.png',{type:'image/png'})],configurable:true})
   picker.dispatchEvent(new w.Event('change',{bubbles:true}))
-  await t.waitFor(()=>assert.ok(draft.markdown.includes('/_linkgo/files/image/')))
+  await t.waitFor(()=>assert.ok(stored.length&&draft.markdown.includes(stored[0])))
   assert.equal(stored.length,1)
-  assert.equal(draft.markdown,source.replace(bad,stored[0]).replace('![乙][ref]','![乙]('+stored[0]+')'))
+  assert.equal(draft.markdown,linked?originals(stored[0]):source.replace(bad,stored[0]).replace('![乙][ref]','![乙]('+stored[0]+')'))
   assert.ok(!resumed)
   await t.waitFor(()=>assert.ok(button('重新检查并分发')))
   button('重新检查并分发').click()
@@ -2772,15 +2935,16 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   root.render(createElement(AccountDialog,{close:()=>{}}))
   const find=sel=>document.querySelector(sel)
   const names=()=>Array.from(document.querySelectorAll('.account-row'),el=>el.textContent)
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 24 个/))
-  assert.equal(names().length,27)
-  assert.equal(calls.filter(m=>m.type==='accountStatus').length,26)
+  const total=ids.filter(id=>id!=='obsidian').length
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,new RegExp('已登录 '+(total-3)+' 个')))
+  assert.equal(names().length,total)
+  assert.equal(calls.filter(m=>m.type==='accountStatus').length,total-1)
   assert.deepEqual(calls.filter(m=>m.type!=='accountStatus'),[{type:'reviewAccount',platform:'x'}])
   assert.ok(peak<=4)
   const filter=label=>Array.from(document.querySelectorAll('.account-filters button')).find(btn=>btn.textContent.startsWith(label))
-  assert.equal(filter('已登录')?.textContent,'已登录 24')
+  assert.equal(filter('已登录')?.textContent,'已登录 '+(total-3))
   filter('已登录').click()
-  await t.waitFor(()=>assert.equal(names().length,24))
+  await t.waitFor(()=>assert.equal(names().length,total-3))
   assert.ok([...document.querySelectorAll('.account-state')].every(el=>el.dataset.state==='in'))
   assert.ok(names().some(name=>name.includes('Notion已连接')))
   filter('需登录').click()
@@ -2792,11 +2956,11 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   link.click()
   status.juejin='in'
   window.dispatchEvent(new window.Event('focus'))
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 25 个/))
-  assert.equal(calls.length,28)
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,new RegExp('已登录 '+(total-2)+' 个')))
+  assert.equal(calls.length,total+1)
   assert.equal(calls.at(-1).platform,'juejin')
   assert.equal(names().length,1)
-  assert.equal(filter('已登录').textContent,'已登录 25')
+  assert.equal(filter('已登录').textContent,'已登录 '+(total-2))
   status.csdn='unknown'
   find('.account-filters button:first-child').click()
   find('.account-foot .action-btn').click()
@@ -2812,25 +2976,25 @@ test('account dialog checks all targets, filters, rechecks only the opened site 
   window.dispatchEvent(new window.Event('focus'))
   document.dispatchEvent(new window.Event('visibilitychange'))
   // Focus debounce (250 ms) plus first retry (850 ms) exceed the 1 s default.
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 25 个/),{timeout:3500})
-  assert.deepEqual(calls.slice(55).map(m=>m.platform),['csdn','csdn'])
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,new RegExp('已登录 '+(total-2)+' 个')),{timeout:3500})
+  assert.deepEqual(calls.slice(2*total+1).map(m=>m.platform),['csdn','csdn'])
   assert.match(find('.account-review').textContent,/1/)
   find('.account-review').click()
   await t.waitFor(()=>assert.ok(names().some(text=>text.includes('X平台拦截'))))
   assert.equal(find('.account-review'),null)
-  assert.deepEqual(calls.slice(57),[{type:'reviewAccount',platform:'x'}])
-  assert.equal(names().length,27)
+  assert.deepEqual(calls.slice(2*total+3),[{type:'reviewAccount',platform:'x'}])
+  assert.equal(names().length,total)
   status.wechat='in'
   for(const value of [true,false]){
     Object.defineProperty(document,'hidden',{configurable:true,value})
     document.dispatchEvent(new window.Event('visibilitychange'))
   }
-  await t.waitFor(()=>assert.match(find('.account-foot').textContent,/已登录 27 个/))
-  assert.deepEqual(calls.slice(58),[{type:'openAccountStates',platforms:['wechat','x']},{type:'accountStatus',platform:'wechat'}])
+  await t.waitFor(()=>assert.match(find('.account-foot').textContent,new RegExp('已登录 '+(total)+' 个')))
+  assert.deepEqual(calls.slice(2*total+4),[{type:'openAccountStates',platforms:['wechat','x']},{type:'accountStatus',platform:'wechat'}])
   old=true
   find('.account-foot button').click()
   await t.waitFor(()=>assert.match(find('.account-error').textContent,/重新加载/))
-  assert.equal(calls.length,60)
+  assert.equal(calls.length,2*total+6)
 })
 
 test('platform login hints follow the account dialog, scoped refresh and sign-in without touching selections',async t=>{
@@ -3087,6 +3251,15 @@ test('Markdown dialog previews a ZIP before writing and allows a new selection a
     assert.equal(mount.querySelector('.primary'),null)
     await select('文章集/甲/日志.md')
     await t.waitFor(()=>assert.match(mount.querySelector('.import-summary')?.textContent??'',/1 处配图 · 1 张本地图片/))
+    assert.equal(saved.length,0)
+    const mixed=zipSync({'案例/index.html':strToU8('<title>网页案例</title><h2>示意</h2><p><img src="img/x.jpg"></p>'),
+      '案例/img/x.jpg':strToU8('jpg'),'说明.md':strToU8('# 说明文档\n\n示例'),'~$备份.docx':strToU8('lock')})
+    choose(new File([mixed],'导出.zip'))
+    await t.waitFor(()=>assert.ok(!mount.querySelector('[role=status]')&&mount.querySelector('[aria-haspopup=listbox]')?.textContent))
+    await select('导出/案例/index.html')
+    await t.waitFor(()=>assert.match(mount.querySelector('.import-summary')?.textContent??'',/网页案例.*1 处配图 · 1 张本地图片/))
+    await select('导出/说明.md')
+    await t.waitFor(()=>assert.match(mount.querySelector('.import-summary')?.textContent??'',/说明文档.*0 处配图/))
     assert.equal(saved.length,0)
     const zip=zipSync({'本地稿.md':strToU8('# 复测文章\n\n正文')},{level:0})
     choose(new File([zip],'备份.zip'))
@@ -3556,4 +3729,574 @@ test('platform picker loads visible icons only and keeps selections while filter
     await t.waitFor(()=>assert.equal(mount.querySelectorAll('img:not([src])').length,0))
     assert.equal(observed.size,0)
   }finally{root.unmount();mount.remove();delete window.IntersectionObserver}
+})
+
+test('task details offer the right reopen action and display the saved Reddit community after recovery',async t=>{
+  const id='posts-and-drives'
+  const {saveTask,show}=await setup(t,id)
+  const targets=['reddit','stackoverflow','dingtalk','tencentdocs']
+  await saveTask({id,created:1,article:{id,title:'目标复查',targets,body:'<p>正文</p>',
+    destinations:{reddit:{id:'previous',account:'',label:'r/previous'}}},
+    reddit:{state:'created',url:'https://www.reddit.com/r/example/submit/?draft=49b7200d-f11c-493a-8153-d121ffcdbfbf#linkgo-'+'a'.repeat(64)},
+    stackoverflow:{state:'created',url:'https://stackoverflow.com/questions/ask#linkgo-'+'b'.repeat(64)},
+    dingtalk:{state:'created',url:'https://alidocs.dingtalk.com/i/nodes/Example1abc'},
+    tencentdocs:{state:'created',url:'https://docs.qq.com/doc/Example2abc'}})
+  show('task')
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,4))
+  assert.deepEqual([...document.querySelectorAll('.delivery-row .action-btn')].map(el=>el.textContent),
+    ['打开帖子草稿','打开提问草稿','打开文档','打开文档'])
+  const reddit=document.querySelector('.delivery-row').textContent
+  assert.match(reddit,/r\/example/)
+  assert.doesNotMatch(reddit,/previous|#linkgo-/)
+})
+
+test('Reddit requires an explicit destination, normalizes a community page and permits an explicit profile choice',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {DocumentDestinations}=await import('../../studio/src/DocumentDestinations.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const article={title:'New question',body:'Draft only',targets:['reddit']}
+  let submission
+  root.render(createElement(DocumentDestinations,{article,confirm:value=>{submission=value},close(){}}))
+  await t.waitFor(()=>assert.ok(document.querySelector('.doc-place .board-url')))
+  const confirm=document.querySelector('.doc-locations .primary')
+  const input=document.querySelector('.doc-place input')
+  assert.equal(input.value,'')
+  assert.ok(confirm.disabled)
+  function set(value){
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set.call(input,value)
+    input.dispatchEvent(new window.Event('input',{bubbles:true}))
+  }
+  set('https://www.reddit.com/r/example/comments/a')
+  await t.waitFor(()=>assert.ok(document.querySelector('[role=alert]')))
+  assert.ok(confirm.disabled)
+  set('https://www.reddit.com/r/Example_2/')
+  await t.waitFor(()=>assert.equal(confirm.disabled,false))
+  confirm.click()
+  assert.deepEqual(submission.destinations.reddit,{id:'example_2',account:'',label:'r/example_2'})
+  const profile=document.querySelector('.doc-folders button')
+  profile.click()
+  await t.waitFor(()=>assert.equal(profile.getAttribute('aria-pressed'),'true'))
+  assert.equal(input.value,'')
+  confirm.click()
+  assert.deepEqual(submission.destinations.reddit,{id:'@me',account:'',label:'我的个人资料'})
+  assert.equal(article.destinations,undefined)
+})
+
+test('a duplicate personal document blocks only its own target and checks the platform title',async t=>{
+  const {root}=await setup(t)
+  const {createElement}=studio('react')
+  const {DocumentDestinations}=await import('../../studio/src/DocumentDestinations.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  t.after(()=>{delete proto.showModal})
+  const requests=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    requests.push([message.platform,message.title])
+    assert.equal(message.type,'documentFolders')
+    assert.equal(message.lookup,undefined)
+    const ding=message.platform==='dingtalk'
+    reply({account:'current',folders:[{id:'personal-drive',name:ding?'我的文档':'个人云盘'}],duplicate:!ding})
+  }}}
+  const article={title:'课题记录',variants:{tencentdocs:{title:'新标题'}},body:'模拟正文',targets:['dingtalk','tencentdocs']}
+  let submission
+  root.render(createElement(DocumentDestinations,{article,confirm:value=>{submission=value},close(){}}))
+  await t.waitFor(()=>assert.match(document.querySelector('.doc-place [role=alert]')?.textContent??'',/同名文档/))
+  assert.deepEqual(requests,[['dingtalk','课题记录'],['tencentdocs','新标题']])
+  assert.ok(document.querySelector('.doc-locations .primary').disabled)
+  const remaining=document.querySelector('.doc-locations .text-action')
+  assert.match(remaining.textContent,/仅分发到钉钉文档/)
+  remaining.click()
+  assert.deepEqual(submission.targets,['dingtalk'])
+  assert.deepEqual(submission.destinations,{dingtalk:{id:'personal-drive',account:'current',label:'我的文档'}})
+})
+
+test('read-only personal document lookup rejects a shared URL, even when the editor title matches',async t=>{
+  await setup(t)
+  const {listFolders}=await import('../../studio/src/documentAccess.ts')
+  let link='https://docs.qq.com/doc/Abcd12345678?invite=1'
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    assert.equal(message.lookup,true)
+    assert.equal(message.title,'模拟文档')
+    reply({account:'current',folders:[{id:'personal-drive',name:'个人云盘'}],duplicate:true,existingUrl:link})
+  }}}
+  const lookup=()=>listFolders('tencentdocs',undefined,undefined,{title:'模拟文档',lookup:true})
+  await assert.rejects(lookup(),/地址无效/)
+  link='https://docs.qq.com/doc/Abcd12345678'
+  assert.equal((await lookup()).existingUrl,link)
+})
+
+test('SO question and drive file rules apply to the target variant without blocking other targets',async t=>{
+  await setup(t)
+  const {inspectArticle}=await import('../../studio/src/preflight.ts')
+  const article={title:'A title for a question',variants:{stackoverflow:{title:'A short title'},dingtalk:{title:'a / b.'}},body:'<p>Short text with one image.</p><img alt="demo" src="https://static.example.org/img.jpg">',targets:['stackoverflow','reddit','dingtalk']}
+  const report=inspectArticle(article,article.targets)
+  assert.ok(report.blocked.some(item=>item.platform==='stackoverflow'&&item.message.includes('15')))
+  const validTitle=inspectArticle({...article,variants:{}},article.targets)
+  assert.ok(validTitle.changes.some(item=>item.platform==='stackoverflow'&&item.message.includes('220')))
+  const length=n=>inspectArticle({...article,variants:{},body:'<p>'+('x'.repeat(n))+'</p>'},article.targets)
+  for(const n of [219,30001]){
+    assert.deepEqual(length(n).allowed,['reddit','dingtalk'])
+    assert.ok(length(n).blocked.some(item=>item.platform==='stackoverflow'&&item.message.includes('220')))
+  }
+  for(const n of [220,30000])assert.deepEqual(length(n).allowed,article.targets)
+  assert.deepEqual(length(40001).allowed,['dingtalk'])
+  const formula=inspectArticle({...article,variants:{},body:'<p>'+'x'.repeat(220)+' $v=d/t$</p>'},article.targets)
+  assert.deepEqual(formula.changes.filter(item=>item.message.includes('LaTeX')).map(item=>item.platform),['stackoverflow','reddit'])
+  assert.ok(report.changes.some(item=>item.platform==='dingtalk'&&item.message.includes('a _ b')))
+  assert.ok(report.changes.some(item=>item.platform==='reddit'&&item.message.includes('HTTPS')))
+  assert.ok(report.allowed.includes('reddit'))
+  assert.ok(report.allowed.includes('dingtalk'))
+})
+
+test('a saved Reddit task with code shows its normal platform action without a second checklist',async t=>{
+  const id='reddit-receipt-only'
+  const {show,saveTask}=await setup(t,id)
+  t.mock.method(globalThis,'fetch',()=>assert.fail('viewing a receipt must not fetch anything'))
+  await saveTask({id,created:1,article:{id,title:'代码示例',targets:['reddit'],
+    body:'<p>'+'文'.repeat(356)+'</p><pre><code>answer=42</code></pre>'},
+    reddit:{state:'created',url:'https://www.reddit.com/r/example/submit/?draft=49b7200d-f11c-493a-8153-d121ffcdbfbf#linkgo-'+'a'.repeat(64)}})
+  show('task')
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,1))
+  assert.equal(document.querySelector('.delivery-status').textContent,'已存帖子草稿')
+  assert.deepEqual([...document.querySelectorAll('.delivery-row button')].map(b=>b.textContent),['打开帖子草稿'])
+  assert.equal(document.querySelector('.task-integrity,.integrity-report,.task-toggle,.delivery-diagnostics'),null)
+  assert.doesNotMatch(document.body.textContent,/分发后完整性报告|复制完整报告|仅有保存回执|未逐项读回|非空白字符|待核对/)
+})
+
+test('only the post missing a picture offers a download and filtering never requests the source',async t=>{
+  const id='picture-recovery-inline'
+  const {show,saveTask}=await setup(t,id)
+  const calls=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    calls.push(message.type)
+    reply({platforms:['tencentdocs','reddit','csdn'],deliveryJobs:true,quietDelivery:true})
+  }}}
+  t.mock.method(globalThis,'fetch',()=>assert.fail('viewing the task may not fetch images'))
+  const article={id:'original',title:'标题secret',body:'<p>原稿内容 $x$</p><img src="https://cdn.example.org/abc.png?token=secret">',
+    targets:['tencentdocs','reddit','csdn'],excerpt:'私密简介'}
+  await saveTask({id,created:1,article,
+    tencentdocs:{state:'created',url:'https://docs.qq.com/doc/DTESTabcde012',integrity:{version:1,platform:'tencentdocs',title:'match'}},
+    reddit:{state:'created',url:'https://www.reddit.com/r/example/submit/?draft=49b7200d-f11c-493a-8153-d121ffcdbfbf#linkgo-'+'c'.repeat(64),
+      integrity:{version:1,platform:'reddit',body:'text',title:'match',images:'links',picturePlan:'p'}},
+    csdn:{state:'created',url:'https://editor.csdn.net/md/?articleId=12345',
+      integrity:{version:1,platform:'csdn',title:'match',body:'markdown',images:'references',formulas:'source',excerpt:'match'}}})
+  const {readTasks}=await import('../../studio/src/tasks.ts')
+  const saved=await readTasks(id)
+  show('task')
+  const rows=()=>[...document.querySelectorAll('.delivery-row')]
+  await t.waitFor(()=>assert.equal(rows().length,3))
+  assert.equal(document.querySelector('.task-integrity,.integrity-report'),null)
+  assert.doesNotMatch(document.body.textContent,/分发后完整性报告|复制完整报告|仅有保存回执/)
+  assert.deepEqual(rows().map(row=>row.textContent.includes('下载待补配图')),[false,true,false])
+  assert.match(rows()[1].textContent,/配图待补.*待补配图 1/)
+  assert.doesNotMatch(rows()[1].textContent,/原稿内容|私密简介|token=|cdn.example/)
+  document.querySelector('.task-toggle').click()
+  await t.waitFor(()=>assert.equal(rows().length,1))
+  assert.match(rows()[0].textContent,/Reddit.*下载待补配图/)
+  document.querySelector('.task-toggle').click()
+  await t.waitFor(()=>assert.equal(rows().length,3))
+  assert.ok(calls.every(type=>type==='capabilities'))
+  assert.deepEqual(await readTasks(id),saved)
+})
+
+test('the platform list follows a late receipt and rejects stale evidence edits',async t=>{
+  const id='report-refresh'
+  const {show,saveTask}=await setup(t,id)
+  const {saveTaskResult,readTasks}=await import('../../studio/src/tasks.ts')
+  const {saveDetachedResult}=await import('../../studio/src/deliveryReceipts.ts')
+  const article={id:'a',title:'标题',body:'<p>测试文字</p>',targets:['csdn','juejin']}
+  const pending={state:'error',reason:'draftId',message:'草稿待确认'}
+  const saved={state:'created',url:'https://juejin.cn/editor/drafts/22222',
+    integrity:{version:1,platform:'juejin',title:'match',body:'markdown'}}
+  await saveTask({id,created:1,article,csdn:pending,juejin:saved})
+  const [task]=await readTasks(id)
+  show('task')
+  await t.waitFor(()=>assert.ok(document.querySelector('.task-toggle')))
+  document.querySelector('.task-toggle').click()
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,1))
+  assert.match(document.querySelector('.delivery-row').textContent,/CSDN/)
+  const receipt={url:'https://editor.csdn.net/md/?articleId=12345',integrity:{version:1,platform:'csdn',title:'match',body:'markdown'}}
+  const result=await saveDetachedResult(task,'csdn',task.csdn,receipt)
+  assert.equal(result.integrity.body,'markdown')
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,2))
+  assert.equal(document.querySelector('.task-toggle,.task-integrity'),null)
+  assert.deepEqual([...document.querySelectorAll('.delivery-status')].map(s=>s.textContent),['已建稿','已建稿'])
+  const downgraded={state:'created',url:result.url}
+  assert.equal(await saveTaskResult({...task,csdn:{...downgraded,editorError:'stale'}},'csdn',downgraded),false)
+  assert.equal((await readTasks(id))[0].csdn.integrity.body,'markdown')
+})
+
+test('content review and undo are local, scoped to a saved draft and never re-submit the task',async t=>{
+  const id='manual-integrity'
+  const {show,saveTask}=await setup(t,id)
+  const {readTasks,saveTaskResult}=await import('../../studio/src/tasks.ts')
+  const calls=[]
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    calls.push(message.type)
+    reply({platforms:['tencentdocs','csdn'],deliveryJobs:true,quietDelivery:true})
+  }}}
+  const article={id:'local',title:'格子比对',targets:['tencentdocs','csdn'],body:'<table><tr><td>A</td><td>B</td></tr></table>'}
+  const proof={version:1,platform:'tencentdocs',title:'match',body:'text',tables:'changed',changedTable:1}
+  const tencentdocs={state:'created',url:'https://docs.qq.com/doc/DTESTabcde012',integrity:proof}
+  await saveTask({id,created:1,article,tencentdocs,csdn:{state:'created',url:'https://editor.csdn.net/md/?articleId=12345'}})
+  const [initial]=await readTasks(id)
+  show('task')
+  const row=()=>document.querySelector('.delivery-row')
+  const action=pattern=>[...row().querySelectorAll('button')].find(el=>pattern.test(el.textContent))
+  await t.waitFor(()=>assert.ok(row()))
+  assert.match(document.querySelector('.task-toggle')?.textContent||'',/只看需处理.*1/)
+  assert.match(document.querySelector('.delivery-list .delivery-status').textContent,/表格待核对/)
+  assert.doesNotMatch(document.querySelector('.delivery-list').textContent,/重试|再试一次/)
+  await t.waitFor(()=>assert.ok(action(/标记已处理/)),{timeout:4000})
+  assert.match(row().textContent,/第 1 张表格/)
+  action(/标记已处理/).click()
+  await t.waitFor(()=>assert.ok(action(/撤销处理标记/)))
+  assert.equal(document.querySelector('.task-toggle'),null)
+  assert.equal(row().querySelector('.delivery-status').textContent,'已保存')
+  assert.doesNotMatch(row().textContent,/第 1 张表格/)
+  const [reviewed]=await readTasks(id)
+  assert.equal(reviewed.tencentdocs.contentReviewed,true)
+  assert.deepEqual(reviewed.tencentdocs.integrity,proof)
+  assert.deepEqual(reviewed.csdn,initial.csdn)
+  assert.deepEqual(reviewed.article,initial.article)
+  action(/撤销处理标记/).click()
+  await t.waitFor(()=>assert.ok(action(/标记已处理/)))
+  const [reset]=await readTasks(id)
+  assert.deepEqual(reset.tencentdocs,tencentdocs)
+  assert.ok(calls.every(type=>type==='capabilities'))
+  // A late receipt for the same editor may contain a different discrepancy.
+  // An action from the old window cannot resolve it on the author's behalf.
+  const later={...tencentdocs,integrity:{...proof,tables:'cells',code:'changed',changedCode:1}}
+  assert.equal(await saveTaskResult({...initial,tencentdocs:later},'tencentdocs',tencentdocs),true)
+  assert.equal(await saveTaskResult({...initial,tencentdocs:reviewed.tencentdocs},'tencentdocs',tencentdocs),false)
+  assert.deepEqual((await readTasks(id))[0].tencentdocs,later)
+})
+
+test('a document picture that changed position never asks the author to supply a missing picture',async t=>{
+  const id='picture-offset-review'
+  const {show,saveTask}=await setup(t,id)
+  window.chrome={runtime:{sendMessage(_,message,reply){
+    assert.equal(message.type,'capabilities')
+    reply({platforms:['tencentdocs','dingtalk','reddit'],deliveryJobs:true,quietDelivery:true})
+  }}}
+  const article={id:'private',title:'不应泄露',targets:['tencentdocs','dingtalk','reddit'],
+    body:'<p>图文位置<img src="https://secret.example.org/file"><a href="https://secret.example.org/page">私密</a></p>'}
+  const created=(platform,evidence)=>({state:'created',url:'https://docs.qq.com/doc/DTESTabcde012',
+    integrity:{version:1,platform,title:'match',body:'text',...evidence}})
+  await saveTask({id,created:1,article,
+    tencentdocs:created('tencentdocs',{images:'loaded',imagePositions:'changed',changedImage:1}),
+    dingtalk:{...created('dingtalk',{links:'changed',changedLink:1}),url:'https://alidocs.dingtalk.com/i/nodes/DTESTabcde012'},
+    reddit:created('reddit',{images:'links',picturePlan:'p'})})
+  show('task')
+  await t.waitFor(()=>assert.ok(document.querySelector('.delivery-row')))
+  assert.equal(document.querySelector('.delivery-list .delivery-status').textContent,'配图待核对')
+  assert.equal(document.querySelector('.task-integrity'),null)
+  assert.match(document.querySelector('.delivery-row').textContent,/第 1 处图片的位置/)
+  assert.doesNotMatch(document.querySelector('.delivery-row').textContent,/下载待补配图/)
+  const diagnostics=document.querySelector('.delivery-diagnostics pre').textContent
+  assert.match(diagnostics,/腾讯文档 · 配图位置有变化/)
+  assert.match(diagnostics,/钉钉文档 · 链接有差异/)
+  assert.match(diagnostics,/Reddit · 配图待补/)
+  assert.doesNotMatch(diagnostics,/腾讯文档 · 配图待补|secret|私密|不应泄露|https:/)
+})
+
+test('Notion can open a saved document to fix a content difference without declaring it finished or exposing the editor URL',async t=>{
+  const id=crypto.randomUUID()
+  const {show,saveTask}=await setup(t,id)
+  const {notionRelay}=await import('../../studio/src/notionRelay.ts')
+  const {readTasks,saveTaskResult}=await import('../../studio/src/tasks.ts')
+  const relay=notionRelay(crypto.randomUUID()),updates=[]
+  relay.taskId=id
+  relay.update=value=>updates.push(value)
+  t.after(()=>relay.close())
+  await saveTask({id,created:1,article:{id:'a',title:'内部标题',targets:['tencentdocs','csdn'],body:'<pre>内部代码</pre>'},
+    tencentdocs:{state:'created',url:'https://docs.qq.com/doc/DTESTabcde012',integrity:{version:1,platform:'tencentdocs',code:'changed'}},
+    csdn:{state:'created',url:'https://editor.csdn.net/md/?articleId=123'}})
+  const [task]=await readTasks(id)
+  show('task')
+  await t.waitFor(()=>assert.ok(updates.length))
+  const latest=()=>updates.at(-1)
+  assert.match(latest().message,/已完成 1 \/ 2/)
+  assert.deepEqual(latest().rows[0],{id:'tencentdocs',label:'待核对',open:true})
+  const original=task.tencentdocs
+  const reviewed={...original,contentReviewed:true}
+  await saveTaskResult({...task,tencentdocs:reviewed},'tencentdocs',original)
+  await t.waitFor(()=>assert.match(latest().message,/已保存 2 份草稿/))
+  assert.deepEqual(latest().rows[0],{id:'tencentdocs',label:'已建稿',open:true})
+  await saveTaskResult({...task,tencentdocs:{...original,editorError:'无法打开'}},'tencentdocs',reviewed)
+  await t.waitFor(()=>assert.equal(latest().rows[0].open,false))
+  assert.doesNotMatch(JSON.stringify(updates),/内部|https:|DTESTabcde012|代码|articleId/)
+})
+
+test('cover picker stores the actual image container and rejects login pages without replacing the current cover',async t=>{
+  const {root}=await setup(t,'cover-format')
+  const {CoverUpload}=await import('../../studio/src/CoverUpload.tsx')
+  const {createElement}=studio('react')
+  const writes=[],changed=[],previewed=[],closed=[]
+  const cache={match:async()=>undefined,put:async(path,res)=>writes.push([path,res.headers.get('content-type')])}
+  for(const [obj,key,value] of [
+    [navigator,'serviceWorker',{controller:{scriptURL:location.origin+'/article-files.js'}}],
+    [globalThis,'caches',{open:async()=>cache}],
+    [globalThis,'Image',class{decode(){return Promise.resolve()}}]
+  ]){
+    const old=Object.getOwnPropertyDescriptor(obj,key)
+    Object.defineProperty(obj,key,{value,configurable:true})
+    t.after(()=>old?Object.defineProperty(obj,key,old):Reflect.deleteProperty(obj,key))
+  }
+  t.mock.method(URL,'createObjectURL',file=>{previewed.push(file.type);return 'blob:preview-'+previewed.length})
+  t.mock.method(URL,'revokeObjectURL',url=>closed.push(url))
+  const choose=async file=>{
+    const input=document.querySelector('.cover-upload input')
+    Object.defineProperty(input,'files',{value:[file],configurable:true})
+    input.dispatchEvent(new window.Event('change',{bubbles:true}))
+    await t.waitFor(()=>assert.equal(busy,false))
+  }
+  let busy
+  root.render(createElement(CoverUpload,{cover:'/original.png',onChange:url=>changed.push(url),onBusy:value=>{busy=value}}))
+  await t.waitFor(()=>assert.ok(document.querySelector('.cover-upload input')))
+  const gif=Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64')
+  await choose(new File([gif],'封面.png',{type:'image/png'}))
+  assert.equal(changed.length,1)
+  assert.equal(writes[0][1],'image/gif')
+  await choose(new File([gif],'封面.gif',{type:''}))
+  assert.equal(changed[1],changed[0])
+  await choose(new File(['<html>sign-in</html>'],'拒绝.png',{type:'image/png'}))
+  await t.waitFor(()=>assert.match(document.querySelector('.cover-upload [role=alert]')?.textContent??'',/图片/))
+  assert.deepEqual(previewed,['image/gif','image/gif'])
+  assert.deepEqual(closed,['blob:preview-1','blob:preview-2'])
+  assert.equal(changed.length,2)
+  assert.equal(writes.length,2)
+})
+
+test('grid dialog keeps pasted Markdown alignment, quoted multiline fields and undo before saving',async t=>{
+  const {root}=await setup(t,'mixed-grid-tool')
+  const {createElement}=studio('react')
+  const {BlockDialog}=await import('../../studio/src/BlockDialog.tsx')
+  const {openBlock,blockChange}=await import('../../studio/src/editorBlocks.ts')
+  const w=dom.window
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete w.HTMLDialogElement.prototype.showModal})
+  const initial=openBlock('table','',{from:0,to:0})
+  let value
+  root.render(createElement(BlockDialog,{initial,close(){},save:b=>{value=blockChange('',b).changes.insert}}))
+  const cell=where=>document.querySelector('[data-cell="'+where+'"]')
+  const action=name=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent===name)
+  await t.waitFor(()=>assert.ok(cell('0-0')))
+  function paste(where,text){
+    const event=new w.Event('paste',{bubbles:true,cancelable:true})
+    event.clipboardData={getData:()=>text}
+    cell(where).dispatchEvent(event)
+    assert.equal(event.defaultPrevented,true)
+  }
+  paste('0-0','| 时间 | 备注 |\n|:---|---:|\n| 早上 | 结果 |')
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'结果'))
+  assert.equal(document.querySelectorAll('[data-cell]').length,4)
+  paste('1-0','上午\t"第一行\r\n第二行"\r\n')
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'第一行<br>第二行'))
+  document.querySelector('[aria-label="撤销表格操作"]').click()
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'结果'))
+  paste('1-0','早上\t"甲\n乙"\n')
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'甲<br>乙'))
+  action('预览').click()
+  await t.waitFor(()=>assert.ok(document.querySelector('.block-preview td[align=right] br')))
+  assert.equal(document.querySelector('.block-preview td[align=left]').textContent,'早上')
+  action('插入').click()
+  assert.equal(value,'| 时间 | 备注 |\n| :--- | ---: |\n| 早上 | 甲<br>乙 |\n\n')
+})
+
+test('editing a probability in a table accepts a vertical bar and returns only escaped cell content',async t=>{
+  const {root}=await setup(t,'math-grid-tool')
+  const {createElement}=studio('react')
+  const {BlockDialog}=await import('../../studio/src/BlockDialog.tsx')
+  const {openBlock,blockChange}=await import('../../studio/src/editorBlocks.ts')
+  const w=dom.window
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete w.HTMLDialogElement.prototype.showModal})
+  const original='| 概率 | 说明 |\n| --- | --- |\n| $P(A\\|B)$ | 备注 |'
+  const pos=original.indexOf('P(A')
+  const initial=openBlock('formula',original,{from:pos,to:pos})
+  let saved
+  root.render(createElement(BlockDialog,{initial,close(){},save:b=>{saved=blockChange(original,b).changes}}))
+  await t.waitFor(()=>assert.equal(document.querySelector('textarea[aria-label="公式源码"]')?.value,'P(A|B)'))
+  const area=document.querySelector('textarea[aria-label="公式源码"]')
+  area.select()
+  const event=new w.Event('paste',{bubbles:true,cancelable:true})
+  event.clipboardData={getData:()=>'$$P(C|D)$$'}
+  area.dispatchEvent(event)
+  await t.waitFor(()=>assert.equal(area.value,'P(C|D)'))
+  const action=name=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent===name)
+  assert.equal(action('独立公式').disabled,true)
+  assert.equal(action('应用修改').disabled,false)
+  action('应用修改').click()
+  assert.equal(original.slice(0,saved.from)+saved.insert+original.slice(saved.to),original.replace('A\\|B','C\\|D'))
+})
+
+async function mountedTable(t){
+  const {root}=await setup(t,'grid-history')
+  const {createElement}=studio('react')
+  const {BlockDialog}=await import('../../studio/src/BlockDialog.tsx')
+  const {openBlock}=await import('../../studio/src/editorBlocks.ts')
+  const w=dom.window
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete w.HTMLDialogElement.prototype.showModal})
+  const initial=openBlock('table','',{from:0,to:0})
+  const saved=[]
+  root.render(createElement(BlockDialog,{initial,close(){},save:b=>saved.push(b)}))
+  const cell=where=>document.querySelector('[data-cell="'+where+'"]')
+  const tool=name=>document.querySelector('[aria-label="'+name+'"]')
+  await t.waitFor(()=>assert.ok(cell('0-0')))
+  function paste(where,text,html=''){
+    cell(where).focus()
+    const event=new w.Event('paste',{bubbles:true,cancelable:true})
+    event.clipboardData={getData:type=>({'text/plain':text,'text/html':html})[type]||''}
+    cell(where).dispatchEvent(event)
+    assert.ok(event.defaultPrevented)
+  }
+  function type(where,text){
+    const input=cell(where)
+    input.focus()
+    Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value').set.call(input,text)
+    input.dispatchEvent(new w.Event('input',{bubbles:true}))
+  }
+  function key(key,opts={}){
+    const event=new w.KeyboardEvent('keydown',{key,...opts,bubbles:true,cancelable:true})
+    document.activeElement.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  return {cell,tool,paste,type,key,saved}
+}
+
+test('the table dialog undoes a run of typing before undoing a paste and restores focus on redo',async t=>{
+  const {cell,tool,paste,type,key,saved}=await mountedTable(t)
+  paste('0-0','项目\t数据\n甲\t1')
+  await t.waitFor(()=>assert.equal(cell('1-1').value,'1'))
+  type('1-1','12')
+  await new Promise(r=>setImmediate(r))
+  type('1-1','123')
+  await new Promise(r=>setImmediate(r))
+  tool('撤销表格操作').click()
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'1'))
+  assert.equal(document.activeElement?.dataset.cell,'1-1')
+  assert.equal(key('z',{ctrlKey:true}),true)
+  await t.waitFor(()=>assert.equal(cell('0-0')?.value,''))
+  assert.ok(cell('2-2'))
+  assert.equal(key('Z',{metaKey:true,shiftKey:true}),true)
+  await t.waitFor(()=>assert.equal(cell('0-0')?.value,'项目'))
+  assert.ok(!cell('2-2'))
+  tool('重做表格操作').click()
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'123'))
+  assert.equal(document.activeElement?.dataset.cell,'1-1')
+  assert.equal(key('z',{metaKey:true}),true)
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'1'))
+  type('1-0','乙')
+  await t.waitFor(()=>assert.ok(tool('重做表格操作').disabled))
+  assert.equal(key('Enter',{ctrlKey:true}),true)
+  assert.deepEqual(saved[0].grid.cells,[['项目','数据'],['乙','1']])
+  assert.deepEqual(Object.keys(saved[0].grid).sort(),['align','cells'])
+})
+
+test('table cell navigation, alignment and row deletion keep a single reversible edit history',async t=>{
+  const {cell,tool,type,key,saved}=await mountedTable(t)
+  cell('1-1').focus()
+  assert.equal(key('ArrowDown',{isComposing:true}),false)
+  assert.equal(document.activeElement?.dataset.cell,'1-1')
+  assert.equal(key('ArrowDown'),true)
+  assert.equal(document.activeElement?.dataset.cell,'2-1')
+  assert.equal(key('Enter',{shiftKey:true}),true)
+  assert.equal(document.activeElement?.dataset.cell,'1-1')
+  type('1-1','中间值')
+  await new Promise(r=>setImmediate(r))
+  assert.equal(key('Enter'),true)
+  assert.equal(document.activeElement?.dataset.cell,'2-1')
+  type('2-1','末尾值')
+  await new Promise(r=>setImmediate(r))
+  tool('右对齐').click()
+  await t.waitFor(()=>assert.equal(cell('2-1').style.textAlign,'right'))
+  tool('删除当前行').click()
+  await t.waitFor(()=>assert.ok(!cell('2-1')))
+  assert.equal(document.activeElement?.dataset.cell,'1-1')
+  assert.equal(key('z',{ctrlKey:true,isComposing:true}),false)
+  assert.equal(key('z',{ctrlKey:true}),true)
+  await t.waitFor(()=>assert.equal(cell('2-1')?.value,'末尾值'))
+  assert.equal(document.activeElement?.dataset.cell,'2-1')
+  assert.equal(key('y',{ctrlKey:true}),true)
+  await t.waitFor(()=>assert.ok(!cell('2-1')))
+  assert.equal(key('Enter',{metaKey:true}),true)
+  assert.equal(saved[0].grid.align[1],'right')
+  assert.equal(saved[0].grid.cells[1][1],'中间值')
+})
+
+test('the code dialog indents selected lines without editing the next line or losing a backward selection',async t=>{
+  const {root}=await setup(t,'code-indent')
+  const {createElement}=studio('react')
+  const {BlockDialog}=await import('../../studio/src/BlockDialog.tsx')
+  const {openBlock,blockChange}=await import('../../studio/src/editorBlocks.ts')
+  const w=dom.window
+  w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
+  t.after(()=>{delete w.HTMLDialogElement.prototype.showModal})
+  const original='> 1. ~~~py\n>    if ok:\n>    run(42)\n>    log("通过")\n>    end()\n>    ~~~'
+  const from=original.indexOf('log')
+  const initial=openBlock('code',original,{from,to:from})
+  let saved
+  root.render(createElement(BlockDialog,{initial,close(){},save:block=>{saved=blockChange(original,block).changes}}))
+  await t.waitFor(()=>assert.ok(document.querySelector('textarea')))
+  const field=document.querySelector('textarea')
+  const value=field.value
+  const key=(key,opts={})=>{
+    const event=new w.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true,...opts})
+    field.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  const start=value.indexOf('run'),end=value.indexOf('end')
+  field.setSelectionRange(start,end,'backward')
+  assert.equal(key('Tab',{isComposing:true}),false)
+  assert.equal(key('Tab',{ctrlKey:true}),false)
+  assert.equal(field.value,value)
+  assert.equal(key('Tab'),true)
+  await t.waitFor(()=>assert.equal(field.value,'if ok:\n    run(42)\n    log("通过")\nend()'))
+  assert.deepEqual([field.selectionStart,field.selectionEnd,field.selectionDirection],[start,end+8,'backward'])
+  assert.equal(key('Tab',{shiftKey:true}),true)
+  await t.waitFor(()=>assert.equal(field.value,value))
+  assert.deepEqual([field.selectionStart,field.selectionEnd],[start,end])
+  field.setSelectionRange(0,0)
+  assert.equal(key('Tab',{shiftKey:true}),false)
+  field.setSelectionRange(start,start)
+  assert.equal(key('Tab'),true)
+  await t.waitFor(()=>assert.equal(field.selectionStart,start+4))
+  assert.equal(key('Enter',{ctrlKey:true}),true)
+  assert.equal(original.slice(0,saved.from)+saved.insert+original.slice(saved.to),original.replace('run','    run'))
+})
+
+test('pasting HTML cells in the table dialog preserves the selection and leaves invalid or merged grids untouched',async t=>{
+  const {cell,tool,paste,key,saved}=await mountedTable(t)
+  paste('0-0','剪贴板省略的纯文本','<table><tr><th>列名</th><th align="right">结果</th></tr>'+
+    '<tr><td>甲旧乙</td><td><span data-tex="P(A|B)">公式</span></td></tr></table>')
+  await t.waitFor(()=>assert.equal(cell('1-1')?.value,'$P(A|B)$'))
+  assert.equal(document.querySelectorAll('[data-cell]').length,4)
+  cell('1-0').focus()
+  cell('1-0').setSelectionRange(1,2)
+  paste('1-0','新','<td><strong>新</strong></td>')
+  await t.waitFor(()=>assert.equal(cell('1-0')?.value,'甲**新**乙'))
+  assert.equal(cell('1-0').selectionStart,6)
+  assert.equal(cell('1-0').selectionEnd,6)
+  paste('0-0','误覆盖\t数据\n后文\t尾','<table><tr><td colspan="2">合并</td></tr></table>')
+  await t.waitFor(()=>assert.match(document.querySelector('.block-hint').textContent,/请直接粘贴到文章正文/))
+  assert.equal(cell('0-0').value,'列名')
+  assert.equal(cell('1-1').value,'$P(A|B)$')
+  paste('0-0','不该粘贴\t隐藏内容','<table hidden><tr><td>隐私</td></tr></table>')
+  await t.waitFor(()=>assert.match(document.querySelector('.block-hint').textContent,/隐藏/))
+  assert.equal(cell('0-0').value,'列名')
+  assert.equal(key('z',{ctrlKey:true}),true)
+  await t.waitFor(()=>assert.equal(cell('1-0').value,'甲旧乙'))
+  tool('重做表格操作').click()
+  await t.waitFor(()=>assert.equal(cell('1-0').value,'甲**新**乙'))
+  const action=name=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent===name)
+  action('预览').click()
+  await t.waitFor(()=>assert.ok(document.querySelector('.block-preview td[align=right] .article-formula')))
+  assert.equal(document.querySelector('.block-preview td strong').textContent,'新')
+  action('插入').click()
+  assert.deepEqual(saved[0].grid.cells,[['列名','结果'],['甲**新**乙','$P(A|B)$']])
 })

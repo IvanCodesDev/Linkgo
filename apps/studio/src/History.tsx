@@ -1,7 +1,7 @@
 import {useState,useEffect} from 'react'
 import {ArrowLeft,ChevronRight} from 'lucide-react'
 import {isTarget} from './deliveryTargets'
-import {canVerifyResult,readTasks,awaitingReceipt,historyAction,historyTargets,needsAttention,readHistoryPage,watchTasks,type Target,type HistoryPage,type TaskSummary} from './tasks'
+import {contentDifferences,canVerifyResult,readTasks,awaitingReceipt,historyAction,historyTargets,needsAttention,readHistoryPage,watchTasks,type Target,type HistoryPage,type TaskSummary} from './tasks'
 import {dateFormat,Icon,ListTools,Pagination,useListState} from './ListTools'
 import {progressPercent,useTaskActivity} from './taskActivity'
 import {titles} from './routes'
@@ -24,7 +24,10 @@ function historyLabel(task:TaskSummary,selected:Target[]){
   if(task.cancelledAt)return '已取消'
   const results=selected.map(id=>task[id])
   const attention=results.filter(needsAttention)
-  if(attention.length&&attention.every(result=>result?.state==='created'&&result.excerptMismatch&&!result.editorError))return '简介待核对'
+  if(attention.length&&attention.every(result=>result?.state==='created'&&!result.editorError)){
+    if(attention.every(result=>result?.state==='created'&&result.excerptMismatch&&(result.contentReviewed||!contentDifferences(result).length)))return '简介待核对'
+    if(attention.some(result=>result?.state==='created'&&!result.contentReviewed&&contentDifferences(result).length))return '内容待核对'
+  }
   const actions=new Set(selected.map(id=>historyAction(id,task[id])).filter(Boolean))
   if(actions.size===1&&selected.every(id=>!needsAttention(task[id])||historyAction(id,task[id]))){
     if(actions.has('login'))return '需登录'

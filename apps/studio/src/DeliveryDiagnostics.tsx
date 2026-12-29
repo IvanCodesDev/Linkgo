@@ -1,7 +1,7 @@
 import {useState} from 'react'
 import {targets} from './deliveryTargets'
 import {extensionRelease} from './extensionRelease'
-import {awaitingReceipt,extensionIssue,failureKind,historyAction,requiresDraftId,type DeliveryResult,type LocalTask,type Target} from './tasks'
+import {awaitingReceipt,contentDifferences,extensionIssue,failureKind,historyAction,requiresDraftId,type DeliveryResult,type LocalTask,type Target} from './tasks'
 
 type Connection={state:'connected'|'unreachable'|'wrongPage',version?:string}|null
 function environment(connection:Connection,localOnly:boolean){
@@ -14,6 +14,19 @@ function environment(connection:Connection,localOnly:boolean){
   return 'LinkGo '+extensionRelease+' · '+client+' · 扩展 '+ext
 }
 
+// A document can contain every picture yet put one in the wrong place.
+// Only forum placeholders actually need another copy of the image.
+export function contentNotices(result:DeliveryResult|undefined,platform:Target){
+  if(result?.state!=='created'||result.contentReviewed)return []
+  return contentDifferences(result,platform).map(field=>{
+    if(field==='配图'){
+      if(result.integrity?.imagePositions==='changed')return {status:'配图待核对',summary:'配图位置有变化'}
+      return {status:'配图待补',summary:'配图待补'}
+    }
+    return {status:field+'待核对',summary:field+'有差异'}
+  })
+}
+
 // Construct from a closed vocabulary. Neither raw platform messages nor
 // progress labels, IDs, user-agent strings or article fields leave this view.
 function issueLine(platform:Target,result:DeliveryResult){
@@ -23,6 +36,7 @@ function issueLine(platform:Target,result:DeliveryResult){
     if(result.editorError)line.push('打开编辑页失败')
     if(result.excerptMismatch)line.push('简介待核对')
     if(result.verificationWarning)line.push('内容待核对')
+    for(const notice of contentNotices(result,platform))line.push(notice.summary)
   }
   if(result.state==='error'){
     const message=result.message

@@ -4,14 +4,15 @@ import {articleExcerpt} from './articleExcerpt'
 import {isTarget,targets} from './deliveryTargets'
 import {useLoginHints} from './platformAccounts'
 import {extensionDownload,sendExtensionMessage} from './extensionClient'
-import {DeliveryDiagnostics} from './DeliveryDiagnostics'
+import {DeliveryCorrection} from './DeliveryCorrection'
+import {contentNotices,DeliveryDiagnostics} from './DeliveryDiagnostics'
 import {extensionRelease,olderPackage} from './extensionRelease'
 import type {DeliveryResult,Target} from './tasks'
 import {ArticleOutline,useOutlinedBody} from './ArticleOutline'
 import {followArticleLink} from './articleAnchors'
 import {readableNotionDraft} from './notionParagraphs'
 import {progressPercent,useTaskActivity} from './taskActivity'
-import {connectNotion} from './documentAccess'
+import {connectNotion,listFolders} from './documentAccess'
 import {taskRelay} from './notionRelay'
 import {relayLabel,uncertainSave} from './tasks'
 import {TaskSnapshot,useTaskPictures,CopyExcerpt} from './TaskSnapshot'
@@ -28,7 +29,8 @@ import {ctoLookupBlocked} from '../../extension/ctoAccess.mjs'
 import {stopWaitingCto,sendUnsent,retryableTargets,continuableTargets,unsentTargets,checkableTargets,verifyPending} from './sendDraft'
 import {saveTaskResult,canCancelTask,cancelTask,needsAttention,readTasks,reportDesktopProgress,requiresDraftId,resumableYuque,watchTasks,type LocalTask} from './tasks'
 import {titles,type Route} from './routes'
-import {baijiahaoCandidate,baijiahaoEditor,browserErrorPage,mediaManagement} from '../../extension/draftLinks.mjs'
+import {browserErrorPage} from '../../extension/deliveryIntegrity.mjs'
+import {redditBoard,baijiahaoCandidate,baijiahaoEditor,mediaManagement} from '../../extension/draftLinks.mjs'
 
 function ExcerptWarning({value}:{value:string}){
   return <div className="delivery-error">
@@ -50,6 +52,42 @@ function BlankArticle({busy,fill}:{busy:boolean,fill:(id:string)=>void}){
       disabled={busy} onChange={e=>setUrl(e.target.value)} onKeyDown={e=>{if(e.key==='Escape')setExpanded(false)}}/>
     <button type="submit" className="text-action" disabled={!id||busy}>填入此稿</button>
     <button type="button" className="text-action" disabled={busy} onClick={()=>setExpanded(false)}>取消</button>
+  </form>
+}
+
+function FindDriveDocument({platform,title,busy}:{platform:'dingtalk'|'tencentdocs',title:string,busy:boolean}){
+  const [pending,setPending]=useState(false)
+  const [url,setUrl]=useState('')
+  const [error,setError]=useState('')
+  async function find(){
+    setPending(true)
+    setError('')
+    try{
+      const {existingUrl}=await listFolders(platform,undefined,undefined,{title,lookup:true})
+      if(existingUrl)setUrl(existingUrl)
+    }catch(reason){setError(reason instanceof Error?reason.message:'未找到同名文档')}
+    finally{setPending(false)}
+  }
+  if(url)return <a href={url} target="_blank" rel="noreferrer">查看同名文档</a>
+  return <>
+    <button type="button" disabled={busy||pending} onClick={find}>{pending?'查找中…':'查找同名文档'}</button>
+    {error&&<span role="status">{error}</span>}
+  </>
+}
+
+function RedditRecovery({busy,previous,save}:{busy:boolean,previous?:string,save:(community:string)=>void}){
+  const [expanded,setExpanded]=useState(false)
+  const [value,setValue]=useState(previous&&redditBoard(previous)?'r/'+previous:'')
+  const community=redditBoard(value)
+  if(!expanded)return <button type="button" disabled={busy} onClick={()=>setExpanded(true)}>补存帖子草稿</button>
+  return <form className="draft-lookup" onSubmit={event=>{
+    event.preventDefault()
+    if(community&&!busy)save(community)
+  }}>
+    <input aria-label="补存到 Reddit 社区" autoFocus placeholder="r/社区名" autoComplete="off" value={value}
+      onChange={event=>setValue(event.target.value)} disabled={busy} onKeyDown={event=>{if(event.key==='Escape')setExpanded(false)}}/>
+    <button type="submit" disabled={busy||!community}>仅在草稿箱为空时补存</button>
+    <button type="button" disabled={busy} onClick={()=>setExpanded(false)}>取消</button>
   </form>
 }
 
@@ -305,9 +343,14 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
     const rows=selected.map(platform=>{
       const state=task[platform]
       const label=relayLabel(task,platform,running[platform])
-      return {id:platform,label,open:!task.cancelledAt&&state?.state==='created'&&!!editorReceipt(task,platform)&&!needsAttention(state)}
+      // The original editor is where the author can replace a missing
+      // picture or fix a cell. Keep the single action available for that
+      // review, without counting it as a completed platform.
+      const open=!task.cancelledAt&&state?.state==='created'&&!state.editorError&&
+        !state.verificationWarning&&!state.excerptMismatch&&!!editorReceipt(task,platform)
+      return {id:platform,label,open}
     })
-    const count=rows.filter(row=>row.open).length
+    const count=rows.filter(row=>row.open&&!needsAttention(task[row.id])).length
     const processing=!task.cancelledAt&&(active||selected.some(platform=>task[platform]?.state==='sending'))
     const message=task.cancelledAt?'已取消':processing?'正在分发':count===rows.length?'已保存 '+count+' 份草稿':
       '已完成 '+count+' / '+rows.length+'，请查看任务详情'
@@ -363,6 +406,9 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       const resume=task.cancelledAt?undefined:result?.state==='sending'?result.preparing:result?.state==='error'?result.resume:undefined
       const editor=target&&result?.state==='created'?editorReceipt(task,target):undefined
       const baijiahaoUrl=id==='baijiahao'?editor?.url:undefined
+      // An explicit recovery can target a different community. Prefer the
+      // actual saved route over the initial destination in the frozen task.
+      const subreddit=id==='reddit'?editor?.url?.match(/^https:\/\/www\.reddit\.com\/(r\/[a-z0-9_]+)\/submit\//)?.[1]:undefined
       const checkSaved=!!baijiahaoUrl&&target&&checkable.includes(target)
       const notice=target?notices[target]:undefined
       const feedback=!cancelled&&!live&&notice&&notice.key===noticeKey(result)?notice.message:''
@@ -391,9 +437,9 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       const lookup=id==='baijiahao'&&!recorded&&!issue&&!cancelled&&!live&&!resume&&
         (candidate||kind==='unconfirmed'&&message.includes('未确认保存'))
       const login=kind==='login' && !issue
-      const isDocument=id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'
+      const isDocument=id==='dingtalk'||id==='tencentdocs'||id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'
       const isForum=id==='googledev'||id==='microsoft'
-      let status=result?.state==='created'?isDocument?'已保存':isForum?'已存讨论草稿':'已建稿':cancelled?'已取消':result?.state==='sending'?'待确认':login?id==='notion'?'需连接':'需登录':kind==='phone'?'需绑定手机号':kind==='denied'?'平台拒绝':kind==='unconfirmed'?'保存待确认':kind==='editor'?'编辑器未就绪':message?'需要处理':target?'未发送':'尚未接入'
+      let status=result?.state==='created'?isDocument?'已保存':id==='stackoverflow'?'已存提问草稿':id==='reddit'?'已存帖子草稿':isForum?'已存讨论草稿':'已建稿':cancelled?'已取消':result?.state==='sending'?'待确认':login?id==='notion'?'需连接':'需登录':kind==='phone'?'需绑定手机号':kind==='denied'?'平台拒绝':kind==='unconfirmed'?'保存待确认':kind==='editor'?'编辑器未就绪':message?'需要处理':target?'未发送':'尚未接入'
       if(resume)status='待继续'
       if(recorded&&!login)status='内容待核对'
       if(id==='baijiahao'&&result?.state==='created'){
@@ -402,6 +448,8 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       }
       if(ctoBlocked)status='草稿核对受阻'
       if(id==='toutiao'&&result?.state==='created'&&result.url?.includes('?pgc_id=LOCAL'))status='已存入本机草稿箱'
+      const differences=target?contentNotices(result,target):[]
+      if(differences.length)status=differences.length>1?'内容待核对':differences[0].status
       if(result?.state==='created'&&result.excerptMismatch)status='简介待核对'
       if(result?.state==='created'&&!editor)status='地址待核对'
       if(result?.state==='waitingEditor')status=result.lookupOnly?'等待核对草稿':'等待写作页恢复'
@@ -444,7 +492,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
             :target==='baijiahao'&&baijiahaoUrl
             ?<a className="action-btn" href={baijiahaoUrl} target="_blank" rel="noreferrer"
               onClick={()=>{if(result.verificationWarning&&!busy)window.setTimeout(()=>void checkPlatform(task,target,true),800)}}>打开草稿</a>
-            :<button className="action-btn" disabled={busy} onClick={()=>runAction(task,target,()=>openSavedDraft(task,target))}>{busy&&organizing!==task.id?'正在打开…':!editor?'核对并打开':isDocument?'打开文档':isForum?'打开讨论草稿':'打开草稿编辑页'}</button>}
+            :<button className="action-btn" disabled={busy} onClick={()=>runAction(task,target,()=>openSavedDraft(task,target))}>{busy&&organizing!==task.id?'正在打开…':!editor?'核对并打开':isDocument?'打开文档':id==='stackoverflow'?'打开提问草稿':id==='reddit'?'打开帖子草稿':isForum?'打开讨论草稿':'打开草稿编辑页'}</button>}
         </div>:null
         :result?.state==='waitingEditor'?<div className="delivery-actions"><a className="action-btn" href={result.lookupOnly?'https://blog.51cto.com/creative-center/draft':'https://blog.51cto.com/blogger/publish'} target="_blank" rel="noreferrer">前往验证</a><button disabled={busy} onClick={()=>runAction(task,'51cto',()=>stopWaitingCto(task))}>停止等待</button></div>
         :cancelled?null:blockedWechat?<div className="delivery-actions">{cancelButton}</div>:target&&resume?<div className="delivery-actions"><button disabled={busy} onClick={()=>retry(task,target)}>{resume.mode==='verify'?'继续核对':resume.mode==='repair'?'继续修复':'继续分发'}</button>{cancelButton}</div>
@@ -452,6 +500,12 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
         :target&&!task.cancelledAt&&result?.state!=='sending'?<div className="delivery-actions">
           {!recorded&&!candidate&&(repair||checkDraft||checkCommunityDraft||kind==='unconfirmed')&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>{ctoBlocked?'恢复后核对草稿':'核对分发结果'}</button>}
           {id==='zhihu'&&kind==='denied'&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>核对账号状态</button>}
+          {(id==='tencentdocs'||id==='dingtalk')&&!login&&!recorded&&kind==='unconfirmed'&&connection?.state==='connected'&&
+            <FindDriveDocument key={task.id+id} busy={busy} platform={id} title={forTarget(task.article,id).title}/>}
+          {id==='reddit'&&recorded&&!login&&connection?.state==='connected'&&
+            <RedditRecovery busy={busy} previous={task.article.destinations?.reddit?.id} save={redditCommunity=>runAction(task,'reddit',async()=>{
+              await deliver({...task},'reddit',{mode:'repair',resumeReddit:true,redditCommunity})
+            })}/>}
           {id==='yuque'&&resumableYuque(result)&&!login&&
             connection?.state==='connected'&&connection.yuqueResume&&<button disabled={busy} onClick={()=>runAction(task,'yuque',async()=>{
               if(await pictures.check(true,['yuque']))await deliver({...task},'yuque',{mode:'repair',resumeYuque:true})
@@ -470,10 +524,17 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
           {cancelButton}
         </div>:null}
         {result?.state==='waitingEditor'&&!live&&<p className="delivery-error">{result.lookupOnly?'验证通过后只核对已有草稿。':'51CTO 暂时限制访问。验证通过后会自动继续保存草稿。'}</p>}
+        {target&&!cancelled&&!live&&result?.state==='created'&&(differences.length>0||result.contentReviewed)&&
+          <DeliveryCorrection task={task} id={target} busy={busy} onReview={()=>runAction(task,target,async()=>{
+            const next={...result}
+            if(result.contentReviewed)delete next.contentReviewed
+            else next.contentReviewed=true
+            if(!await saveTaskResult({...task,[target]:next},target,result))throw Error('保存状态已变化，请重新核对该平台')
+          })}/>}
         {target&&result?.state==='created'&&result.excerptMismatch&&
           <ExcerptWarning key={task.id} value={articleExcerpt(target,forTarget(task.article,target).excerpt).value}/>}
-        {id!=='baijiahao'&&result?.state==='created'&&result.coverPlacement&&<p className="delivery-error">{id==='obsidian'?'封面路径已写入笔记属性':coverStatus(result)}</p>}
-        {(id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'||id==='microsoft')&&task.article.destinations?.[id]&&<p className="delivery-error">{task.article.destinations[id]?.label}{id==='yuque'&&result?.state==='created'&&!result.cataloged?' · 已存入全部文档':''}</p>}
+        {id!=='baijiahao'&&result?.state==='created'&&result.coverPlacement&&<p className="delivery-error">{id==='obsidian'?'封面路径已写入笔记属性':id==='reddit'||id==='stackoverflow'?'封面位置已标出，请在草稿中核对配图':coverStatus(result)}</p>}
+        {(id==='dingtalk'||id==='tencentdocs'||id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'||id==='microsoft'||id==='reddit')&&(subreddit||task.article.destinations?.[id])&&<p className="delivery-error">{subreddit||task.article.destinations?.[id]?.label}{id==='yuque'&&result?.state==='created'&&!result.cataloged?' · 已存入全部文档':''}</p>}
         {feedback&&<p className="delivery-error" role="status">{feedback}</p>}
         {id==='x'&&!busy&&connection?.state==='connected'&&connection.xBlankDraft&&/^X (?:未进入长文编辑器|未找到长文创建入口|长文编辑器未就绪)$/.test(message)&&
           <div className="delivery-error lookup-help">

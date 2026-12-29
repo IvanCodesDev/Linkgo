@@ -51,11 +51,14 @@ test('production routes keep distribution, editing and math code out of unrelate
     const modules=[...required].flatMap(chunk=>Object.keys(chunk.modules)).join('\n').replaceAll('\\','/')
     const bytes=[...required].reduce((total,chunk)=>total+size(chunk),0)
     t.diagnostic(name+' and static imports: '+bytes+' bytes')
-    assert.doesNotMatch(modules,/mathjax-full|virtual:mathjax-|\/(sendDraft|preflight|reserveDelivery)\.ts\b/)
+    assert.doesNotMatch(modules,/mathjax-full|virtual:mathjax-|\/(sendDraft|preflight|reserveDelivery|deliveryReceipts)\.ts\b/)
     if(name!=='History')assert.doesNotMatch(modules,/\/tasks\.ts\b/)
+    if(name==='History')assert.doesNotMatch(modules,/\/draftLinks\.mjs\b/)
     if(name!=='MarkdownEditor'){
       assert.equal(modules.includes('/articleFiles.ts'),false,name+' should not load attachment hashing and repair at startup')
       assert.doesNotMatch(modules,/\/markdown\.ts\b|codemirror|highlight\.js|\/fflate\//)
+      // Basic article cleanup needs list numbering but never paste repair, binary image readers or Word conversion.
+      assert.doesNotMatch(modules,/\/clipboardLists\.ts\b|\/imageMetadata\.mjs\b|\/wordFields\.ts\b|\/useDistribution\.tsx\b/)
       assert.ok(bytes<350000,name+' and its dependencies are '+bytes+' bytes')
     }
   }

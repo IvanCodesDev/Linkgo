@@ -6,6 +6,7 @@ import {DraftConflict,type BackupSnapshot} from './workspace'
 import type {ExistingTarget,Target} from './tasks'
 import {isTarget,targets} from './deliveryTargets'
 import type {BodyInfo,Preflight} from './preflight'
+import type {Inspection} from './deliveryCompatibility'
 
 const DeliveryReview=deferredView('分发前检查',async()=>(await import('./DeliveryReview')).DeliveryReview)
 const DocumentDestinations=deferredView('保存位置',async()=>(await import('./DocumentDestinations')).DocumentDestinations)
@@ -13,13 +14,13 @@ const previousStatus:Record<ExistingTarget['state'],string>={
   created:'已建稿',waitingEditor:'等待平台恢复',error:'需要处理',sending:'分发待确认'
 }
 
-type Scan={done:number,total:number,cancel:()=>void}
-function PictureScan({done,total,cancel}:Scan){
+type Scan={format:boolean,done:number,total:number,cancel:()=>void}
+function DistributionScan({format,done,total,cancel}:Scan){
   const modal=useRef<HTMLDialogElement>(null)
   useEffect(()=>{modal.current?.showModal()},[])
   return <dialog ref={modal} className="duplicate picture-scan" aria-labelledby="scan-heading" onCancel={cancel}>
-    <div className="modal-head"><h2 id="scan-heading">正在检查图片</h2><span>{done} / {total}</span></div>
-    <progress aria-label="检查图片进度" value={done} max={total}/>
+    <div className="modal-head"><h2 id="scan-heading">{format?'正在检查格式':'正在检查图片'}</h2><span>{done} / {total}</span></div>
+    <progress aria-label={format?'检查格式进度':'检查图片进度'} value={done} max={total}/>
     <p className="muted">尚未分发，取消检查不会创建任务。</p>
     <button className="text-action" onClick={cancel}>取消检查</button>
   </dialog>
@@ -41,12 +42,12 @@ type DistributionOptions={
 }
 export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFailure:(failed:string[])=>void},blocked=false,{saved,checkSource,onTask,onRepair,onEditTargets,onSkip}:DistributionOptions={}){
   const checking=useRef<AbortController|null>(null)
-  const [locationRequest,setLocationRequest]=useState<{article:Draft,approved:Preflight['changes']}>()
+  const [locationRequest,setLocationRequest]=useState<{session:Inspection,article:Draft,approved:Preflight['changes']}>()
   const [busy,setBusy]=useState(false)
   const [scan,setScan]=useState<Scan>()
   const [error,setError]=useState('')
-  const [review,setReview]=useState<{article:Draft,report:Preflight,skip?:Target[],checks?:Map<string,boolean>}>()
-  const [duplicate,setDuplicate]=useState<{article:Draft,existing:ExistingTarget[],canRepeat:boolean,approved:Preflight['changes']}>()
+  const [review,setReview]=useState<{session:Inspection,article:Draft,report:Preflight,locationApproved?:boolean,skip?:Target[],checks?:Map<string,boolean>}>()
+  const [duplicate,setDuplicate]=useState<{session:Inspection,article:Draft,existing:ExistingTarget[],canRepeat:boolean,approved:Preflight['changes']}>()
   const modal=useRef<HTMLDialogElement>(null)
   useEffect(()=>{if(duplicate)modal.current?.showModal()},[duplicate])
   useLayoutEffect(()=>{
@@ -80,7 +81,7 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
     }
     // Keep cancellation scoped to read-only preflight. Late clicks must
     // never interrupt a task reservation or a platform write.
-    let scanning=true,visible=false,done=0,total=0
+    let scanning=true,visible=false,format=false,done=0,total=0
     const cancel=()=>{
       if(!scanning||checking.current!==controller)return
       controller.abort()
@@ -88,7 +89,7 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
       release()
     }
     const display=()=>{
-      if(!controller.signal.aborted&&scanning&&total&&location.hash===path)setScan({done,total,cancel})
+      if(!controller.signal.aborted&&scanning&&total&&location.hash===path)setScan({format,done,total,cancel})
     }
     const delay=setTimeout(()=>{visible=true;display()},650)
     function finishScan(){
@@ -99,48 +100,64 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
     }
     let loading=true
     try{
-      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle,pictureResults},{sendDraft},{canCreateAnother},notion]=
-        await Promise.all([import('./preflight'),import('./sendDraft'),import('./tasks'),
+      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle,pictureResults},{sendDraft,taskBodies},{canCreateAnother},{inspectConversions,inspectionFor},notion]=
+        await Promise.all([import('./preflight'),import('./sendDraft'),import('./tasks'),import('./deliveryCompatibility'),
           article.source?.platform==='notion'?import('./notionParagraphs'):undefined])
       // The user may have changed articles while the first click loaded the writers.
       if(controller.signal.aborted||location.hash!==path)return
       loading=false
       if(notion)article=notion.readableNotionDraft(article)
       const checked=article.body===current.body&&article.markdown===current.markdown&&article.cover===current.cover&&article.variants===current.variants?preview:undefined
-      const plan=inspectArticle(article,article.targets.filter(isTarget),checked?.info)
+      // Closing the last dialog releases its cached formula bodies. A
+      // changed source never inherits another article's conversions.
+      const session=inspectionFor(article,taskBodies(article),review?.session??locationRequest?.session??duplicate?.session)
+      const {prepare}=session
+      const body=await prepare()
+      if(controller.signal.aborted||location.hash!==path)return
+      const plan=inspectArticle(article,article.targets.filter(isTarget),checked?.info,body)
       if(!plan.allowed.length&&plan.blocked.length){
-        setReview({article,skip:inspect?.skip,report:plan,checks:plan.missingPictures?new Map():undefined})
+        setReview({session,article,locationApproved,skip:inspect?.skip,report:plan,checks:plan.missingPictures?new Map():undefined})
         return
       }
-      const {failed,report}=await checkDistributionPictures(plan,article.cover,!!checked,controller.signal,(count,size)=>{
+      const {failed,report:pictureReport}=await checkDistributionPictures(plan,article.cover,!!checked,controller.signal,(count,size)=>{
         done=count
         total=size
         if(visible)display()
       })
-      finishScan()
       if(controller.signal.aborted||location.hash!==path)return
       if(failed.length){
+        const report=pictureReport
         if(failed.length===1&&failed[0]===article.cover&&!report.pictures.includes(article.cover)){
           const blocked=report.allowed.map(platform=>({platform,message:'封面图片无法读取，可取消本次封面或返回编辑'}))
-          setReview({article,skip:inspect?.skip,
+          setReview({session,article,locationApproved,skip:inspect?.skip,
             report:{...report,blocked:[...report.blocked,...blocked],changes:[],allowed:[]}})
           return
         }
         if(checked)return checked.reportFailure(failed)
         const blocked=imageProblems(report.pictures,distributionCover(article.cover,plan.allowed),failed).map(message=>({message}))
         const checks=pictureResults(report.pictures,failed)
-        setReview({article,skip:inspect?.skip,checks:failed.some(src=>checks.has(src))?checks:undefined,report:{...report,blocked,changes:[],allowed:[]}})
+        setReview({session,article,locationApproved,skip:inspect?.skip,checks:failed.some(src=>checks.has(src))?checks:undefined,report:{...report,blocked,changes:[],allowed:[]}})
         return
       }
+      format=true
+      done=0
+      total=pictureReport.allowed.length
+      if(visible)display()
+      const report=await inspectConversions(article,pictureReport,session,controller.signal,count=>{
+        done=count
+        if(visible)display()
+      })
+      finishScan()
+      if(controller.signal.aborted||location.hash!==path)return
       // Approval is scoped to the transformations actually shown. A later
       // image probe may discover another resize even with the same URL.
       const changed=report.changes.some(item=>!approved.some(old=>old.platform===item.platform&&old.message===item.message))
       if(inspect||report.blocked.length||changed){
-        setReview({article,skip:inspect?.skip,report})
+        setReview({session,article,locationApproved,skip:inspect?.skip,report})
         return
       }
-      if(article.targets.some(id=>(id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'||id==='microsoft')&&(!locationApproved||!article.destinations?.[id]))){
-        setLocationRequest({article,approved})
+      if(article.targets.some(id=>(id==='dingtalk'||id==='tencentdocs'||id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'||id==='microsoft'||id==='reddit')&&(!locationApproved||!article.destinations?.[id]))){
+        setLocationRequest({session,article,approved})
         return
       }
       if(controller.signal.aborted||location.hash!==path)return
@@ -166,20 +183,21 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
         }
         const valid=!checkSource||await checkSource(controller.signal)
         if(!valid||location.hash!==path)controller.abort()
-      })
+      },prepare)
       if(existing&&location.hash===path&&!controller.signal.aborted){
-        setDuplicate({article,existing,approved,canRepeat:existing.every(canCreateAnother)})
+        setDuplicate({session,article,existing,approved,canRepeat:existing.every(canCreateAnother)})
       }
     }catch{
-      if(!controller.signal.aborted&&location.hash===path)setError(loading?'分发模块加载失败，请检查连接后重试。':'任务记录保存失败，请检查本地存储和平台草稿箱')
+      if(!controller.signal.aborted&&location.hash===path)setError(loading?'分发模块加载失败，请检查连接后重试。':scanning?'分发前检查未完成，请重新检查。':'任务记录保存失败，请检查本地存储和平台草稿箱')
     }finally{finishScan();release()}
   }
   const remaining=duplicate?.article.targets.filter(id=>isTarget(id)&&!duplicate.existing.some(e=>e.platform===id))??[]
   const ids=[...new Set(duplicate?.existing.map(e=>e.id))]
-  const dialog=scan?<PictureScan {...scan}/>:locationRequest?<DocumentDestinations article={locationRequest.article} close={()=>setLocationRequest(undefined)} confirm={article=>start(article,{approved:locationRequest.approved,locationApproved:true})}/>:review?
+  const dialog=scan?<DistributionScan {...scan}/>:locationRequest?<DocumentDestinations article={locationRequest.article} close={()=>setLocationRequest(undefined)} confirm={article=>start(article,{approved:locationRequest.approved,locationApproved:true})}/>:review?
     <DeliveryReview original={current} review={review} close={()=>setReview(undefined)} onRepair={onRepair} onEditTargets={onEditTargets}
       onSkip={unchecked=>rememberSelection(review.article.targets,unchecked)}
-      recheck={inspect} confirm={article=>start(article,{approved:review.report.changes})}/>:duplicate&&<dialog ref={modal} className="duplicate" aria-labelledby="duplicate-heading" onCancel={()=>setDuplicate(undefined)}>
+      recheck={(article,skip)=>start(article,{inspect:{skip},locationApproved:review.locationApproved})}
+      confirm={article=>start(article,{approved:review.report.changes,locationApproved:review.locationApproved})}/>:duplicate&&<dialog ref={modal} className="duplicate" aria-labelledby="duplicate-heading" onCancel={()=>setDuplicate(undefined)}>
     <div className="modal-head"><h2 id="duplicate-heading">这份稿件已有分发记录</h2><button aria-label="关闭" onClick={()=>setDuplicate(undefined)}><X size={18}/></button></div>
     {ids.map(id=><div className="previous-task" key={id}>
       <span>{duplicate.existing.filter(e=>e.id===id).map(e=><span className="previous-platform" key={e.platform}>

@@ -1,4 +1,4 @@
-import {Settings2,History as RevisionHistory,UserRound} from 'lucide-react'
+import {History as RevisionHistory} from 'lucide-react'
 import './options.css'
 import {useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState} from 'react'
 import {createRoot} from 'react-dom/client'
@@ -8,7 +8,6 @@ import {applyRecoveries,openWorkspace,DraftConflict} from './workspace'
 import {isTarget} from './deliveryTargets'
 import {rememberStudio} from './extensionClient'
 import {startAutosave} from './autosave'
-import {useDistribution} from './useDistribution'
 import {resumeFileService} from './fileService'
 import './style.css'
 import './markdown.css'
@@ -16,7 +15,7 @@ import './workflow.css'
 import {readRoute} from './routes'
 import {deferredView} from './deferredView'
 
-const PlatformPicker=deferredView('目标平台',async()=>(await import('./PlatformPicker')).PlatformPicker)
+const EditorTargets=deferredView('目标平台',async()=>(await import('./EditorTargets')).EditorTargets)
 const CoverUpload=deferredView('文章封面',async()=>(await import('./CoverUpload')).CoverUpload)
 const MarkdownEditor=deferredView('编辑器',async()=>(await import('./MarkdownEditor')).MarkdownEditor)
 const Library=deferredView('文章库',async()=>(await import('./Library')).Library)
@@ -174,17 +173,17 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
   useLayoutEffect(()=>{
     if(!editing||repair?.key!==editorKey)setRepair(undefined)
   },[editing,editorKey,repair])
-  const {start,inspect,busy,error,dialog:duplicateDialog}=useDistribution(draft,undefined,mediaBusy||!editing,{
-    saved:{snapshot:initial.backupSnapshot,draft},
-    onRepair:checks=>setRepair({key:editorKey,checks,resume:true})
-  })
-  async function distribute(){
-    if(!draft.title.trim()){setNotice('请先填写文章标题');title.current?.focus();return}
-    if(!draft.body.replace(/<[^>]+>/g,'').trim() && !/<img\b/i.test(draft.body)){setNotice('请先填写文章正文');return}
-    if(draft.targets.some(isTarget)){
-      return start(draft)
-    }
-    location.hash='content/'+draft.id
+  const submit=useRef<HTMLButtonElement>(null)
+  function resume(){
+    // Only leave the repair panel once the current draft is ready to check.
+    if(!submit.current||submit.current.disabled)return
+    setRepair(undefined)
+    submit.current.click()
+  }
+  function validate(){
+    if(!draft.title.trim()){setNotice('请先填写文章标题');title.current?.focus();return false}
+    if(!draft.body.replace(/<[^>]+>/g,'').trim() && !/<img\b/i.test(draft.body)){setNotice('请先填写文章正文');return false}
+    return true
   }
   return <div className={editing?'studio':'studio flow-view'}>
     <header><div className="brand"><img src="/assets/linkgo-wordmark.svg" alt="LinkGo"/></div></header>
@@ -200,19 +199,11 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     <CoverUpload key={'cover-'+editorKey} cover={draft.cover} onChange={cover=>update({cover})} onBusy={setCoverBusy}/>
     <MarkdownEditor key={editorKey} saveFailed={!!saveError} draft={draft} update={update} notify={setNotice} onBusy={setImportBusy} coverBusy={coverBusy}
       repair={repair?.key===editorKey?{checks:repair.checks,close:()=>setRepair(undefined),
-        resume:repair.resume?()=>{setRepair(undefined);void distribute()}:undefined}:undefined}/>
+        resume:repair.resume?resume:undefined}:undefined}/>
     </section>
-    <aside><div className="platform-title"><h2>目标平台</h2>
-      <div className="platform-tools">
-        <button aria-label="检测账号状态" onClick={()=>setPanel('accounts')}><UserRound/>账号</button>
-        <button aria-label="平台组合与单独设置" disabled={mediaBusy||busy} onClick={()=>setPanel('platforms')}><Settings2/>设置</button>
-      </div></div>
-      <PlatformPicker key={editorKey} targets={draft.targets} update={update}/>
-      {draft.targets.some(isTarget)&&<button className="inspect-delivery" disabled={busy||mediaBusy}
-        onClick={()=>inspect(draft)}>分发前检查 · 已选 {draft.targets.filter(isTarget).length} 个平台</button>}
-      {error&&<p role="alert">{error}</p>}
-      <button className="primary" disabled={busy||mediaBusy} onClick={distribute}>{importBusy?'正在导入正文…':coverBusy?'正在保存封面…':busy?'正在检查稿件…':'一键分发'}</button>
-    </aside></div></main> : view.page==='import' ?
+    <EditorTargets key={editorKey} draft={draft} snapshot={initial.backupSnapshot} update={update} submit={submit}
+      coverBusy={coverBusy} importBusy={importBusy} validate={validate} onPanel={setPanel}
+      onRepair={checks=>setRepair({key:editorKey,checks,resume:true})}/></div></main> : view.page==='import' ?
       <ImportArticle key={view.id} ticket={view.id||''} workspace={initial} onSaved={imported} onLateSave={lateImport}
         onImportFiles={()=>setImportOpen(true)}
         onEditTargets={(id,targets)=>{
@@ -240,7 +231,6 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
       if(view.page==='import')location.replace('#content/'+article.id)
       else location.hash='content/'+article.id
     }}/>}
-    {editing&&duplicateDialog}
     {notice && <div className="toast" role="status">{notice}</div>}
   </div>
 }
@@ -250,7 +240,7 @@ rememberStudio()
 const {page:firstPage,id:firstId}=readRoute()
 if(firstPage==='editor'||(firstPage==='import'&&firstId?.startsWith('obsidian-'))){
   MarkdownEditor.preload()
-  PlatformPicker.preload()
+  EditorTargets.preload()
   CoverUpload.preload()
 }
 if(firstPage==='import')ImportArticle.preload()

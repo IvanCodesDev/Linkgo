@@ -1,4 +1,3 @@
-import {syncWaitingCto,detachedReceiptReader} from './deliveryReceipts'
 import {useState,useLayoutEffect,type Dispatch,type SetStateAction} from 'react'
 import {isTarget} from './deliveryTargets'
 import {awaitingReceipt,type LocalTask,type TaskSummary,type Target} from './tasks'
@@ -44,9 +43,17 @@ function ReceiptMonitor({task,platform,restore}:{task:LocalTask|TaskSummary,plat
   const waiting=result?.state==='waitingEditor'
   const attempt=result?.state==='sending'||result?.state==='waitingEditor'?result.attempt:result?.state==='error'?result.failureId:undefined
   useLayoutEffect(()=>{
-    // Only this platform's state and the immutable article are relevant.
-    const read=waiting?(signal:AbortSignal)=>syncWaitingCto(task,signal):detachedReceiptReader(task,platform)
-    const stop=pollReceipt(read,value=>restore(current=>updateProgress(current,platform,value)),waiting?0:650)
+    // Completed history rows never need the receipt handlers. Keep one reader
+    // per active attempt so its missed polls and expiry survive refreshes.
+    let read:Parameters<typeof pollReceipt>[0]|undefined
+    const stop=pollReceipt(async signal=>{
+      if(!read){
+        const {syncWaitingCto,detachedReceiptReader}=await import('./deliveryReceipts')
+        signal.throwIfAborted()
+        read=waiting?signal=>syncWaitingCto(task,signal):detachedReceiptReader(task,platform)
+      }
+      return read(signal)
+    },value=>restore(current=>updateProgress(current,platform,value)),waiting?0:650)
     return ()=>{
       stop()
       restore(current=>updateProgress(current,platform))
