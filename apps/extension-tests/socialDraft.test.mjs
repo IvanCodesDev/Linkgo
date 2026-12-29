@@ -2,6 +2,113 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {socialDraft} from '../extension/socialDraft.js'
 
+const zhihuUrl='https://zhuanlan.zhihu.com/p/34567/edit'
+function zhihuWriter(t,store={}){
+  const opened=[],modes=[],tabs=new Map()
+  let redirect,writeError,receipt=zhihuUrl
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  globalThis.chrome={
+    tabs:{
+      query:async()=>[],
+      create:async({url,active})=>{
+        assert.equal(active,false)
+        const id=opened.push(url)
+        tabs.set(id,redirect||url)
+        return {id}
+      },
+      get:async id=>({url:tabs.get(id)}),remove:async id=>tabs.delete(id)
+    },
+    storage:{local:{get:async key=>key==null?{...store}:Object.fromEntries([key].flat().map(k=>[k,store[k]])),
+      set:async values=>Object.assign(store,values)}},
+    scripting:{executeScript:async({func,args})=>{
+      if(func.name==='zhihuSaveReceipt')return [{result:{url:receipt}}]
+      assert.equal(func.name,'editRich')
+      modes.push(args[1])
+      if(args[1]==='verify'){
+        assert.equal(args[4].url,zhihuUrl)
+        return [{result:{ok:true}}]
+      }
+      return [{result:writeError?{error:writeError,pasted:true}:{ok:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const article={platform:'zhihu',taskId:'zhihu-photo',integrityVersion:1,title:'图文',html:'<p>原稿</p><img src="marker">',
+    images:[{marker:'marker',source:'data:image/png;base64,AA=='}]}
+  return {article,store,opened,modes,tabs,redirect:url=>{redirect=url},fail:message=>{writeError=message},receipt:url=>{receipt=url}}
+}
+
+test('Zhihu rechecks the original editor after a partial paste without a new write or local images',async t=>{
+  const writer=zhihuWriter(t)
+  const {article,store,opened,modes,tabs}=writer
+  const origin='http://localhost:5176'
+  const error='平台已接收部分内容，正文第 91 字起不符（P → FIGCAPTION，差异区间 2041 → 2437 字），请核对草稿箱'
+  let receive
+  const noop={addListener(){}}
+  Object.assign(chrome.tabs,{onRemoved:noop,onUpdated:noop})
+  chrome.windows={onRemoved:noop}
+  chrome.runtime={onMessage:noop,onConnectExternal:noop,onMessageExternal:{addListener:fn=>{receive=fn}}}
+  await import('../extension/worker.js?zhihuReadback')
+  const send=(type,params=article)=>new Promise(resolve=>receive({...params,type},{origin,frameId:0},resolve))
+  const run=async params=>{
+    assert.deepEqual(await send('deliveryStart',params),{accepted:true})
+    for(let i=0;i<20;i++){
+      const {result}=await send('deliveryStatus')
+      if(result)return result
+      await new Promise(resolve=>setImmediate(resolve))
+    }
+    assert.fail('No terminal receipt')
+  }
+  writer.fail(error)
+  assert.deepEqual(await run(article),{error,canCheckZhihu:true})
+  assert.equal(store['editor:zhihu:zhihu-photo'],zhihuUrl)
+  delete store['editor:zhihu:zhihu-photo']
+  assert.deepEqual((await send('deliveryStatus')).result,{error,canCheckZhihu:false})
+  store['editor:zhihu:zhihu-photo']=zhihuUrl
+  const check={...article,verifyOnly:true,images:[{marker:'marker',source:''}]}
+  const verified=await run(check)
+  assert.equal(verified.url,zhihuUrl)
+  assert.equal(verified.integrity.images,'positions')
+  assert.deepEqual(opened,['https://zhuanlan.zhihu.com/write',zhihuUrl])
+  assert.deepEqual(modes,['write','verify'])
+  assert.equal(tabs.size,0)
+})
+
+test('Zhihu never records an unrelated origin as a recoverable editor after paste',async t=>{
+  const writer=zhihuWriter(t)
+  writer.fail('平台已接收部分内容，请核对草稿箱')
+  writer.receipt('https://example.org/p/34567/edit')
+  await assert.rejects(socialDraft(writer.article,()=>{}),/核对草稿箱/)
+  assert.equal(writer.store['editor:zhihu:zhihu-photo'],undefined)
+  await assert.rejects(socialDraft({...writer.article,verifyOnly:true},()=>{}),/地址/)
+  assert.deepEqual(writer.opened,['https://zhuanlan.zhihu.com/write'])
+})
+
+test('Zhihu verifies a fresh draft on a second page and keeps subsequent retries read-only',async t=>{
+  const {article,opened,modes}=zhihuWriter(t)
+  assert.deepEqual(await socialDraft(article,()=>{}),{url:zhihuUrl})
+  assert.deepEqual(await socialDraft({...article,confirmedNoDraft:true},()=>{}),{url:zhihuUrl})
+  assert.deepEqual(opened,['https://zhuanlan.zhihu.com/write',zhihuUrl,zhihuUrl])
+  assert.deepEqual(modes,['write','verify','verify'])
+})
+
+test('Zhihu refuses missing, unrelated and redirected editor addresses on readback',async t=>{
+  const {article,store,opened,modes,redirect}=zhihuWriter(t)
+  const check=()=>socialDraft({...article,verifyOnly:true},()=>{})
+  await assert.rejects(check(),/地址/)
+  store['editor:zhihu:zhihu-photo']='https://example.org/p/34567/edit'
+  await assert.rejects(check(),/地址/)
+  assert.deepEqual(opened,[])
+  delete store['editor:zhihu:zhihu-photo']
+  store['draft:zhihu:zhihu-photo']='34567'
+  redirect(zhihuUrl.replace('34567','99999'))
+  await assert.rejects(check(),/指定草稿/)
+  assert.deepEqual(modes,[])
+  assert.equal(store['editor:zhihu:zhihu-photo'],undefined)
+  redirect(null)
+  assert.deepEqual(await check(),{url:zhihuUrl})
+  assert.deepEqual(modes,['verify'])
+})
+
 test('InfoQ readback uses one existing draft and no source files',async t=>{
   const url='https://xie.infoq.cn/draft/33'
   const store={'editor:infoq:old':url}

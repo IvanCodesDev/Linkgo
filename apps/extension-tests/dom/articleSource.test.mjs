@@ -4046,6 +4046,33 @@ test('resume and readback batches respect their visible scope and cannot pull in
   assert.deepEqual(after.x,task.x)
 })
 
+test('Zhihu check reopens a recorded draft without reading expired files or sending again',async t=>{
+  const messages=mockDeliveryWindow(t)
+  const url='https://zhuanlan.zhihu.com/p/34567/edit'
+  const error='平台已接收部分内容，正文第 91 字起不符（P → FIGCAPTION，差异区间 2041 → 2437 字），请核对草稿箱'
+  const task={id:'zhihu-caption',created:1,article:{id:'a',title:'图文',body:'<p>原稿</p><img src="'+local+'">',targets:['zhihu']},
+    zhihu:{state:'error',message:error}}
+  await saveTask(task)
+  let canCheckZhihu=false
+  window.chrome.runtime.sendMessage=(id,m,reply)=>{
+    if(m.type==='capabilities')return reply({platforms:['zhihu'],deliveryJobs:true,quietDelivery:true})
+    messages.push(m)
+    if(m.type==='deliveryStatus')return reply({result:messages.some(item=>item.type==='deliveryStart')?{url}:{error,canCheckZhihu}})
+    reply({accepted:true})
+  }
+  await assert.rejects(recoverDelivery(task,'zhihu'),/草稿地址/)
+  assert.equal((await readTasks(task.id))[0].zhihu.message,error)
+  assert.ok(messages.every(m=>m.type==='deliveryStatus'))
+  canCheckZhihu=true
+  await recoverDelivery(task,'zhihu')
+  const checks=messages.filter(m=>m.type==='deliveryStart')
+  assert.equal(checks.length,1)
+  assert.equal(checks[0].verifyOnly,true)
+  assert.equal(checks[0].confirmedNoDraft,false)
+  assert.equal(checks[0].images[0].source,'')
+  assert.equal((await readTasks(task.id))[0].zhihu.url,url)
+})
+
 test('XHS checks an older task-bound receipt after a refused retry without re-uploading',async t=>{
   const messages=mockDeliveryWindow(t)
   const task={id:'xhs-interrupted',created:1,article:{id:'a',title:'原测试稿',body:'<p>原稿</p>',targets:['xiaohongshu']},

@@ -8,13 +8,13 @@
 <p align="center">内置 Markdown 编辑器的浏览器扩展，无需启动本地服务。<br>直接写稿或导入文章，按平台微调标题、简介与封面，一键同步至 35 个平台的草稿箱、云文档或本地笔记。</p>
 
 <p align="center">
-  <a href="https://github.com/IvanCodesDev/Linkgo/releases"><img src="https://img.shields.io/badge/LinkGo-1.1%20Beta-FF6146?style=flat-square" alt="LinkGo 1.1 Beta"></a>
+  <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.1.1-beta"><img src="https://img.shields.io/badge/LinkGo-1.1.1%20Beta-FF6146?style=flat-square" alt="LinkGo 1.1.1 Beta"></a>
   <a href="https://ivancodesdev.github.io/Linkgo/install/"><img src="https://img.shields.io/badge/Browser-Chrome%20%7C%20Edge-2684C7?style=flat-square" alt="Chrome 和 Edge"></a>
   <a href="https://ivancodesdev.github.io/Linkgo/docs/editor/"><img src="https://img.shields.io/badge/Editor-Markdown-287E72?style=flat-square&amp;logo=markdown&amp;logoColor=white" alt="Markdown 编辑器"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/IvanCodesDev/Linkgo/raw/refs/heads/main/apps/website/downloads/linkgo-extension.zip"><strong>下载浏览器扩展</strong></a> ·
+  <a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.1.1-beta/linkgo-extension.zip"><strong>下载浏览器扩展</strong></a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/">项目官网</a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/docs/"><strong>使用手册</strong></a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/platforms/">支持平台</a> ·
@@ -28,7 +28,7 @@
 
 ## 快速开始
 
-1. **安装扩展**　[下载扩展](https://github.com/IvanCodesDev/Linkgo/raw/refs/heads/main/apps/website/downloads/linkgo-extension.zip)并解压，在 Chrome 或 Edge 中开启开发者模式，加载包含 `manifest.json` 的目录。
+1. **安装扩展**　[下载扩展](https://github.com/IvanCodesDev/Linkgo/releases/download/v1.1.1-beta/linkgo-extension.zip)并解压，在 Chrome 或 Edge 中开启开发者模式，加载包含 `manifest.json` 的目录。已安装的用户请按[更新说明](https://ivancodesdev.github.io/Linkgo/install/#update)保留原稿。
 2. **导入文章**　点击工具栏的 LinkGo 打开编辑器，直接写稿，或点击「导入」后拖入上方示例 ZIP（无需解压）。也可以在 CSDN 原文页点击 LinkGo，选择「导入到文章编辑器」。
 3. **检查并分发**　核对配图、勾选目标平台，点击「分发前检查」预览各平台的标题与格式。仅试用示例时，点「返回编辑」即可。
 

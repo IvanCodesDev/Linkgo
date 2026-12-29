@@ -296,10 +296,13 @@ export async function recoverDelivery(task:LocalTask,platform:Target,openOnly=fa
   try{
     const receipt=await checkReceipt(task,platform)
     if(!receipt&&platform==='zhihu'&&task.zhihu?.state==='error')throw new Error('当前没有可核对的知乎分发回执，已保留上次结果')
+    if(platform==='zhihu'&&receipt?.error&&receipt.canCheckZhihu===false&&canVerifyResult(platform,previous))
+      throw new Error('未找到这篇文章的知乎草稿地址，请在知乎草稿箱中核对正文和配图')
     if(usesBodyDigest(platform)&&requiresDraftId(previous)&&(!receipt||receipt.error&&!receipt.hasDraftId))
       throw new Error('扩展未找到原稿编号记录，请在原浏览器核对。已保留原稿状态')
     const verifyByDigest=usesBodyDigest(platform)&&receipt?.hasDraftId
-    if((verifyByDigest||['dingtalk','tencentdocs','sohu','netease','microsoft','yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','juejin','xiaohongshu','infoq','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform))&&(!receipt||receipt.error||platform==='baijiahao'&&receipt.verificationWarning)&&task.article.targets.includes(platform)){
+    const verifyZhihu=platform==='zhihu'&&receipt?.canCheckZhihu===true
+    if((verifyByDigest||verifyZhihu||['dingtalk','tencentdocs','sohu','netease','microsoft','yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','juejin','xiaohongshu','infoq','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform))&&(!receipt||receipt.error||platform==='baijiahao'&&receipt.verificationWarning)&&task.article.targets.includes(platform)){
       const hint=candidateId??receipt?.candidateId
       return await deliver({...task},platform,{mode:'verify',openOnly,...(receipt?.hasDraftId?{requireDraftId:true}:
         hint!==undefined?{candidateId:hint,waitForCandidate}:{})})
@@ -653,7 +656,7 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
       prepareContent(article,platform,preparedBody,{verifyOnly,digestOnly:digestOnly&&!preparedBody,compactTables:task.pipeTables?.[platform],zhihuCover:extension.zhihuCover})
     let prepared=0
     const readSavedImages=verifyOnly&&(platform==='infoq'?extension.infoqReadback:platform==='xiaohongshu'?extension.redReadback:
-      ['dingtalk','tencentdocs','sohu','netease','microsoft','yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform))
+      ['dingtalk','tencentdocs','sohu','netease','microsoft','yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','zhihu','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform))
     const images=digestOnly?[]:await preparePictures(markers,async ([src,marker])=>{
       if(verifyOnly&&platform==='juejin'){
         if(requireDraftId)return {marker,source:''}

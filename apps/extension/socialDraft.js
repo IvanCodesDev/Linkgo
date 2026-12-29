@@ -7,14 +7,25 @@ import {saveLongArticle} from './saveLongArticle.js'
 const infoq = 'https://xie.infoq.cn'
 const draftbox=infoq+'/draftbox'
 const zhihu = 'https://zhuanlan.zhihu.com'
+const zhihuEditor=/^https:\/\/zhuanlan\.zhihu\.com\/p\/[1-9]\d*\/edit\/?$/
 const redEditor = 'https://creator.xiaohongshu.com/publish/publish?from=menu&target=article'
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+// A failed paste can already have a remote draft. Only the address saved for
+// this task (or its legacy numeric ID) can be used to check it again.
+export async function savedZhihuEditor(taskId){
+  const key='editor:zhihu:'+taskId,legacy='draft:zhihu:'+taskId
+  const row=await chrome.storage.local.get([key,legacy])
+  const url=row[key]||(/^[1-9]\d*$/.test(row[legacy])?zhihu+'/p/'+row[legacy]+'/edit':'')
+  if(url&&!zhihuEditor.test(url))throw new Error('知乎原稿地址无效，请核对草稿箱')
+  return url
+}
 
 async function prepare(article,report) {
   let html=article.html
   // Readback compares structure and decodes the saved draft's images.
   // The source markers retain their positions even after local files expire.
-  if(['infoq','xiaohongshu'].includes(article.platform)&&article.verifyOnly&&!article.repair)return html
+  if(['infoq','xiaohongshu','zhihu'].includes(article.platform)&&article.verifyOnly&&!article.repair)return html
   const embedded=article.images.filter(image=>html.includes(image.marker))
   for(const [i,image] of embedded.entries()){
     report(35+Math.floor(40*i/embedded.length),'准备正文图片 '+(i+1)+'/'+embedded.length)
@@ -74,11 +85,14 @@ async function pageCall(tab, url, func, args) {
     const dest=new URL(current.url)
     if (/^\/(?:login|signin)(?:\/|$)/.test(dest.pathname)||dest.hostname==='account.geekbang.org')throw new Error('请在当前浏览器登录目标平台')
     if(dest.origin!==expected.origin)throw new Error('平台没有返回指定站点的写作页')
-    if (dest.pathname!==expected.pathname && !(expected.origin===zhihu&&expected.pathname==='/write'&&/^\/p\/\d+\/edit$/.test(dest.pathname)))throw new Error('平台未打开指定编辑页')
+    if (dest.pathname!==expected.pathname && !(expected.origin===zhihu&&zhihuEditor.test(dest.origin+dest.pathname)&&
+      (expected.pathname==='/write'||expected.pathname.replace(/\/$/,'')===dest.pathname.replace(/\/$/,''))))throw new Error('平台未打开指定编辑页')
     const [response] = await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func,args})
     if(expected.origin===zhihu && func===editRich && (response?.result?.error || args[1]==='write')){
       const [check]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:zhihuSaveReceipt})
       if(check?.result?.error)throw new Error(check.result.error)
+      if(args[1]==='write'&&response?.result?.pasted&&response.result.error&&zhihuEditor.test(check?.result?.url))
+        throw Object.assign(new Error(response.result.error),{draftUrl:check.result.url})
     }
     if (!response?.result || response.result.error) throw new Error(response?.result?.error || '未收到编辑器确认')
     return response.result
@@ -119,9 +133,12 @@ export async function editRich(platform, mode, title, html, wantedId) {
     // Use that UI and read the document back, including on retries of an older task.
     const source=new DOMParser().parseFromString(html,'text/html').body
     const info=platform==='infoq'
+    const isZhihu=platform==='zhihu'
     function checkDraft(){
       if(info&&wantedId?.url&&location.origin+location.pathname!==wantedId.url)
         throw new Error('InfoQ 草稿地址已变化，已停止操作')
+      if(isZhihu&&wantedId?.url&&(location.origin+location.pathname).replace(/\/$/,'')!==wantedId.url.replace(/\/$/,''))
+        throw new Error('知乎草稿地址已变化，已停止操作，请核对草稿箱')
     }
     checkDraft()
     const headingTags='h1,h2,h3,h4,h5,h6'
@@ -202,11 +219,32 @@ export async function editRich(platform, mode, title, html, wantedId) {
       for(const node of copy.querySelectorAll('button,[role=button],[role=status],.code-toolbar,.code-block-header,.CodeMirror-gutters,.ProseMirror-widget'))node.remove()
       return copy
     }
+    // Zhihu renders the empty caption prompt as real text in Draft.js. Only
+    // exclude that exact UI string on a photo, never an authored caption.
+    const captionHint=/^添加图片注释[，,]不超过140字[（(]可选[）)]$/
+    function photoCaption(img){
+      const figure=img.closest('figure')||img.closest('[data-block=true]')
+      const caption=figure?.querySelector('figcaption')||img.nextElementSibling
+      if(caption?.matches('figcaption'))return caption
+    }
+    const originalCaptions=isZhihu?picturesIn(source).map(img=>normalize(photoCaption(img)?.textContent||'')):[]
+    function zhihuDocument(el){
+      if(el===source||!el.querySelector('figcaption'))return el
+      // Keep cloned images in the parsed document, away from the live page.
+      const copy=source.ownerDocument.importNode(el,true)
+      for(const [i,img] of picturesIn(copy).entries()){
+        const caption=photoCaption(img)
+        if(!caption||caption.querySelector('img,pre,code,a,'+headingTags))continue
+        const text=content(caption)
+        if(captionHint.test(text)&&originalCaptions[i]!==text)caption.remove()
+      }
+      return copy
+    }
     const cleanCode=value=>value.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').replace(/\n$/,'')
-    const positional=red&&(!wantedId?.hash||wantedId.hash.startsWith('v2:'))
+    const positional=isZhihu||red&&(!wantedId?.hash||wantedId.hash.startsWith('v2:'))
     const signature=el=>{
       if(!info&&!positional)return [content(el),...Array.from(el.querySelectorAll(headingTags+',pre,'+imageSelector),n=>n.tagName)].join('|')
-      const copy=info?infoDocument(el):el.cloneNode(true)
+      const copy=info?infoDocument(el):isZhihu?zhihuDocument(el):el.cloneNode(true)
       if(red)for(const control of copy.querySelectorAll(controls))control.remove()
       const parts=[content(copy)]
       const walker=document.createTreeWalker(copy,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT)
@@ -580,7 +618,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
     const visitAfter=Date.now()+1200
     const matches=async()=>{
       checkDraft()
-      if(info&&mode==='verify'&&(!visible(editor)||!visible(input))){
+      if((info||isZhihu)&&mode==='verify'&&(!visible(editor)||!visible(input))){
         const current=fields()
         if(!current)return false
         ;({editor,input}=current)
@@ -599,7 +637,10 @@ export async function editRich(platform, mode, title, html, wantedId) {
     }
     function mismatch(el){
       const live=el
+      if(isZhihu&&(!visible(input)||!visible(el)))return '编辑器仍在重载'
+      if(isZhihu&&input.value!==title)return '文章标题不符'
       if(info)el=infoDocument(el)
+      if(isZhihu)el=zhihuDocument(el)
       const count=q=>[el.querySelectorAll(q).length,source.querySelectorAll(q).length]
       // Only offer image-only recovery if the rest of the document matches.
       // A missing paragraph or heading cannot be fixed by adding images.
@@ -643,7 +684,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
         if(info&&!actualPictures&&!suffixMatches(live,0))return '原稿标题、代码或段落位置已变化，未补图'
         return '图片数量不符（'+actualPictures+'/'+expectedPictures+'）'
       }
-      if(info){
+      if(info||isZhihu){
         const code=source.querySelectorAll('pre')
         if([...el.querySelectorAll('pre')].some((n,i)=>cleanCode(n.textContent)!==cleanCode(code[i].textContent)))return '代码块内容或缩进不符'
         const before=JSON.parse(expected).slice(1),after=JSON.parse(signature(live)).slice(1)
@@ -656,6 +697,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
           if(text!==value)return '第 '+(i+1)+' 处'+name+'内容不符'
         }
         const images=picturesIn(live)
+        if(isZhihu)return '配图地址尚未就绪'
         if(images.some(img=>!visibleImage(img)))return '配图尚未载入（'+images.filter(visibleImage).length+'/'+images.length+'）'
         if(lastDecoded!==undefined&&lastDecoded!==images.length)return '图片解码未完成（'+lastDecoded+'/'+images.length+'）'
         return '编辑器内容尚未稳定'
@@ -1128,7 +1170,7 @@ export async function editRich(platform, mode, title, html, wantedId) {
         }
       }
     }
-    if (!await until(matches,info?30000:15000)) return {error:'平台已接收部分内容，'+mismatch(editor)+'，请核对草稿箱'}
+    if (!await until(matches,info?30000:15000)) return {error:'平台已接收部分内容，'+mismatch(editor)+'，请核对草稿箱',...(isZhihu?{pasted:true}:{})}
     if (!red) {
       editor.blur()
       checkDraft()
@@ -1160,10 +1202,12 @@ function zhihuSaveReceipt(){
   const latest=attempts.at(-1)
   if(latest?.responseStatus===401)return {error:'请登录知乎后继续分发'}
   if(latest?.responseStatus>=400)return {error:'知乎编辑器保存草稿失败（HTTP '+latest.responseStatus+'）'}
+  if(/^\/p\/[1-9]\d*\/edit\/?$/.test(location.pathname))return {url:location.origin+location.pathname}
   const ids=new Set(attempts.filter(entry=>!entry.responseStatus||entry.responseStatus>=200&&entry.responseStatus<300)
     .map(entry=>new URL(entry.name).pathname.match(/\/articles\/(?:drafts\/(\d+)|(\d+)\/draft)\/?$/))
     .filter(Boolean).map(match=>match[1]||match[2]))
   if(ids.size===1)return {url:location.origin+'/p/'+[...ids][0]+'/edit'}
+  if(ids.size>1)return {}
   const href=[...document.querySelectorAll('link[rel=canonical],a[rel=canonical]')].map(el=>el.href).find(value=>/^https:\/\/zhuanlan\.zhihu\.com\/p\/\d+\/edit\/?$/.test(value))
   return href?{url:href}:{}
 }
@@ -1271,11 +1315,13 @@ export async function socialDraft(article,report) {
 async function socialAttempt(article,report,checkpoint) {
   if(article.repair&&(article.verifyOnly||article.confirmedNoDraft||article.openOnly||!['infoq','xiaohongshu'].includes(article.platform)))
     throw new Error('只能修复已存在的指定草稿')
-  if(article.platform==='zhihu'){
+  const isZhihu=article.platform==='zhihu'
+  if(isZhihu){
     const requirement=await openZhihuRequirement()
     if(requirement)throw new Error(requirement)
   }
-  const html=await prepare(article,report)
+  const savedZhihu=isZhihu&&await savedZhihuEditor(article.taskId)
+  const html=savedZhihu?article.html:await prepare(article,report)
   if(article.platform==='xiaohongshu'){
     report(81,'打开小红书长文编辑器')
     const key='red-editor:'+article.taskId
@@ -1328,10 +1374,13 @@ async function socialAttempt(article,report,checkpoint) {
   const isInfoq=article.platform==='infoq'
   const key='editor:'+article.platform+':'+article.taskId
   const oldKey='draft:'+article.platform+':'+article.taskId
-  const previous=await chrome.storage.local.get([key,oldKey])
-  const oldId=String(previous[oldKey]??'')
-  const stored=previous[key]||(/^[1-9]\d*$/.test(oldId)?(isInfoq?infoq+'/draft/'+oldId:zhihu+'/p/'+oldId+'/edit'):'')
-  const pattern=isInfoq?/^https:\/\/xie\.infoq\.cn\/draft\/\d+\/?$/:/^https:\/\/zhuanlan\.zhihu\.com\/p\/\d+\/edit\/?$/
+  let stored=savedZhihu
+  if(isInfoq){
+    const previous=await chrome.storage.local.get([key,oldKey])
+    const oldId=String(previous[oldKey]??'')
+    stored=previous[key]||(/^[1-9]\d*$/.test(oldId)?infoq+'/draft/'+oldId:'')
+  }
+  const pattern=isInfoq?/^https:\/\/xie\.infoq\.cn\/draft\/\d+\/?$/:zhihuEditor
   const entry=stored&&pattern.test(stored)?stored:isInfoq?draftbox:zhihu+'/write'
   if(checkpoint.url&&entry!==checkpoint.url)throw new Error('InfoQ 原稿地址已变化，未补图，请核对草稿箱')
   if((article.verifyOnly||article.repair)&&!pattern.test(entry))throw new Error('尚无可核对的编辑地址，请查看平台草稿箱')
@@ -1368,6 +1417,12 @@ async function socialAttempt(article,report,checkpoint) {
     }
     const page=await editorUrl(true)
     if(isInfoq&&stored&&page!==stored)throw new Error('InfoQ 未打开指定草稿，请核对草稿箱')
+    if(savedZhihu){
+      if(page.replace(/\/$/,'')!==savedZhihu.replace(/\/$/,''))throw new Error('知乎未打开指定草稿，请核对草稿箱')
+      report(94,'核对已保存的知乎稿件')
+      await pageCall(tab,page,editRich,['zhihu','verify',article.title,html,{url:page}])
+      return {url:page,...await checkExcerpt(tab,page,article.title,article.excerpt)}
+    }
     if(pattern.test(page))await chrome.storage.local.set({[key]:page})
     report(84,article.repair?article.imagesOnly?'核对原稿并补齐配图':'核对原稿并修复标题':article.verifyOnly?'核对原稿':'写入标题和正文')
     const content=isInfoq?await pageCall(tab,page,prepareToutiaoHtml,[html,'infoq']):html
@@ -1401,16 +1456,23 @@ async function socialAttempt(article,report,checkpoint) {
         throw error
       }
     }
-    else if(!article.verifyOnly)await pageCall(tab,page,editRich,[article.platform,'write',article.title,content,''])
+    else if(!article.verifyOnly){
+      try{await pageCall(tab,page,editRich,['zhihu','write',article.title,content,pattern.test(page)?{url:page}:''])}
+      catch(error){
+        if(!pattern.test(page)&&error.draftUrl)await chrome.storage.local.set({[key]:error.draftUrl})
+        throw error
+      }
+    }
     const url=await editorUrl(false)
     if(isInfoq&&page!==url)throw new Error('InfoQ 草稿编号已改变，请核对草稿箱')
+    if(isZhihu&&pattern.test(page)&&page.replace(/\/$/,'')!==url.replace(/\/$/,''))throw new Error('知乎草稿编号已改变，请核对草稿箱')
     await chrome.storage.local.set({[key]:url})
     report(94,'重开并核对已保存的稿件')
     for(let i=0;i<3;i++){
       await wait(1800)
       try{
         return await withDraftTab(url,async check=>{
-          await pageCall(check,url,editRich,[article.platform,'verify',article.title,content,isInfoq?{url}:''])
+          await pageCall(check,url,editRich,[article.platform,'verify',article.title,content,{url}])
           return {url,...await checkExcerpt(check,url,article.title,article.excerpt)}
         })
       }catch(error){if(i===2)throw error}

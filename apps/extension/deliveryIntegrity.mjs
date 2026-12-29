@@ -127,7 +127,7 @@ export function articleReceipt(message,response){
     case 'xiaohongshu':
       checks={title:'match',body:'text',images:'loaded'};break
     case 'zhihu':
-      checks={title:'match',body:'text',images:'count',code:'count'};break
+      checks={title:'match',body:'text',images:'positions',code:'text'};break
     case 'douyin':case 'x':case 'netease':case 'sohu':
       checks={title:'match',body:'text',images:'positions'};break
     case 'weibo':case 'bilibili':

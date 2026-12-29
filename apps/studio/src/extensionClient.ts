@@ -1,7 +1,8 @@
 import type {CapturedArticle} from './sourceArticle'
 import type {DeliveryProgress} from './deliveryProgress'
+import extensionPackage from '../../extension/manifest.json' with {type:'json'}
 
-export type Reply = {beforeSaveAttempt?:string,integrity?:unknown,reviewPlatforms?:string[],reason?:string,accountPlatforms?:string[],status?:'in'|'out'|'expired'|'unknown',boards?:string[],loginChecks?:string[],loginRequired?:boolean,candidateId?:string,hasDraftId?:boolean,cataloged?:boolean,version?:string,imageBackoff?:boolean,articleExcerpt?:boolean,excerptMismatch?:boolean,excerptMatches?:boolean,excerptLimited?:boolean,infoqReadback?:boolean,redReadback?:boolean,infoqImageRepair?:boolean,socialRepair?:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,notionOutline?:boolean,canResumeYuque?:boolean,verificationWarning?:string,baijiahaoHint?:boolean,baijiahaoReadback?:boolean,lookupOnly?:boolean,waitForEditor?:boolean,deliveryJobs?:boolean,zhihuCover?:boolean,coverPlacement?:"native"|"firstImage",data?:string,mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:Reply,unknown?:boolean}
+export type Reply = {beforeSaveAttempt?:string,integrity?:unknown,reviewPlatforms?:string[],reason?:string,accountPlatforms?:string[],status?:'in'|'out'|'expired'|'unknown',boards?:string[],loginChecks?:string[],loginRequired?:boolean,candidateId?:string,hasDraftId?:boolean,cataloged?:boolean,version?:string,imageBackoff?:boolean,articleExcerpt?:boolean,excerptMismatch?:boolean,excerptMatches?:boolean,excerptLimited?:boolean,infoqReadback?:boolean,redReadback?:boolean,infoqImageRepair?:boolean,socialRepair?:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,notionOutline?:boolean,canResumeYuque?:boolean,canCheckZhihu?:boolean,verificationWarning?:string,baijiahaoHint?:boolean,baijiahaoReadback?:boolean,lookupOnly?:boolean,waitForEditor?:boolean,deliveryJobs?:boolean,zhihuCover?:boolean,coverPlacement?:"native"|"firstImage",data?:string,mediaId?:string,platforms?:string[],quietDelivery?:boolean,backgroundDelivery?:boolean,progressStream?:boolean,wechatJobs?:boolean,wechatEditor?:boolean,wechatPageSave?:boolean,opened?:boolean,url?:string,error?:string,progress?:DeliveryProgress,result?:Reply,unknown?:boolean}
 type StreamMessage={progress?:DeliveryProgress,result?:Reply}
 type ExtensionPort={
   postMessage:(message:unknown)=>void
@@ -19,8 +20,8 @@ export const extensionId='egkcbefkcbmbenjgccnggaadcpfejplj'
 export function bundledStudio(){
   return globalThis.location?.origin==='chrome-extension://'+extensionId&&location.pathname==='/index.html'
 }
-export const extensionDownload=globalThis.location?.protocol==='chrome-extension:'?
-  'https://ivancodesdev.github.io/Linkgo/downloads/linkgo-extension.zip':'/downloads/linkgo-extension.zip'
+const downloadRoot=globalThis.location?.protocol==='chrome-extension:'?'https://ivancodesdev.github.io/Linkgo':''
+export const extensionDownload=downloadRoot+'/downloads/linkgo-extension.zip?v='+extensionPackage.version
 export function isStudioPage(){
   return window.top===window&&(['http://127.0.0.1:5176','http://localhost:5176'].includes(location.origin)||
     bundledStudio())

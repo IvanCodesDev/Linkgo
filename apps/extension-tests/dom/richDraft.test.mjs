@@ -34,6 +34,83 @@ function fixture(t,site){
   return {w,editor,call}
 }
 
+const zhihuUrl='https://zhuanlan.zhihu.com/p/678901/edit'
+const zhihuPrompt='添加图片注释，不超过 140 字（可选）'
+function zhihuForm(t){
+  const {w,editor,call}=fixture(t,zhihuUrl)
+  editor.className='public-DraftEditor-content'
+  const input=w.document.querySelector('input')
+  const verify=(html,url=zhihuUrl)=>call(editRich,'zhihu','verify',title,html,{url})
+  return {w,editor,input,call,verify}
+}
+
+test('Zhihu paste and reopened draft exclude 22 empty image hints from the 91st character on',async t=>{
+  const {w,editor,input,call,verify}=zhihuForm(t)
+  input.value=''
+  const html='<p>'+'甲'.repeat(90)+'</p>'+Array.from({length:22},(_,i)=>
+    '<p><img src="https://example.org/'+i+'.png"></p>'+
+    (i===21?'':'<p>'+'乙'.repeat(i?97:101)+'</p>')).join('')+'<p>末段</p>'
+  w.DataTransfer=class{setData(k,v){this[k]=v}}
+  w.ClipboardEvent=class extends w.Event{constructor(type,p){super(type,p);this.clipboardData=p.clipboardData}}
+  let pastes=0
+  editor.addEventListener('paste',event=>{
+    pastes++
+    editor.innerHTML=event.clipboardData['text/html'].replace(/<p>(<img [^>]+>)<\/p>/g,
+      '<figure>$1<figcaption>'+zhihuPrompt+'</figcaption></figure>')
+  })
+  const written=await call(editRich,'zhihu','write',title,html,'')
+  assert.equal(written.ok,true,written.error)
+  assert.equal(editor.querySelectorAll('figcaption').length,22)
+  editor.querySelector('figcaption').innerHTML='<span>\u200b'+zhihuPrompt+'</span>'
+  const before=editor.innerHTML
+  const checked=await verify(html)
+  assert.equal(checked.ok,true,checked.error)
+  assert.equal(editor.innerHTML,before)
+  assert.equal(pastes,1)
+})
+
+test('Zhihu detects real article changes even beside an empty caption control',async t=>{
+  const {editor,verify,input}=zhihuForm(t)
+  const image='<img src="https://example.org/picture.png">'
+  const fig=text=>'<figure>'+image+'<figcaption>'+text+'</figcaption></figure>'
+  const html='<p>原文</p>'+image+'<p>下一段</p>'
+  editor.innerHTML=html.replace(image,fig(zhihuPrompt)).replace('下一段','下段')
+  assert.match((await verify(html)).error,/正文第 4 字起不符/)
+  editor.innerHTML=html.replace(image,fig('作者写的图注'))
+  assert.match((await verify(html)).error,/正文第 3 字起不符/)
+  assert.equal((await verify(editor.innerHTML)).ok,true)
+  editor.innerHTML=html.replace(image,fig(zhihuPrompt))+'<p>'+zhihuPrompt+'</p>'
+  assert.equal((await verify(html+'<p>'+zhihuPrompt+'</p>')).ok,true)
+  assert.match((await verify(html)).error,/正文第 6 字起不符/)
+  editor.innerHTML=html.replace(image,'')
+  assert.match((await verify(html)).error,/图片数量不符/)
+  editor.innerHTML+=fig(zhihuPrompt)
+  assert.match((await verify(html)).error,/图片位置不符/)
+  editor.innerHTML=html.replace('https://example.org/','blob:')
+  assert.ok((await verify(html)).error)
+  editor.innerHTML=html
+  assert.match((await verify(html,zhihuUrl.replace('678901','111111'))).error,/草稿地址/)
+  input.value='同一账号的另一篇文章'
+  assert.match((await verify(html)).error,/标题不符/)
+})
+
+test('Zhihu only normalizes a complete hint tied to its photo, including wrapped Draft.js photos',async t=>{
+  const {editor,verify}=zhihuForm(t)
+  const img='<img src="https://example.org/photo.png">'
+  const hint='<figcaption>'+zhihuPrompt+'</figcaption>'
+  const body='<h2>图解</h2>'+img+'<p>结尾</p>'
+  editor.innerHTML=body.replace(img,'<div data-block="true"><div>'+img+'</div>'+hint+'</div>')
+  assert.equal((await verify(body)).ok,true)
+  editor.innerHTML=body.replace(img,'<figure>'+img+hint+'</figure>')
+  assert.equal((await verify(editor.innerHTML)).ok,true)
+  editor.innerHTML=body+hint
+  assert.match((await verify(body)).error,/正文第 5 字起不符/)
+  editor.innerHTML=body.replace(img,'<figure>'+img+hint.replace('（可选）','（可选）这是原图')+'</figure>')
+  assert.match((await verify(body)).error,/正文第 3 字起不符/)
+  editor.innerHTML=body.replace(img,'<figure>'+img+hint+'</figure>')+'<pre>  return 1</pre>'
+  assert.match((await verify(body+'<pre>return 1</pre>')).error,/缩进不符/)
+})
+
 test('Baijiahao draft cards resolve only local editor links next to an exact title',t=>{
   const {w,call}=fixture(t,'https://baijiahao.baidu.com/')
   w.document.body.innerHTML='<a href="/builder/draft">草稿箱 (2)</a>'+

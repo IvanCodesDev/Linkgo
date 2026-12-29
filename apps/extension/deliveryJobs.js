@@ -199,7 +199,8 @@ export async function startDelivery(message, origin, deliver, context={}) {
     const searchable=interruptedLookup||['tencent','juejin','volcengine'].includes(message.platform)||searchBjh
     if(searchable&&!storedReceiptId&&message.receiptId)message={...message,receiptId:undefined}
     const verifyReceipt=message.verifyOnly&&tracksDraftId(message.platform)&&(!searchable||!!storedReceiptId)
-    const readOnly = verifyReceipt || message.verifyOnly && (searchable||['oschina','douyin','x','xiaohongshu','infoq','51cto'].includes(message.platform))
+    if(message.platform==='zhihu'&&message.verifyOnly&&!saved)throw new Error('未找到这次知乎分发记录，请在原浏览器核对草稿箱')
+    const readOnly = verifyReceipt || message.verifyOnly && (searchable||['oschina','douyin','x','xiaohongshu','infoq','zhihu','51cto'].includes(message.platform))
     if (verifyReceipt||resumeYuque||resumeReddit) {
       // Older completed receipts kept only the exact editor URL.
       const storedId=prior?.url.match(/^https:\/\/baijiahao\.baidu\.com\/builder\/rc\/edit\?type=news&article_id=([1-9]\d{0,24})$/)?.[1]

@@ -899,7 +899,7 @@ test('a failed writer identifies an old installed extension without blocking rea
   const hint=()=>document.querySelector('.extension-help')
   await t.waitFor(()=>assert.ok(hint()?.textContent.includes('0.6.9')))
   assert.ok(hint().textContent.includes(display??current))
-  assert.equal(hint().querySelector('a').getAttribute('href'),'/downloads/linkgo-extension.zip')
+  assert.equal(hint().querySelector('a').getAttribute('href'),'/downloads/linkgo-extension.zip?v='+current)
   assert.ok([...document.querySelectorAll('button')].some(el=>el.textContent==='核对分发结果'&&!el.disabled))
   for(const next of [current,'0.6.9','99.0','0.6.9','unknown']){
     const count=calls.length

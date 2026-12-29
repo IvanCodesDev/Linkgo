@@ -7,7 +7,7 @@ import {ImageBackoff} from './imageMetadata.mjs'
 import {openLinkedDraft} from './openLinkedDraft.js'
 import {wechatDraft,openWechatEditor} from './wechat.js'
 import {startWechatJob,wechatJobStatus} from './wechatJobs.js'
-import {socialDraft,openRedDraft,openZhihuRequirement} from './socialDraft.js'
+import {socialDraft,openRedDraft,openZhihuRequirement,savedZhihuEditor} from './socialDraft.js'
 import {communityDraft} from './communityDraft.js'
 import {onCtoPageLoaded,clearCtoWindow} from './ctoWait.js'
 import {distributeJuejin} from './juejinUpload.js'
@@ -251,6 +251,10 @@ function studioMessage(message,sender,reply){
         if(message.platform==='zhihu'&&(status.unknown||status.result?.error)){
           const error=await openZhihuRequirement()
           if(error)return {result:{error}}
+          if(status.result?.error){
+            const canCheckZhihu=!!await savedZhihuEditor(message.taskId).catch(()=>null)
+            return {...status,result:{...status.result,canCheckZhihu}}
+          }
         }
         return status
       })

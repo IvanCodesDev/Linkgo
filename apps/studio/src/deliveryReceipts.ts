@@ -44,6 +44,7 @@ export async function readJobStatus(taskId:string,platform:Target,signal?:AbortS
       result.beforeSaveAttempt!==undefined&&(!Object.hasOwn(techSites,platform)||!result.error||
         !status.attempt||result.beforeSaveAttempt!==status.attempt||result.hasDraftId||result.candidateId)||
       result.hasDraftId!==undefined&&(result.hasDraftId!==true||!result.error||!tracksDraftId(platform))||
+      result.canCheckZhihu!==undefined&&(platform!=='zhihu'||typeof result.canCheckZhihu!=='boolean'||!result.error)||
       result.canResumeYuque!==undefined&&(platform!=='yuque'||result.canResumeYuque!==true||!result.hasDraftId)||
       result.candidateId!==undefined&&(platform!=='baijiahao'||!result.error||result.hasDraftId||!baijiahaoEditor(result.candidateId))||
       (result.error||result.waitForEditor)&&(result.url||result.mediaId)||

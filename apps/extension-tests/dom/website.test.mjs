@@ -60,8 +60,12 @@ test('GitHub Pages keeps search, chapter navigation, screenshots and downloads u
   assert.equal(doc.querySelector('img[src$="math-editor.png"]').src,base+'assets/guide/math-editor.png')
   doc.querySelector('#guide-nav a[href$="/install/"]').click()
   await t.waitFor(()=>assert.equal(win.location.href,base+'install/'))
-  assert.equal(doc.querySelector('a[download]').href,base+'downloads/linkgo-extension.zip')
-  assert.equal(doc.querySelector('main a[href*="/Linkgo/releases"]').href,'https://github.com/IvanCodesDev/Linkgo/releases')
+  const {version}=JSON.parse(file('extension/manifest.json'))
+  const release='https://github.com/IvanCodesDev/Linkgo/releases/'
+  assert.equal(doc.querySelector('a[download]').href,base+'downloads/linkgo-extension.zip?v='+version)
+  assert.equal(doc.querySelector('a[download]').download,'linkgo-extension.zip')
+  assert.equal(doc.querySelector('main a[href*="/Linkgo/releases/tag/"]').href,release+'tag/v'+version+'-beta')
+  assert.equal(doc.querySelector('main a[href$=".sha256"]').href,release+'download/v'+version+'-beta/linkgo-extension.sha256')
   assert.ok(requests.length && requests.every(url=>url.startsWith(base)))
 })
 
@@ -237,10 +241,15 @@ test('beta version matches the editor, dependency lock, release badge and upgrad
   assert.equal(studio.version,(version.split('.').length===2?version+'.0':version)+'-beta')
   assert.equal(lock.version,studio.version)
   assert.equal(lock.packages[''].version,studio.version)
+  assert.equal(JSON.parse(file('obsidian/manifest.json')).version,studio.version.replace(/-beta$/,''))
+  const release='https://github.com/IvanCodesDev/Linkgo/releases/download/v'+version+'-beta/linkgo-extension.zip'
+  assert.equal(file('../README.md').split(release).length-1,2)
+  assert.ok(file('../releases/'+version+'-beta.md').includes(release))
   assert.ok(file('../README.md').includes('badge/LinkGo-'+encodeURIComponent(display)+'-'))
   assert.ok(file('../.github/ISSUE_TEMPLATE/beta.yml').includes('LinkGo '+display))
   assert.equal(extensionLabel(version),display)
   assert.equal(olderPackage(version),false)
+  assert.equal(olderPackage('1.1'),true)
   assert.equal(olderPackage('1.0'),true)
   assert.equal(extensionLabel('1.0'),'1.0')
 })
@@ -302,6 +311,7 @@ test('beta guide search links to startup, export and release notes by section',a
     ['Typora','docs/editor/','export'],
     ['父页面链接','docs/notion/','notion-delivery'],
     ['仓库根目录','docs/obsidian/','obsidian-delivery'],
+    ['FIGCAPTION','docs/distribution/','zhihu'],
     ['分发、核对与重试','changelog/','delivery'],
     ['稿件管理','changelog/','早期版本回顾']
   ]){
@@ -312,6 +322,20 @@ test('beta guide search links to startup, export and release notes by section',a
     const href=new URL('/'+path+'#'+hash,win.location).href
     await t.waitFor(()=>assert.ok([...doc.querySelectorAll('#guide-results a')].some(a=>a.href===href),query))
   }
+})
+
+test('Zhihu draft recovery is linked from the manual, install guide, platform entry and release notes',t=>{
+  const guide=guidePage(t,'docs/distribution/')
+  const destination=guide.defaultView.location.href+'#zhihu'
+  assert.equal(guide.querySelector('.guide-toc a[href="#zhihu"]').textContent,guide.getElementById('zhihu').textContent)
+  for(const section of ['docs/','install/','platforms/','changelog/']){
+    const doc=guidePage(t,section)
+    assert.ok([...doc.querySelectorAll('main a')].some(a=>a.href===destination),section)
+  }
+  const steps=guide.querySelector('#zhihu + p + ol')
+  assert.match(steps.textContent,/核对分发结果/)
+  assert.match(steps.textContent,/不会再次粘贴正文或新建草稿/)
+  assert.match(steps.nextElementSibling.textContent,/没有记录草稿地址/)
 })
 
 test('platform directory filters, searches aliases, handles empty results and resets pagination',t=>{

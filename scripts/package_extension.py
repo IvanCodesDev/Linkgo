@@ -187,7 +187,7 @@ def main():
     parser.add_argument("--dist", action="store_true", help="also compare built downloads")
     args = parser.parse_args()
     notion_catalog(args.check)
-    _, display, entries = sources()
+    version, display, entries = sources()
     label = r"<span data-extension-version>[^<]+</span>"
     for section in (".", "docs", "docs/quick-start", "docs/editor", "docs/distribution",
                     "docs/notion", "docs/obsidian", "install", "platforms", "changelog", "privacy"):
@@ -196,6 +196,17 @@ def main():
         updated, count = re.subn(label, f"<span data-extension-version>{display}</span>", html)
         if count != 1:
             raise SystemExit(f"Missing or duplicate extension version in {section}")
+        if section == "install":
+            # Keep the local download usable from both Pages and the offline
+            # bundle. A different release gets a fresh browser cache key.
+            updated, downloads = re.subn(
+                r'(\.\./downloads/linkgo-extension\.zip\?v=)[\d.]+(?=")',
+                rf"\g<1>{version}", updated)
+            updated, releases = re.subn(
+                r'(https://github\.com/IvanCodesDev/Linkgo/releases/(?:tag|download)/v)[\d.]+-beta',
+                rf"\g<1>{version}-beta", updated)
+            if downloads != 1 or releases != 2:
+                raise SystemExit("Missing versioned download or release links in install guide")
         if updated != html:
             if args.check:
                 raise SystemExit(f"{section} version is out of date. Run npm run pack:extension")

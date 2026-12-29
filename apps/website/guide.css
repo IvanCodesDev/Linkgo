@@ -207,7 +207,7 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
   #guide-nav > a:nth-child(3) { --icon:12.5% }
   #guide-nav > a[href$="/editor/"],.guide-links a[href="editor/"] { --icon:12.5% }
   #guide-nav > a[href$="/platforms/"] { --icon:37.5% }
-  #guide-nav > a[href$="/distribution/"],.guide-links a[href="distribution/"] { --icon:62.5% }
+  #guide-nav > a[href$="/distribution/"],.guide-links a[href^="distribution/"] { --icon:62.5% }
   #guide-nav > a[href$="/changelog/"] { --icon:87.5% }
   #guide-nav > a[href$="/privacy/"] { --icon:100% }
   #guide-nav > a[aria-current] {
@@ -319,10 +319,10 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
   .guide-links a[href="../install/"] { --icon:0% }
   .guide-links a[href="quick-start/"] { --icon:12.5% }
   .guide-links a[href="../platforms/"] { --icon:37.5% }
-  .guide-links a[href$="#documents"] { --icon:50% }
+  .guide-links a[href$="#documents"],.guide-links a[href$="#drives"] { --icon:50% }
   #guide-nav > a[href$="/notion/"]::before,.guide-links a[href="notion/"]::before { background:url("assets/platforms/notion.svg") center / 88% no-repeat }
   #guide-nav > a[href$="/obsidian/"]::before,.guide-links a[href^="obsidian/"]::before { background:url("assets/platforms/obsidian.svg") center / 88% no-repeat }
-  .guide-links a[href$="#recovery"] { --icon:62.5% }
+  .guide-links a[href$="#zhihu"]::before { background:url("assets/platforms/zhihu.png") center / 88% no-repeat }
   .guide-links a[href$="#backup"] { --icon:75% }
   .guide-links a[href="../changelog/"] { --icon:87.5% }
   .guide-links a[href="../privacy/"] { --icon:100% }
