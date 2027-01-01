@@ -91,7 +91,9 @@ test('cover / switching platforms uses the displayed size, keeps adjustments and
   const check=async(name,size,ratio,aspect)=>{
     assert.equal(await picker.innerText(),name)
     assert.ok((await modal.locator('.crop-spec').innerText()).includes(size))
-    assert.equal(await button(modal,ratio).getAttribute('aria-pressed'),'true')
+    const active=button(modal,ratio)
+    assert.equal(await active.getAttribute('aria-pressed'),'true')
+    assert.equal(await active.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)')
     const rect=await modal.locator('.crop-frame').boundingBox()
     assert.ok(Math.abs(rect.width/rect.height-aspect)<.002)
   }
@@ -107,6 +109,9 @@ test('cover / switching platforms uses the displayed size, keeps adjustments and
   await check('X','1250 × 500 px','5:2',2.5)
   await selectPlatform(modal,'Notion')
   await check('Notion','1500 × 500 px','3:1',3)
+  await page.setViewportSize({width:320,height:568})
+  assert.ok(await modal.locator('.crop-content').evaluate(el=>el.scrollWidth<=el.clientWidth))
+  await page.setViewportSize({width:1280,height:800})
   await selectPlatform(modal,'飞书')
   await check('飞书','默认原比例','原比例',128/120)
   await selectPlatform(modal,'CSDN')

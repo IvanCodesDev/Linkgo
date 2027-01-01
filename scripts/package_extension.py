@@ -13,10 +13,9 @@ from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "apps/extension"
-OUTPUTS = (
-    ROOT / "apps/studio/public/downloads/linkgo-extension.zip",
-    ROOT / "apps/website/downloads/linkgo-extension.zip",
-)
+STUDIO_ZIP = ROOT / "apps/studio/public/downloads/linkgo-extension.zip"
+WEBSITE_ZIP = ROOT / "apps/website/downloads/linkgo-extension.zip"
+OUTPUTS = (STUDIO_ZIP, WEBSITE_ZIP)
 
 
 def files(*args):
@@ -174,10 +173,10 @@ def standalone(connector):
     return dict(sorted(entries.items()))
 
 
-def local_download(archive, payload, check):
-    """Keep the local release ZIP and its checksum together, if built."""
+def local_download(archive, payload, check, *, optional=False):
+    """Keep a download and its SHA-256 file together."""
     checksum = archive.with_suffix(".sha256")
-    if check and not (archive.exists() or checksum.exists()):
+    if check and optional and not (archive.exists() or checksum.exists()):
         # A clean checkout only ships the two downloads under apps/.
         return
     for path in (archive, checksum):
@@ -201,6 +200,10 @@ def main():
     args = parser.parse_args()
     notion_catalog(args.check)
     version, display, entries = sources()
+    entries = standalone(entries)
+    payload = OUTPUTS[0].read_bytes() if args.check else build(entries)
+    verify(payload, entries)
+    download_key = f"{version}-{sha256(payload).hexdigest()[:12]}"
     label = r"<span data-extension-version>[^<]+</span>"
     for section in (".", "docs", "docs/quick-start", "docs/editor", "docs/distribution",
                     "docs/notion", "docs/obsidian", "install", "platforms", "changelog", "privacy"):
@@ -210,38 +213,32 @@ def main():
         if count != 1:
             raise SystemExit(f"Missing or duplicate extension version in {section}")
         if section == "install":
-            # Keep the local download usable from both Pages and the offline
-            # bundle. A different release gets a fresh browser cache key.
+            # A beta can be rebuilt under the same version. Cache the ZIP and checksum together.
             updated, downloads = re.subn(
-                r'(\.\./downloads/linkgo-extension\.zip\?v=)[\d.]+(?=")',
-                rf"\g<1>{version}", updated)
+                r'(\.\./downloads/linkgo-extension\.(?:zip|sha256)\?v=)[\d.]+(?:-[a-f0-9]+)?(?=")',
+                rf"\g<1>{download_key}", updated)
             updated, releases = re.subn(
                 r'(https://github\.com/IvanCodesDev/Linkgo/releases/(?:tag|download)/v)[\d.]+-beta',
                 rf"\g<1>{version}-beta", updated)
-            if downloads != 1 or releases != 2:
+            if downloads != 2 or releases != 2:
                 raise SystemExit("Missing versioned download or release links in install guide")
         if updated != html:
             if args.check:
                 raise SystemExit(f"{section} version is out of date. Run npm run pack:extension")
             guide.write_text(updated, encoding="utf-8")
-    entries = standalone(entries)
-    payload = OUTPUTS[0].read_bytes() if args.check else build(entries)
-    verify(payload, entries)
-    for path in OUTPUTS:
-        if path.resolve() != path:
-            raise SystemExit("Unexpected download path: " + str(path))
-        if not args.check:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(payload)
-        if path.read_bytes() != payload:
-            raise SystemExit("Extension downloads differ: " + str(path))
+    if STUDIO_ZIP.resolve() != STUDIO_ZIP:
+        raise SystemExit("Unexpected download path: " + str(STUDIO_ZIP))
+    if not args.check:
+        STUDIO_ZIP.parent.mkdir(parents=True, exist_ok=True)
+        STUDIO_ZIP.write_bytes(payload)
+    local_download(WEBSITE_ZIP, payload, args.check)
     if not args.check or args.dist:
-        local_download(ROOT / "dist/linkgo-extension.zip", payload, args.check)
+        local_download(ROOT / "dist/linkgo-extension.zip", payload, args.check, optional=True)
     if args.dist:
-        for app in ("studio", "website"):
-            built = ROOT / "apps" / app / "dist/downloads/linkgo-extension.zip"
-            if not built.is_file() or built.read_bytes() != payload:
-                raise SystemExit("Missing or outdated built download: " + str(built))
+        local_download(ROOT / "apps/website/dist/downloads/linkgo-extension.zip", payload, True)
+        built = ROOT / "apps/studio/dist/downloads/linkgo-extension.zip"
+        if not built.is_file() or built.read_bytes() != payload:
+            raise SystemExit("Missing or outdated built download: " + str(built))
     print(f"LinkGo {display} | {len(entries)} files | SHA256 {sha256(payload).hexdigest()}")
 
 

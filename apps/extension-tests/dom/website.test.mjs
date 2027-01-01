@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import test from 'node:test'
 import {readdirSync,readFileSync} from 'node:fs'
 import {JSDOM} from 'jsdom'
@@ -62,7 +63,12 @@ test('GitHub Pages keeps search, chapter navigation, screenshots and downloads u
   await t.waitFor(()=>assert.equal(win.location.href,base+'install/'))
   const {version}=JSON.parse(file('extension/manifest.json'))
   const release='https://github.com/IvanCodesDev/Linkgo/releases/'
-  assert.equal(doc.querySelector('a[download]').href,base+'downloads/linkgo-extension.zip?v='+version)
+  const zip=readFileSync(new URL('../../website/downloads/linkgo-extension.zip',import.meta.url))
+  const hash=createHash('sha256').update(zip).digest('hex')
+  const query='?v='+version+'-'+hash.slice(0,12)
+  assert.equal(doc.querySelector('a[download]').href,base+'downloads/linkgo-extension.zip'+query)
+  assert.equal(doc.querySelector('a[download="linkgo-extension.sha256"]').href,base+'downloads/linkgo-extension.sha256'+query)
+  assert.equal(site('downloads/linkgo-extension.sha256').trim(),hash+'  linkgo-extension.zip')
   assert.equal(doc.querySelector('a[download]').download,'linkgo-extension.zip')
   assert.equal(doc.querySelector('main a[href*="/Linkgo/releases/tag/"]').href,release+'tag/v'+version+'-beta')
   assert.equal(doc.querySelector('main a[href$=".sha256"]').href,release+'download/v'+version+'-beta/linkgo-extension.sha256')
