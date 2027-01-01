@@ -31,7 +31,7 @@ export function readIntegrity(value,platform){
     safe[key]=check
     found=true
   }
-  const documentBody=(platform==='dingtalk'||platform==='tencentdocs')&&safe.body==='text'
+  const documentBody=(platform==='dingtalk'||platform==='tencentdocs'||platform==='feishu')&&safe.body==='text'
   if(documentBody&&value.listNumbering==='changed')safe.listNumbering='changed'
   if(documentBody&&value.wordSpacing==='changed')safe.wordSpacing='changed'
   if(documentBody&&['match','changed'].includes(value.headings)){

@@ -219,6 +219,65 @@ test('Alliance validates login and upload destination before submitting',async t
   assert.equal(state.saves.length,0)
 })
 
+test('Alliance leaves an inactive Angular app alone even if a fallback bundle is present',async t=>{
+  const {state}=setup(t)
+  const hidden={closest:()=>hidden}
+  globalThis.document={querySelectorAll:()=>[hidden],querySelector:()=>null}
+  assert.deepEqual(await allianceEditor('ready',{images:true}),{waiting:'编辑器'})
+  assert.equal(state.uploads.length,0)
+  assert.equal(state.saves.length,0)
+})
+
+test('Alliance does not submit a truncated Markdown conversion even when the image list is intact',async t=>{
+  const {send,editor,state}=setup(t)
+  const getSubmitData=editor.getSubmitData
+  editor.getSubmitData=function(){
+    const params=getSubmitData.call(this)
+    params.mdContent=params.mdContent.slice(0,-5)
+    return params
+  }
+  await assert.rejects(send(),/未完整转换/)
+  assert.equal(state.uploads.length,2)
+  assert.equal(state.saves.length,0)
+})
+
+test('Alliance checks that the writer still belongs to the same user after serialization',async t=>{
+  const {send,editor,state}=setup(t)
+  const serialize=editor.getSubmitData
+  editor.getSubmitData=function(){
+    const result=serialize.call(this)
+    editor.userInfo.uid='changed'
+    return result
+  }
+  await assert.rejects(send(),/账号已切换/)
+  assert.equal(state.saves.length,0)
+})
+
+for(const interruption of ['image','verify'])test('Alliance rejects a different user after reconnect during '+interruption,async t=>{
+  const {state,editor,send}=setup(t)
+  const execute=chrome.scripting.executeScript
+  chrome.scripting.executeScript=async params=>{
+    if(params.args[0]===interruption&&state.tabs.length===1&&(interruption==='verify'||params.args[1].index===2)){
+      editor.userInfo.uid='changed'
+      return []
+    }
+    return execute(params)
+  }
+  await assert.rejects(send({...content,taskId:'switch-'+interruption}),/账号已切换/)
+  assert.equal(state.uploads.length,interruption==='verify'?2:1)
+  assert.equal(state.saves.length,interruption==='verify'?1:0)
+  assert.equal(state.reads.length,0)
+  if(interruption==='verify')assert.equal(state.proof[0],id)
+})
+
+test('Alliance does not interpret a missing draft state as a successful readback',async t=>{
+  const {send,state}=setup(t)
+  state.change=data=>({...data,status:null})
+  await assert.rejects(send(),/草稿状态/)
+  assert.equal(state.proof[0],id)
+  assert.equal(state.saves.length,1)
+})
+
 test('Alliance refuses to retry under a different account before uploading any files',async t=>{
   const {send,state,editor}=setup(t)
   const job={...content,taskId:'alliance-account'}

@@ -125,6 +125,9 @@
 .resource-check { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; font-size:13px; margin:0 0 12px; color:#63758a }
 .resource-check button { padding:0; color:#266184 }
 .resource-check button[aria-pressed] { margin-left:auto }
+.batch-repair { background:#eff7ff; color:#465e76; font-size:13px; line-height:1.65; padding:10px 14px; border-radius:12px; margin-bottom:12px }
+.batch-repair button { color:#185b91; margin-right:14px; padding:3px 0; font-weight:600 }
+.batch-repair ul { list-style:none; max-height:145px; overflow:auto; padding:0; margin:5px 0; overflow-wrap:anywhere }
 .resource-actions .resource-problem,.resource-message { color:#995329 }
 .resources .resume-send { margin:0 0 14px; padding-inline:18px }
 .resource-message { font-size:13px; margin-bottom:12px }

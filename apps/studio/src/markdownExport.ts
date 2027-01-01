@@ -9,7 +9,7 @@ import {archiveAssets,attachmentSuffix,formats,inlinePicture as inlineImage,mark
 import {rasterType} from '../../extension/imageMetadata.mjs'
 import {payloadLimit} from './storedArchive'
 
-type Snapshot={title:string,source:string,excerpt?:string,cover?:string,images:Map<string,string>}
+type Snapshot={title:string,source:string,excerpt?:string,cover?:string,images:Map<string,string>,offline?:boolean}
 type Progress=(message:string)=>void
 const aliases:Record<string,string>={
   'audio/x-wav':'audio/wav','audio/wave':'audio/wav','audio/x-m4a':'audio/mp4','audio/mp3':'audio/mpeg',
@@ -158,10 +158,10 @@ function planExport(snapshot:Snapshot,note:boolean){
   const assets=new Map<string,string>()
   function collect(url:string,label:string){
     const src=resolve(url)
-    if(note&&!filePath(src)&&src!==sample&&!inlineImage.test(src)&&!/^https:\/\//i.test(src)){
+    if((note||snapshot.offline)&&!filePath(src)&&src!==sample&&!inlineImage.test(src)&&!/^https:\/\//i.test(src)){
       throw Error('请先补齐「'+label.slice(0,50)+'」的图片或文件')
     }
-    if(note||filePath(src)||src===sample||inlineImage.test(src)){
+    if(note||snapshot.offline||filePath(src)||src===sample||inlineImage.test(src)){
       if(!assets.has(src))assets.set(src,label)
     }else if(images.has(url)||/^data:image\//i.test(src)){
       throw new Error('「'+label.slice(0,50)+'」的图片格式暂不支持导出，请更换为 PNG 或 JPG。')
@@ -223,7 +223,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
   signal.throwIfAborted()
   const {source,title,base,resolve,coverSrc,assets,tree,embedded,standalone,images}=planExport(snapshot,!!note)
   const warnings:string[]=[]
-  const zip=assets.size&&!note?archive(signal):undefined
+  const zip=(assets.size||snapshot.offline)&&!note?archive(signal):undefined
   let remaining=payloadLimit
   const paths=new Map<string,string>()
   if(zip||note){
@@ -231,13 +231,21 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
       signal.throwIfAborted()
       const index=paths.size+1
       progress('正在导出文件 '+index+' / '+assets.size)
-      const remote=note&&/^https:\/\//i.test(src)
-      let blob=await (remote?note.picture(src,signal):read(src,signal,remaining)).catch(reason=>{
+      const remote=/^https:\/\//i.test(src)
+      const picture=async()=>{
+        if(note)return note.picture(src,signal)
+        const {remotePicture}=await import('./distributionImages')
+        return remotePicture(src,signal)
+      }
+      let blob=await (remote?picture():read(src,signal,remaining)).catch(reason=>{
         if(reason instanceof CapacityError)throw reason
         return undefined
       })
       signal.throwIfAborted()
-      if(!blob?.size)throw new Error('无法读取「'+label.slice(0,50)+'」，请补回原文件后再导出。')
+      if(!blob?.size){
+        if(remote&&snapshot.offline)throw new Error('第 '+index+' 个素材无法读取，请在「管理文件」中替换原图后再导出。')
+        throw new Error('无法读取「'+label.slice(0,50)+'」，请补回原文件后再导出。')
+      }
       remaining-=blob.size
       if(remaining<0)throw new CapacityError(tooLarge)
       const image=remote||src===coverSrc||src.startsWith('/_linkgo/files/image/')||src===sample||inlineImage.test(src)
@@ -294,6 +302,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
     if(node.name!=='URL')return
     const url=source.slice(node.from,node.to).replace(/^<(.+)>$/,'$1')
     const parent=node.node.parent
+    if(snapshot.offline&&/^https:\/\//i.test(url)&&parent?.name!=='Image'&&parent?.name!=='LinkReference')return
     if((parent?.name==='Image'||parent?.name==='Link')&&linkDestination(parent)?.from!==node.from)return
     const path=outputPath(unescapeText(url),url)
     if(!path)return

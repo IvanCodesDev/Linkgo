@@ -24,7 +24,12 @@ export async function postPage(platform,action,input){
   }
   if(/blocked|access denied|just a moment|安全验证|人机验证/i.test(document.title))return {error:name+' 需要在浏览器中完成验证'}
   const roots=[document]
-  if(reddit)for(const root of roots)for(const el of root.querySelectorAll('*'))if(el.shadowRoot)roots.push(el.shadowRoot)
+  function scanRoots(){
+    if(!reddit)return
+    roots.length=1
+    for(const root of roots)for(const el of root.querySelectorAll('*'))if(el.shadowRoot)roots.push(el.shadowRoot)
+  }
+  scanRoots()
   // closest() stops at a shadow boundary. A stale composer can remain
   // mounted under a hidden host or in an inert, offscreen drawer.
   const ancestors=el=>{
@@ -50,15 +55,21 @@ export async function postPage(platform,action,input){
   // The community picker sometimes offers suggestions only. The account
   // drawer exposes an explicit link to the signed-in user's own profile.
   // Never guess a subreddit, contact another user or click a post action.
-  if(action==='ownProfile'){
-    if(!reddit||input.read||community||profile)return {error:'不能更改当前草稿的位置'}
+  function profiles(){
     const accounts=new Set()
+    if(!reddit)return accounts
     for(const link of all('a[href]')){
       if(!/^(?:查看个人资料|查看个人主页|view profile|view your profile)$/i.test(label(link))||
-        link.origin!==origin||link.username||link.password||link.search||link.hash)continue
+        link.origin!==origin||link.username||link.password||link.search||link.hash||
+        ancestors(link).some(el=>el.matches('[contenteditable=true],article,[role=textbox]')))continue
       const user=link.pathname.match(/^\/user\/([\w-]{1,32})\/?$/i)?.[1]
       if(user)accounts.add(user.toLowerCase())
     }
+    return accounts
+  }
+  if(action==='ownProfile'){
+    if(!reddit||input.read||community||profile)return {error:'不能更改当前草稿的位置'}
+    const accounts=profiles()
     if(!accounts.size)return {waiting:true,stage:'本人资料链接'}
     if(accounts.size!==1)return {error:'Reddit 个人资料不唯一'}
     return {handle:[...accounts][0]}
@@ -73,14 +84,21 @@ export async function postPage(platform,action,input){
   }
   // A public question form can be visible before sign-in. Never use an
   // anonymous form or an account-verification interstitial for autosave.
-  if(!reddit&&(first('header a[href*="/users/login"],nav a[href*="/users/login"]')||
-    button(/^(?:log in|sign in|登录)$/i)))return {login:true}
-  const titles=reddit?all('input,textarea,[contenteditable=true]').filter(el=>
-    [el.getAttribute('aria-label'),el.placeholder,el.name,el.id,el.getAttribute('data-testid')].some(v=>v&&/^(?:标题|title|post[-_ ]?title(?:[-_ ]?(?:input|field))?)$/i.test(v))):
-    all('#post-title-input,#title,input[name=title]')
-  const bodies=reddit?all('[contenteditable=true],textarea').filter(el=>!titles.includes(el)&&
-    (el.matches('[data-lexical-editor],.ProseMirror,[name=body],[name=text]')||/body|正文/i.test([el.getAttribute('aria-label'),el.placeholder,el.getAttribute('data-placeholder')].join(' ')))):
-    all('#editor-container-question [contenteditable=true],#wmd-input,.js-post-body-field [contenteditable=true],textarea[name=post-text]')
+  const needsLogin=()=>first('header a[href*="/users/login"],nav a[href*="/users/login"]')||
+    button(/^(?:log in|sign in|登录)$/i)||reddit&&first('header a[href^="/login"],nav a[href^="/login"]')
+  if(needsLogin())return {login:true}
+  const accounts=profiles()
+  if(accounts.size>1||input.handle&&accounts.size&&!accounts.has(input.handle))return {error:'Reddit 当前账号已变化，请核对个人资料'}
+  function inputs(){
+    const titles=reddit?all('input,textarea,[contenteditable=true]').filter(el=>
+      [el.getAttribute('aria-label'),el.placeholder,el.name,el.id,el.getAttribute('data-testid')].some(v=>v&&/^(?:标题|title|post[-_ ]?title(?:[-_ ]?(?:input|field))?)$/i.test(v))):
+      all('#post-title-input,#title,input[name=title]')
+    const bodies=reddit?all('[contenteditable=true],textarea').filter(el=>!titles.includes(el)&&
+      (el.matches('[data-lexical-editor],.ProseMirror,[name=body],[name=text]')||/body|正文/i.test([el.getAttribute('aria-label'),el.placeholder,el.getAttribute('data-placeholder')].join(' ')))):
+      all('#editor-container-question [contenteditable=true],#wmd-input,.js-post-body-field [contenteditable=true],textarea[name=post-text]')
+    return {titles,bodies}
+  }
+  const {titles,bodies}=inputs()
   if(titles.length>1||bodies.length>1){
     if(action==='fill'||action==='save')return {error:name+' 有多个编辑器，已停止写入'}
     return {waiting:true,stage:'唯一的编辑器'}
@@ -91,6 +109,9 @@ export async function postPage(platform,action,input){
     return {waiting:true,stage:!title?'标题框':'正文框'}
   }
   const field=el=>el.matches('input,textarea')
+  const locked=el=>!el.isConnected||el.disabled||el.readOnly||el.matches(':disabled')||
+    !field(el)&&!el.matches('[contenteditable=true]')||ancestors(el).some(node=>node.matches('[aria-disabled=true],[aria-readonly=true]'))
+  if(['chosen','fill','save'].includes(action)&&(locked(title)||locked(body)))return {error:name+' 当前编辑器不可写，请检查草稿'}
   const value=el=>field(el)?el.value:el.innerText??el.textContent??''
   const bodyBlank=()=>!trim(value(body))&&!body.querySelector('img,video,figure,table,hr,[contenteditable=false]')&&
     (markdown||!body.querySelector('pre'))&&
@@ -99,9 +120,10 @@ export async function postPage(platform,action,input){
   const blank=()=>!trim(value(title))&&bodyBlank()&&!button(/^(?:restore draft|discard draft|放弃草稿|恢复草稿)$/i)
   const occupied={error:name+' 编辑器已有内容，请先处理原草稿（'+(trim(value(title))?'标题':trim(value(body))?'正文':body.querySelector('pre')?'代码':'标签或嵌入内容')+'）'}
   const mode=document.querySelector('input[id^="mode-toggle-markdown-"]')
-  const markdown=field(body)||!reddit&&!!(mode?.checked||document.querySelector('input[id^=mode-toggle-preview-]:checked')||
+  const isMarkdown=()=>field(body)||!reddit&&!!(mode?.checked||document.querySelector('input[id^=mode-toggle-preview-]:checked')||
     body.closest('.js-markdown-editor,.s-code-block,.stacks-editor__editor--markdown,.cm-content')||
     body.querySelector('pre>code:only-child')&&body.childElementCount===1&&body.closest('[data-mode=markdown]'))
+  const markdown=isMarkdown()
   const raw=()=>field(body)?body.value:body.innerText??body.textContent
   // Rich editors represent a line break either as a text newline or as
   // BR. Reading only the first CODE child can hide a lost line or suffix.
@@ -176,6 +198,7 @@ export async function postPage(platform,action,input){
     return {switched:true}
   }
   if(action==='list'){
+    if(reddit&&input.read&&trim(value(title))===input.title&&proof().text)return {loaded:true}
     if(!reddit||!input.read||!blank())return {waiting:true}
     const drawer=button(/^(?:drafts?|草稿(?:箱)?)(?:\s*[\(（]?\d+[\)）]?)?$/i)
     if(!drawer)return {waiting:true,stage:'草稿列表'}
@@ -243,7 +266,8 @@ export async function postPage(platform,action,input){
         if(changed!==-1)result.changedTable=changed+1
       }
     }
-    return {...result,markdown,...(community?{address:location.href,community}:{}),...(profile?{profile:profile.toLowerCase()}:{})}
+    return {...result,markdown,...(community?{address:location.href,community}:{}),...(profile?{profile:profile.toLowerCase()}:{}),
+      ...(accounts.size?{owner:[...accounts][0]}:{})}
   }
   if(action==='save'){
     const current=proof()
@@ -274,8 +298,21 @@ export async function postPage(platform,action,input){
   const limit=reddit?40000:30000
   if(!reddit&&md.trim().length<220)return {error:'Stack Overflow 提问正文需至少 220 个字符',started:false}
   if((markdown?md.trim():expected).length>limit)return {error:name+' 正文超过 '+limit+' 字符，请缩短后重试'}
+  // Title and focus events can remount the composer, restore an old
+  // question, expire the session or display a second shadow editor.
+  function currentEditor(){
+    if(location.href!==startPage||locked(title)||locked(body)||isMarkdown()!==markdown||
+       mode!==document.querySelector('input[id^="mode-toggle-markdown-"]'))return false
+    scanRoots()
+    const current=inputs()
+    if(current.titles.length!==1||current.titles[0]!==title||current.bodies.length!==1||current.bodies[0]!==body||needsLogin())return false
+    const now=profiles()
+    return now.size<=1&&(!input.handle||!now.size||now.has(input.handle))
+  }
+  const readyForBody=()=>trim(value(title))===input.title&&bodyBlank()&&!button(/^(?:restore draft|discard draft|放弃草稿|恢复草稿)$/i)
   function insert(el,text,html){
     el.focus()
+    if(!currentEditor()||!(el===title?blank():readyForBody()))return false
     if(field(el)){
       const proto=el.matches('input')?HTMLInputElement.prototype:HTMLTextAreaElement.prototype
       Object.getOwnPropertyDescriptor(proto,'value').set.call(el,text)
@@ -287,15 +324,15 @@ export async function postPage(platform,action,input){
       if(html)transfer.setData('text/html',html)
       el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,composed:true,clipboardData:transfer}))
     }
+    return true
   }
   if(title.maxLength>0&&input.title.length>title.maxLength)return {error:'标题超出编辑器长度限制'}
-  insert(title,input.title)
+  if(!insert(title,input.title))return {error:name+' 编辑器已变化，未填写标题'}
   await new Promise(resolve=>setTimeout(resolve,450))
-  if(!title.isConnected||!body.isConnected||trim(value(title))!==input.title||!bodyBlank()||
-    button(/^(?:restore draft|恢复草稿)$/i)||location.href!==startPage)
+  if(!currentEditor()||!readyForBody()||!insert(body,md,markdown?undefined:template.innerHTML))
     return {error:'标题尚未写入或正文已变化',started:true}
-  insert(body,md,markdown?undefined:template.innerHTML)
   await new Promise(resolve=>setTimeout(resolve,950))
+  if(!currentEditor()||trim(value(title))!==input.title)return {error:name+' 写入后编辑器已变化，请核对原草稿',started:true}
   const result=proof()
   // Compare with what was sent *before* recording a readback digest.
   // Otherwise a lossy paste can agree perfectly with its own later copy.

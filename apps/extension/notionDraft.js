@@ -1,5 +1,5 @@
 import {connected,notionId,readConnection} from './notionApi.js'
-import {uploadCache} from './uploadCache.js'
+import {imageDigest,uploadCache} from './uploadCache.js'
 import {imageData} from './imageData.js'
 import {documentLink} from './documentLinks.mjs'
 
@@ -13,17 +13,24 @@ export async function notionStatus(){
 }
 
 const maxBytes=5*1024*1024
-async function upload(call,data){
+async function upload(call,data,reserved){
   const blob=await (await fetch(data)).blob()
   if(!blob.size||blob.size>maxBytes)throw Error('Notion 图片需在 5 MB 以内')
   const filename='linkgo.'+blob.type.split('/')[1]
   const start=await call('file_uploads',{mode:'single_part',filename,content_type:blob.type})
   const id=notionId(start.id)
+  // The send endpoint writes to this ID. Check it before sending any bytes,
+  // including when a resumed task encounters the files in a new order.
+  if(reserved.has(id))throw Error('图片上传编号重复，已停止写入')
+  if(start.status&&start.status!=='pending')throw Error('图片上传位置不可用')
+  reserved.add(id)
   const form=new FormData()
   form.append('file',blob,filename)
   const saved=await call('file_uploads/'+id+'/send',form)
   if(saved.status!=='uploaded'||notionId(saved.id)!==id)throw Error('Notion 未确认图片上传')
-  return {fileId:saved.id,expiresAt:Date.parse(saved.expiry_time)}
+  const expiresAt=Date.parse(saved.expiry_time)
+  if(saved.expiry_time!=null&&!Number.isFinite(expiresAt))throw Error('图片上传凭证有效期无效')
+  return {fileId:saved.id,expiresAt}
 }
 
 // Lists can carry a second level of content, including an image reused
@@ -71,14 +78,23 @@ async function children(call,id){
     const page=await call('blocks/'+notionId(id)+'/children?page_size=100'+(cursor?'&start_cursor='+encodeURIComponent(cursor):''))
     if(!Array.isArray(page.results))throw Error('Notion 未返回正文')
     result.push(...page.results)
-    if(!page.has_more)return result
+    if(!page.has_more){
+      if(page.next_cursor)throw Error('Notion 正文分页不完整')
+      return result
+    }
     cursor=page.next_cursor
-    if(!cursor||cursors.has(cursor))throw Error('Notion 正文分页不完整')
+    if(typeof cursor!=='string'||!cursor||cursors.has(cursor))throw Error('Notion 正文分页不完整')
     cursors.add(cursor)
   }
 }
 const plain=runs=>runs?.map(item=>item.equation?.expression??item.text?.content??item.plain_text).join('').replace(/\r\n/g,'\n')
-const stored=file=>file?.type==='file'&&/^https:\/\//.test(file.file?.url||'')
+function stored(file){
+  if(file?.type!=='file'||typeof file.file?.url!=='string')return false
+  try{
+    const url=new URL(file.file.url)
+    return url.protocol==='https:'&&!url.username&&!url.password&&url.pathname!=='/'
+  }catch{return false}
+}
 // Notion can merge or split adjacent text runs and materialize default
 // annotations. Compare the formatting spans rather than API run boundaries.
 function spans(runs=[]){
@@ -94,12 +110,21 @@ function spans(runs=[]){
   }
   return JSON.stringify(parts)
 }
+function pageMismatch(page,id,target,title,partial=false){
+  if(notionId(page.id)!==id||id===target.id||page.archived||page.in_trash||
+    (page.object&&page.object!=='page'))return '页面或保存位置不符'
+  const parent=page.parent
+  if((parent||!partial)&&(target.id==='private'?
+    parent?.type!=='workspace'||parent.workspace===false:
+    (parent?.type&&parent.type!=='page_id')||notionId(parent?.page_id)!==target.id))
+    return '页面或保存位置不符'
+  if((page.properties?.title||!partial)&&plain(page.properties?.title?.title)!==title)return '页面标题不符'
+  return ''
+}
 async function difference(call,id,target,article){
   const page=await call('pages/'+id)
-  if(notionId(page.id)!==id||page.archived||page.in_trash||
-    (target.id==='private'?page.parent?.type!=='workspace':notionId(page.parent?.page_id)!==target.id))
-    return '页面或保存位置不符'
-  if(plain(page.properties?.title?.title)!==article.title)return '页面标题不符'
+  const reason=pageMismatch(page,id,target,article.title)
+  if(reason)return reason
   if(article.cover&&!stored(page.cover))return '封面尚未载入'
   return compareBlocks(call,id,article.blocks)
 }
@@ -160,22 +185,31 @@ export async function notionDraft(article,progress,checkpoint){
     // legacy clients where the editor did not split blocks by UTF-8 size.
     if(markers.size)batches(withUploads(article.blocks,{get:()=>({type:'file_upload',file_upload:{id:'0'.repeat(36)}})}))
     const cache=await uploadCache('notion',article.taskId,target.account)
-    const refs=[]
+    const refs=new Map()
+    const previous=cache.reservedFileIds?.()||[]
+    const reserved=new Set(previous.map(notionId))
+    if(reserved.size!==previous.length){
+      await cache.clear()
+      throw Error('Notion 图片上传编号重复，请重试此平台')
+    }
     for(const [i,img] of article.images.entries()){
       const percent=32+Math.floor(38*i/article.images.length)
       const position='第 '+(i+1)+'/'+article.images.length+' 张图片'
       progress(percent,'上传'+position)
       try{
         const data=await imageData(img.source,{portable:true,maxBytes})
-        const ref=await cache.use(data,()=>upload(call,data),'image',()=>progress(percent,'复用'+position))
-        refs.push(ref)
+        const digest=await imageDigest(data)
+        const reuse=()=>progress(percent,'复用'+position)
+        if(refs.has(digest))reuse()
+        const ref=refs.get(digest)??await cache.use(data,()=>upload(call,data,reserved),'image',reuse,digest)
+        refs.set(digest,ref)
         files.set(img.marker,{type:'file_upload',file_upload:{id:ref.fileId}})
       }catch(error){
         if(error.message.startsWith('请连接 Notion'))throw error
         throw Error('Notion '+position+'上传失败：'+error.message)
       }
     }
-    if(refs.some(ref=>ref.expiresAt<=Date.now()+60000))throw Error('Notion 图片上传凭证即将过期，请重试此平台')
+    if([...refs.values()].some(ref=>ref.expiresAt<=Date.now()+60000))throw Error('Notion 图片上传凭证即将过期，请重试此平台')
     const groups=batches(withUploads(article.blocks,files))
     const page={
       ...(target.id==='private'?{}:{parent:{type:'page_id',page_id:target.id}}),
@@ -188,9 +222,17 @@ export async function notionDraft(article,progress,checkpoint){
     const current=(await readConnection())?.target
     if(current?.account!==target.account||current.id!==target.id)throw Error('Notion 连接发生变化，请重新确认保存位置')
     progress(72,'创建 Notion 页面')
+    let acknowledged=false
     try{
       const created=await call('pages',page)
-      id=notionId(created.id)
+      acknowledged=true
+      const candidate=notionId(created.id)
+      let reason=pageMismatch(created,candidate,target,article.title,true)
+      // An ID alone is not sufficient authority to append the next batch.
+      if(!reason&&groups.length>1&&(!created.parent||!created.properties?.title))
+        reason=pageMismatch(await call('pages/'+candidate),candidate,target,article.title)
+      if(reason)throw Error(reason)
+      id=candidate
       await checkpoint(id)
       await cache.clear()
       for(let i=1;i<groups.length;i++){
@@ -210,7 +252,7 @@ export async function notionDraft(article,progress,checkpoint){
         }
       }
     }catch(error){
-      if(!id&&error.rejected)throw error
+      if(!acknowledged&&error.rejected)throw error
       throw Error('Notion 未确认保存，请核对页面。'+error.message)
     }
   }

@@ -12,7 +12,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
     <h1>从一篇文章到多个草稿</h1>
-    <p>首次使用 LinkGo <span data-extension-version>1.1.1 Beta</span>，请先<a href="../../install/">安装扩展</a>。点浏览器工具栏的 LinkGo 图标，选择「打开文章编辑器」。</p>
+    <p>首次使用 LinkGo <span data-extension-version>1.2.0 Beta</span>，请先<a href="../../install/">安装扩展</a>。点浏览器工具栏的 LinkGo 图标，选择「打开文章编辑器」。</p>
     <h2 id="import">准备文章</h2>
     <p>可以直接写新稿，也可以<a href="#local">导入本地文件</a>、<a href="#web">从网页导入</a>或<a href="#paste">粘贴图文</a>。选择一种方式即可。</p>
     <ol>
@@ -47,7 +47,8 @@
         </details>
       </li>
       <li id="web"><strong>从 CSDN 或微信公众号导入</strong><span>打开已发表的文章，等正文加载后，点浏览器工具栏的 LinkGo 图标。核对标题和图片数，再点「导入到文章编辑器」。从 CSDN 作者主页进入时，先点开具体文章。</span>
-        <p class="guide-tip">如果只看到「仅打开文章编辑器」，说明扩展还没有识别到文章。确认当前页显示完整正文，再次点开扩展。</p>
+        <p class="guide-tip">点击导入时，LinkGo 会再读一次原文。若页面刷新、标题或图片数量变化，请等正文显示完整后点「重新读取」。如果只看到「打开文章编辑器」，请确认当前页是单篇文章，再次点开扩展。</p>
+        <p>原图地址失效时，LinkGo 会尝试同一张图在原站提供的备用地址。仍有缺图时，按提示核对原文中对应的图片。重试前请保留导入页，已读取的配图可以继续用。</p>
         <figure class="guide-shot">
           <video controls playsinline preload="none" width="1920" height="990"
             aria-label="将 CSDN 文章导入 LinkGo 文章编辑器的操作演示"
@@ -64,11 +65,13 @@
             <a href="../../assets/guide/paste-article.mp4">查看粘贴图文的操作演示</a>
           </video>
         </figure>
-        <p class="guide-tip">如果只复制到了临时地址，正文会标出「〔图片未导入〕」。选中这段文字，粘贴原图或用工具栏上传，再检查图片顺序。</p>
+        <p>从钉钉文档或腾讯文档粘贴时，建议先等原图显示完整，再一起选中图文复制。腾讯文档会按选区中的文字位置补齐能确认的配图和链接，钉钉文档支持带图注的图片、编号列表及代码块。</p>
+        <p class="guide-tip">遇到「〔图片未导入〕」时，可在「管理文件」中按行号补图，也可以直接选中标记，粘贴原图或用工具栏上传。分发前请核对图注和图片顺序。</p>
       </li>
     </ol>
     <p>如果原稿在笔记里，可以<a href="../notion/#notion">从 Notion 网页导入</a>，也可以<a href="../obsidian/#obsidian-import">从 Obsidian 仓库导入</a>或<a href="../obsidian/#obsidian-plugin">发送当前笔记</a>。</p>
     <h2 id="distribute">确认图文并分发</h2>
+    <p>换电脑时安装同一份浏览器扩展即可，无需下载源码或启动本地服务。要把文章和配图一起带过去，可在原电脑<a href="../editor/#check-images">导出离线图文包</a>，再在新电脑导入 ZIP。分发时使用新电脑浏览器中已登录的平台账号。</p>
     <ol>
       <li><strong>确认图文并选择平台</strong><span>在文章编辑器中预览正文，核对标题、排版和<a href="../editor/#check-images">配图</a>。确认无误后，在右侧勾选已登录的目标平台，点「一键分发」。</span>
         <figure class="guide-shot">

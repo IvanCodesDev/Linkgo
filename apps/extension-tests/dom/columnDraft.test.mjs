@@ -23,7 +23,7 @@ function page(t,platform,handler){
     const url=new URL(input,location.href)
     calls.push(url.pathname)
     const response=handler(url,options.body)
-    return new Response(typeof response==='string'?response:JSON.stringify(response))
+    return response instanceof Response?response:new Response(typeof response==='string'?response:JSON.stringify(response))
   })
   const state={}
   const tabs=[]
@@ -105,6 +105,42 @@ test('Weibo restores images as editable figures between paragraphs, including li
   assert.equal(root.textContent,'用 速度 计算均速。下一段结论print(1)')
 })
 
+for(const platform of ['bilibili','weibo'])for(const mode of ['conflict','partial','backoff','guestWithId','lateResponse','gateway']){
+  test(platform+' keeps a contradictory '+mode+' receipt pending and creates just once',async t=>{
+    const wb=platform==='weibo'
+    const {calls}=page(t,platform,url=>{
+      if(url.pathname.endsWith('/nav'))return {code:0,data:{isLogin:true,mid:123}}
+      const good=wb?{code:'100000',data:{id:'42'}}:{code:0,data:{aid:'42'}}
+      if(mode==='conflict')return {...good,success:false}
+      if(mode==='guestWithId')return {...good,code:wb?'100001':-101}
+      if(mode==='gateway')return {...good,code:503}
+      if(mode==='partial')return Response.json(good,{headers:{'Content-Range':'bytes 0-30/320'}})
+      if(mode==='backoff')return Response.json(good,{headers:{'Retry-After':'30'}})
+      return good
+    })
+    if(wb)document.defaultView.history.replaceState(null,'','/article/v5/editor')
+    if(mode==='lateResponse'){
+      const execute=chrome.scripting.executeScript
+      const timeout=AbortSignal.timeout.bind(AbortSignal)
+      t.mock.method(AbortSignal,'timeout',ms=>{
+        if(ms<=30000)return timeout(ms)
+        const c=new AbortController()
+        setImmediate(()=>c.abort())
+        return c.signal
+      })
+      chrome.scripting.executeScript=async spec=>{
+        const result=await execute(spec)
+        if(spec.args[1]===(wb?'create':'save'))return new Promise(()=>{})
+        return result
+      }
+    }
+    const ids=[]
+    await assert.rejects(columnDraft({...article,platform,html:'<p>正文</p>',images:[]},()=>{},id=>ids.push(id)),/核对草稿箱/)
+    assert.equal(calls.filter(s=>/create$|addupdate$/.test(s)).length,1)
+    assert.deepEqual(ids,[])
+  })
+}
+
 test('Bilibili writes a column draft with headings, code and an uploaded image, without publishing',async t=>{
   let fields
   const {calls}=page(t,'bilibili',(url,body)=>{
@@ -121,8 +157,8 @@ test('Bilibili writes a column draft with headings, code and an uploaded image, 
   assert.equal(fields.get('title'),article.title)
   assert.equal(fields.get('summary'),'图文介绍')
   assert.equal(fields.get('content'),html.replace('first','https://i0.hdslb.com/bfs/article/demo.png'))
-  assert.equal(calls.at(-1),'/x/article/creative/draft/addupdate')
-  assert.equal(calls.length,4)
+  assert.deepEqual(calls,['/x/web-interface/nav','/x/article/creative/article/upcover','/x/web-interface/nav',
+    '/x/article/creative/draft/addupdate','/x/web-interface/nav'])
 })
 
 test('verification allows native captions but requires all text and images in order and never writes',async t=>{

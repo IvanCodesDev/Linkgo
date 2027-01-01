@@ -11,6 +11,10 @@ import {awaitingReceipt,receiptMessages,requiresDraftId,saveTaskResult,type Deli
 
 const {missingResult,lostConnection,stalled,invalidStatus}=receiptMessages
 
+// During the handoff to a newly loaded 51CTO tab, a known attempt can
+// briefly be missing from storage. Both views must allow the same gap.
+export const receiptMissLimit=(platform:Target,attempt?:string)=>platform==='51cto'&&attempt?7:3
+
 export class PendingReceipt extends Error {
   lastProgress?:DeliveryProgress
   constructor(message:string,lastProgress?:DeliveryProgress){
@@ -107,7 +111,7 @@ function savedLink(reply:Reply,platform:Target,taskId:string):Extract<DeliveryRe
 // must never be treated as proof that the platform did not save the draft.
 export function detachedReceiptReader(task:LocalTask|TaskSummary,platform:Target){
   const pending=task[platform]
-  const stale=progressDeadline()
+  const stale=progressDeadline(platform)
   let misses=0
   let firstMiss=0
   let lastTick:DeliveryProgress|undefined
@@ -187,7 +191,13 @@ export async function saveDetachedResult(task:LocalTask|TaskSummary,platform:Tar
 export async function syncWaitingCto(task:LocalTask|TaskSummary,signal?:AbortSignal){
   const waiting=task['51cto']
   if(task.cancelledAt||waiting?.state!=='waitingEditor')return
-  const status=await readJobStatus(task.id,'51cto',signal,waiting.attempt)
+  const read=()=>readJobStatus(task.id,'51cto',signal,waiting.attempt)
+  let status=await read()
+  for(let reads=1;waiting.attempt&&status.unknown&&reads<receiptMissLimit('51cto',waiting.attempt);reads++){
+    await new Promise(resolve=>setTimeout(resolve,1000))
+    signal?.throwIfAborted()
+    status=await read()
+  }
   if(status.progress)return status.progress
   if(status.result?.waitForEditor){
     // Upgrade old waiting rows once from the durable extension receipt.

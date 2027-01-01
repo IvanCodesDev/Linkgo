@@ -56,7 +56,7 @@ function setup(t){
       batch.grants++
       if(batch.failGrant?.(batch.grants))return Response.json({ResponseMetadata:{Error:{Code:'NoGrant'}}})
       return Response.json({Result:{UploadAddress:{
-        StoreInfos:[{StoreUri:batch.uri??'tos-cn-i-73owjymdk6/'+batch.grants,Auth:'test'}],
+        StoreInfos:[{StoreUri:batch.uri??'tos-cn-i-73owjymdk6/'+(batch.allocate?.(batch.grants)??batch.grants),Auth:'test'}],
         SessionKey:'test',UploadHosts:batch.hosts?.(batch.grants)??['a.bytedtos.com','b.bytedtos.com']
       }}})
     }
@@ -150,6 +150,44 @@ test('Juejin resolves one object once for duplicate image bytes, including the c
   assert.equal(batch.writes[0].mark_content,'![甲]('+src+')\n\n![乙]('+src+')')
 })
 
+test('Juejin reissues a duplicate allocation before PUT and keeps the original cover and picture order',async t=>{
+  const batch=setup(t)
+  batch.allocate=n=>n===2?1:n
+  await batch.run(3)
+  assert.deepEqual(batch.puts.map(p=>p.split('/').pop()),['1','3','4'])
+  assert.equal(batch.writes.length,1)
+  assert.deepEqual([...batch.writes[0].mark_content.matchAll(/73owjymdk6\/(\d+)/g)].map(m=>m[1]),['1','3','4'])
+  assert.match(batch.writes[0].cover_image,/73owjymdk6\/1$/)
+})
+
+test('Juejin refuses continuously repeated grants and resumes at just the missing image',async t=>{
+  const batch=setup(t)
+  batch.allocate=()=>1
+  await assert.rejects(batch.run(2),/第 2\/2 张图片.*图片存储位置重复/)
+  assert.equal(batch.puts.length,1)
+  assert.equal(batch.writes.length,0)
+  batch.allocate=undefined
+  await batch.run(2,'retry')
+  assert.equal(batch.puts.length,2)
+  assert.equal(batch.writes.length,1)
+  assert.match(batch.writes[0].cover_image,/73owjymdk6\/1$/)
+})
+
+test('Juejin quarantines conflicting old cache entries and reserves later valid objects while repairing',async t=>{
+  const batch=setup(t)
+  batch.switchUser=true
+  await assert.rejects(batch.run(3),/账号已切换/)
+  const {uploaded}=batch.storage['juejin-draft:123:test']
+  const [a,b]=Object.keys(uploaded)
+  uploaded[b]=uploaded[a]
+  batch.switchUser=false
+  batch.allocate=n=>n===4?3:n
+  await batch.run(3,'retry')
+  assert.deepEqual(batch.puts.map(p=>p.split('/').pop()),['1','2','3','5','6'])
+  assert.equal(batch.writes.length,1)
+  assert.deepEqual([...batch.writes[0].mark_content.matchAll(/73owjymdk6\/(\d+)/g)].map(m=>m[1]),['5','6','3'])
+})
+
 test('Juejin waits for delayed URLs, chooses the matching backup and never re-uploads a committed object',async t=>{
   const batch=setup(t)
   const root='https://p0-xt.juejin.cn/'
@@ -233,6 +271,26 @@ test('Juejin keeps adjacent numeric 64-bit accounts separate during the final id
   await assert.rejects(batch.run(1),/账号已切换/)
   assert.equal(batch.writes.length,0)
   assert.ok(batch.storage['juejin-draft:7717873434252722211:test'])
+})
+
+test('Juejin requires the same unambiguous account on both sides of image uploads',async t=>{
+  const batch=setup(t)
+  const original=fetch
+  const success={err_no:0,data:{user_id:'123'}}
+  for(const data of [{...success,err_no:null},{...success,err_no:false},{...success,success:false},
+    {...success,data:{user_id:['123']}},{...success,data:{user_id:'123:other'}}]){
+    globalThis.fetch=(url,init)=>String(url).endsWith('/user/get')?Response.json(data):original(url,init)
+    await assert.rejects(batch.run(1),/账号|登录状态/)
+  }
+  assert.equal(batch.puts.length,0)
+  assert.deepEqual(batch.storage,{})
+  let reads=0
+  globalThis.fetch=(url,init)=>String(url).endsWith('/user/get')
+    ?Response.json(++reads===1?success:{...success,data:{user_id:['123']}})
+    :original(url,init)
+  await assert.rejects(batch.run(1),/账号|登录状态/)
+  assert.equal(batch.puts.length,1)
+  assert.equal(batch.writes.length,0)
 })
 
 test('Juejin checks a text-only draft before saving and pins retries to the starting account',async t=>{

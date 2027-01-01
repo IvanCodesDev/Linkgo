@@ -25,6 +25,42 @@ test('identity checks require platform-specific evidence, not a successful respo
   }
 })
 
+test('all JSON probes ignore cached profiles and login text on transient service failures',()=>{
+  for(const id of ['douyin','cnblogs','modelscope','aistudio','oschina','juejin','aliyun','volcengine',
+    'xiaohongshu','baijiahao','toutiao','yuque','googledev','sohu','weibo','bilibili','zhihu']){
+    for(const key of ['code','err_no','status_code','errno']){
+      for(const message of ['请先登录','请重新登录','登录已失效']){
+        const body={[key]:'503',message,data:{id:7,user_id:'19',uid:'20',isLogin:false,login:0}}
+        assert.equal(identityStatus(id,body,true),'unknown',id+' '+key)
+        assert.equal(identityStatus(id,{...body,[key]:429},true),'blocked',id+' '+key)
+      }
+    }
+  }
+})
+
+test('placeholder IDs, numeric arrays and malformed identity values cannot confirm login',()=>{
+  for(const value of ['guest','anonymous','NULL','undefined','-7','true','false',[],[7],-1,12.5,Infinity,NaN]){
+    assert.equal(identityStatus('zhihu',{id:value}),'unknown')
+    assert.equal(identityStatus('oschina',{success:true,result:{userId:value}}),'unknown')
+    assert.equal(identityStatus('googledev',{current_user:{id:value}}),'unknown')
+    assert.equal(identityStatus('yuque',{data:{id:value}}),'unknown')
+  }
+})
+
+test('community scans distinguish a gateway or malformed profile from a logged-out user',()=>{
+  for(const platform of ['aliyun','volcengine']){
+    const data=platform==='aliyun'?{uccId:44}:{user_id:0}
+    assert.equal(identityStatus(platform,{code:503,message:'请重新登录',data},true),'unknown')
+    assert.equal(identityStatus(platform,{code:'401',data},true),'out')
+    assert.equal(identityStatus(platform,{code:500,data},true),'unknown')
+  }
+  for(const invalid of [[42],{},true,-1]){
+    assert.equal(identityStatus('volcengine',{err_no:0,data:{user_id:invalid}},true),'unknown')
+  }
+  assert.equal(identityStatus('volcengine',{err_no:'unknown',data:{user_id:'42'}}),'unknown')
+  assert.equal(identityStatus('volcengine',{err_no:'0',data:{user_id:'7400219387058210401'}}),'in')
+})
+
 test('guest, challenge and failed account responses cannot confirm a session',()=>{
   assert.equal(identityStatus('douyin',{status_code:8,status_msg:'用户未登录'}),'out')
   assert.equal(identityStatus('douyin',{status_code:0,data:{user:{uid:'345'}}}),'in')
@@ -107,6 +143,27 @@ test('sign-in can land on a different host from the writer, even alongside an ol
   assert.equal(identityStatus('zhihu',{error:{code:403}}),'unknown')
 })
 
+test('Juejin and Zhihu never turn a service failure or an unusable author ID into a stale login decision',()=>{
+  for(const [id,valid] of [['juejin',{err_no:0,data:{user_id:'1001'}}],['zhihu',{id:'abc123'}]]){
+    for(const reply of [{code:503,message:'登录已过期'},{err_no:502,err_msg:'请重新登录'},{code:500,msg:'请先登录'}]){
+      assert.equal(identityStatus(id,{...valid,...reply},true),'unknown')
+    }
+    assert.equal(identityStatus(id,{...valid,code:401},true),'out')
+    assert.equal(identityStatus(id,{...valid,code:429},true),'blocked')
+  }
+  for(const err_no of [null,'',false,[],{}])assert.equal(identityStatus('juejin',{err_no,data:{user_id:'1001'}}),'unknown')
+  for(const user_id of ['true','guest',1.1,['1001']])assert.equal(identityStatus('juejin',{err_no:'0',data:{user_id}}),'unknown')
+  assert.equal(identityStatus('juejin',{err_no:'0',data:{user_id:'7717873434252722211'}}),'in')
+})
+
+test('a rate-limited identity request cannot be replaced by an old signed-out tab',async t=>{
+  globalThis.chrome={tabs:{query:async()=>[{id:2,url:'https://creator.douyin.com/creator-micro/home',status:'complete'}]},
+    scripting:{executeScript:async()=>[{result:'out'}]}}
+  t.after(()=>{delete globalThis.chrome})
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:429,headers:{'Retry-After':'30'}}))
+  assert.equal(await accountStatus('douyin',true),'blocked')
+})
+
 test('CSDN blog and creator tabs can hydrate after the first read without opening a new tab',async t=>{
   let probes=0
   globalThis.chrome={tabs:{query:async({url})=>{
@@ -165,6 +222,7 @@ test('dashboard data checks current accounts only and includes the 51CTO footer'
   })+'</script>'
   const yes=tc({isQCommunityLogined:true,isLogined:true})
   assert.equal(headerStatus('tencent',yes),'in')
+  assert.equal(headerStatus('tencent',yes+tc({isQCommunityLogined:false,isLogined:false,isQCloudLogined:false}),true),'conflict')
   assert.equal(headerStatus('tencent',tc({isQCommunityLogined:false,isLogined:false,isQCloudLogined:false})),'out')
   assert.equal(headerStatus('tencent',tc({isQCommunityLogined:false,isQCloudLogined:true})),'unknown')
   assert.equal(headerStatus('tencent',tc({})),'unknown')
@@ -172,14 +230,62 @@ test('dashboard data checks current accounts only and includes the 51CTO footer'
   assert.equal(headerStatus('tencent',yes+'<nav><a>登录</a></nav>'),'unknown')
   assert.equal(headerStatus('primebot','<script type="application/json" id="qyUserData">{"userId":78}</script>'),'in')
   assert.equal(headerStatus('primebot','<script type="application/json" id="qyUserData">null</script>'),'out')
+  const profile='<script type = "application/json" id = "qyUserData">{"userId":78}</script>'
+  assert.equal(headerStatus('primebot',profile),'in')
+  assert.equal(headerStatus('primebot',profile+profile.replace('{"userId":78}','null'),true),'conflict')
+  assert.equal(headerStatus('primebot',profile.replace('78','"author"')),'unknown')
   const cto=(id,flag)=>'<script>var userId="'+id+'"; var uid="'+id+'"; var user_id="'+id+'"; var isLogin='+flag+';</script>'
   assert.equal(headerStatus('51cto',cto('',0)),'out')
   assert.equal(headerStatus('51cto',cto('',1)),'unknown')
+  const spaced=cto('7',1).replaceAll('"',"'").replaceAll('=',' = ').replace('<script>','<script nonce="test" type="text/javascript">')
+  assert.equal(headerStatus('51cto',spaced),'in')
+  assert.equal(headerStatus('51cto',spaced+cto('',0),true),'conflict')
+  for(const source of [spaced.replace('text/javascript','text/plain'),spaced.replace('var userId','// var userId'),
+    spaced.replace('nonce','src'),spaced.replace('isLogin = 1','isLogin = 10'),'<template>'+spaced+'</template>'])
+    assert.equal(headerStatus('51cto',source),'unknown')
   assert.equal(headerStatus('51cto','<title>访问受限</title>'+cto('7',1)),'unknown')
   globalThis.chrome={tabs:{query:async()=>[]}}
   t.after(()=>{delete globalThis.chrome})
   t.mock.method(globalThis,'fetch',async()=>new Response(' '.repeat(310000)+cto('7',1),{headers:{'Content-Type':'text/html'}}))
   assert.equal(await accountStatus('51cto'),'in')
+})
+
+test('Douyin checks verified identity fields only and ignores service errors containing old login hints',()=>{
+  const profile={status_code:0,user_info:{},data:{user_info:{uid_str:'7860021876543219876'}}}
+  assert.equal(identityStatus('douyin',profile),'in')
+  for(const id of [['123'],{},'-1','0','1.5','1e8',false,null]){
+    assert.equal(identityStatus('douyin',{status_code:0,user_info:{uid:id}}),'unknown')
+  }
+  for(const change of [{status_code:503,status_msg:'请重新登录'},{code:502,msg:'未登录'},{err_no:1},{success:false}]){
+    assert.equal(identityStatus('douyin',{...profile,...change},true),'unknown')
+  }
+  assert.equal(identityStatus('douyin',{...profile,code:401},true),'out')
+  assert.equal(identityStatus('douyin',{...profile,status_code:429},true),'blocked')
+})
+
+test('X uses private navigation and current account controls, never an author, external link or post',async t=>{
+  const dom=new JSDOM('',{url:'https://x.com/home'})
+  t.after(()=>dom.window.close())
+  dom.window.HTMLElement.prototype.getClientRects=()=>[{}]
+  for(const key of ['document','location','getComputedStyle']){
+    globalThis[key]=dom.window[key]
+    t.after(()=>{delete globalThis[key]})
+  }
+  await t.waitFor(()=>assert.equal(document.readyState,'complete'))
+  const check=markup=>{
+    document.body.innerHTML=markup
+    return visibleAccount(location.origin,'x',true)
+  }
+  const nav='<div data-testid="BottomBar"><a href="/home/"></a><a href="/notifications?filter=all"></a><a href="/i/chat/"></a></div>'
+  assert.equal(check(nav),'in')
+  assert.equal(check('<div role="button" aria-label="账号菜单"></div>'),'in')
+  assert.equal(check('<header><div class="user-avatar"><img></div></header>'),'unknown')
+  assert.equal(check('<a href="/notifications"></a><a id="sidebar-compose-post" href="https://other.test/compose/post"></a>'),'unknown')
+  assert.equal(check('<article>'+nav+'</article><main><span>Sign in</span></main>'),'unknown')
+  assert.equal(check('<div data-testid="tweet"><button data-testid="loginButton"></button></div>'+nav),'in')
+  assert.equal(check('<div role="alert">Your session has expired. Please log in again.</div>'+nav),'expired')
+  assert.equal(check('<div role="dialog">Verify you are human</div>'+nav),'blocked')
+  assert.equal(check('<button data-testid="loginButton"></button>'+nav),'conflict')
 })
 
 test('account indicators work with hydrated menus and non-button dashboard controls',async t=>{
@@ -329,6 +435,20 @@ test('manual tab switches read matching live account UI only, no network or tab 
   assert.deepEqual(calls,[9])
 })
 
+test('a delayed open-tab result is discarded if its page closed, refreshed or changed during the scan',async t=>{
+  const tab={id:92,url:'https://www.csdn.net/',status:'complete'}
+  let after
+  globalThis.chrome={tabs:{query:async()=>[tab],get:async()=>{
+    if(!after)throw Error('tab closed')
+    return {...tab,...after}
+  }},scripting:{executeScript:async()=>[{result:'in'}]}}
+  t.after(()=>{delete globalThis.chrome})
+  for(after of [null,{discarded:true},{status:'loading'},{pendingUrl:'https://www.csdn.net/'},{url:'https://www.csdn.net/login'}])
+    assert.deepEqual(await openAccountStates(['csdn']),{})
+  after={}
+  assert.deepEqual(await openAccountStates(['csdn']),{csdn:'in'})
+})
+
 function mockReview(t,inspect){
   const tabs=new Map(),created=[],removed=[],listeners=new Set()
   const manifest=JSON.parse(readFileSync(new URL('../../extension/manifest.json',import.meta.url),'utf8'))
@@ -358,6 +478,17 @@ function mockReview(t,inspect){
   })
   return {created,removed}
 }
+
+test('overlapping reviews reuse the same platform and return a busy slot without opening a third tab',async t=>{
+  const {created,removed}=mockReview(t,()=> 'blocked')
+  const a=reviewAccount('csdn',7),b=reviewAccount('wechat',7),reuse=reviewAccount('csdn',7)
+  assert.deepEqual(await reviewAccount('x',7),{status:'unknown',reason:'busy'})
+  for(const reply of await Promise.all([a,b,reuse]))assert.equal(reply.reason,'blocked')
+  assert.equal(created.length,2)
+  assert.equal(removed.length,2)
+  assert.equal((await reviewAccount('x',7)).reason,'blocked')
+  assert.equal(removed.length,3)
+})
 
 test('review is opt-in and only uses approved landing pages, even when a challenge is visible',async t=>{
   const {created,removed}=mockReview(t,()=> 'blocked')
@@ -458,6 +589,11 @@ test('unrecognized creator menus use only fixed read-only first-party checks and
   t.after(()=>{delete globalThis.location})
   for(const [id,path,valid] of [
     ['douyin','/aweme/v1/creator/pc/user/info/',{status_code:0,data:{user_info:{uid_str:'1346'}}}],
+    ['aliyun','/developer/api/my/user/getUser',{success:true,data:{uccId:'creator-7'}}],
+    ['xiaohongshu','/api/galaxy/user/info',{code:0,data:{userId:'creator_5'}}],
+    ['zhihu','/api/v4/me',{id:'creator-3'}],
+    ['googledev','/session/current.json',{current_user:{id:712}}],
+    ['toutiao','/mp/agw/media/get_media_info',{data:{media:{id:'0'},media_id:456}}],
     ['yuque','/api/mine',{data:{id:56}}],
     ['volcengine','/api/fe/v1/user',{err_no:0,data:{user_id:'12345'}}],
     ['sohu','/mpbp/bp/account/list?_=',{data:{data:[{accounts:[{id:23}]}]}}]
@@ -474,9 +610,113 @@ test('unrecognized creator menus use only fixed read-only first-party checks and
     globalThis.location=new URL('https://example.org/')
     assert.equal(await probe.func(id),'unknown')
   }
-  assert.equal(fetch.mock.callCount(),16)
-  assert.equal(probes.length,4)
-  assert.deepEqual(removed,[100,101,102,103])
+  assert.equal(fetch.mock.callCount(),36)
+  assert.equal(probes.length,9)
+  assert.deepEqual(removed,created.map(tab=>tab.id))
+})
+
+test('a user ID left in a failed profile cannot authorize a writer or the account dialog',async t=>{
+  let probe,reply
+  const {created}=mockReview(t,(tab,{func})=>{
+    tab.status='complete'
+    if(func===visibleAccount)return 'unknown'
+    probe=func
+    return 'in'
+  })
+  t.mock.method(globalThis,'fetch',async()=>reply)
+  t.after(()=>{delete globalThis.location})
+  for(const id of ['aliyun','xiaohongshu']){
+    await reviewAccount(id,7)
+    globalThis.location=new URL(created.at(-1).url)
+    const valid={code:0,success:true,data:id==='aliyun'?{uccId:'member'}:{userId:'member'}}
+    for(const [patch,state] of [
+      [{code:503,message:'请先登录'},'unknown'],[{code:429},'blocked'],[{message:'登录过期'},'expired'],
+      [{errors:['unavailable']},'unknown'],[{data:{userId:'guest',uccId:'guest'}},'unknown'],
+      ...(id==='aliyun'?[ [{success:'false'},'unknown'],[{success:0},'unknown'] ]:
+        [ [{code:123},'unknown'],[{status_code:12},'unknown'],[{errno:'not a number'},'unknown'] ])
+    ]){
+      const body={...valid,...patch}
+      reply=Response.json(body)
+      assert.equal(await probe(id),state,id)
+      assert.equal(identityStatus(id,body,true),state,id)
+    }
+    for(const [options,state] of [[{status:401},'out'],[{status:206},'unknown'],[{headers:{'Content-Range':'bytes 1-2/3'}},'unknown'],
+      [{status:503},'unknown'],[{headers:{'Retry-After':'20'}},'blocked']]){
+      reply=Response.json(valid,options)
+      assert.equal(await probe(id),state)
+    }
+  }
+})
+
+test('Volcengine dashboard never treats an error, a partial profile or a challenge as a usable account',async t=>{
+  let probe
+  const {created}=mockReview(t,(tab,options)=>{
+    tab.status='complete'
+    if(options.func===visibleAccount)return 'unknown'
+    probe=options.func
+    return 'in'
+  })
+  await reviewAccount('volcengine',7)
+  globalThis.location=new URL(created[0].url)
+  t.after(()=>{delete globalThis.location})
+  const ok={err_no:0,data:{user_id:'7481923012374567123'}}
+  let reply
+  t.mock.method(globalThis,'fetch',async()=>reply)
+  for(const [status,response] of [
+    ['unknown',Response.json(ok,{status:206})],
+    ['unknown',Response.json(ok,{headers:{'Content-Range':'bytes 0-45/200'}})],
+    ['blocked',Response.json({...ok,err_msg:'需要安全验证'})],
+    ['expired',Response.json({...ok,err_msg:'登录已过期'})],
+    ['unknown',Response.json({...ok,err_no:500,err_msg:'请重新登录'})],
+    ['out',Response.json({...ok,err_no:'401'})],
+    ['in',Response.json(ok)]
+  ]){
+    reply=response
+    assert.equal(await probe('volcengine'),status)
+  }
+})
+
+test('a provisional Douyin login screen gets two bounded same-origin observations, never a composer',async t=>{
+  const states=['out','in','unknown','in','blocked','expired','out','out']
+  const {created,removed}=mockReview(t,(tab,options)=>{
+    if(options.func===visibleAccount){tab.status='complete';return 'out'}
+    assert.equal(options.world,'ISOLATED')
+    assert.deepEqual(options.args,['douyin'])
+    return states.shift()
+  })
+  for(const expected of [{status:'in'},{status:'in'},{status:'unknown',reason:'blocked'},{status:'expired'},{status:'out'}])
+    assert.deepEqual(await reviewAccount('douyin',7),expected)
+  assert.equal(states.length,0)
+  assert.equal(removed.length,5)
+  assert.ok(created.every(tab=>tab.url==='https://creator.douyin.com/creator-micro/home'))
+})
+
+test('Douyin isolated and quick checks agree on guests, service faults and valid profiles',async t=>{
+  let probe,reply
+  const {created}=mockReview(t,(tab,options)=>{
+    tab.status='complete'
+    if(options.func===visibleAccount)return 'unknown'
+    probe=options.func
+    return 'in'
+  })
+  await reviewAccount('douyin',7)
+  globalThis.location=new URL(created[0].url)
+  t.after(()=>{delete globalThis.location})
+  t.mock.method(globalThis,'fetch',async()=>reply)
+  const profile={status_code:0,data:{user:{uid:'24444'}}}
+  for(const body of [profile,{...profile,user_info:{}},{status_code:0,uid:['123']},
+    {...profile,err_no:1},{...profile,status_code:503,status_msg:'请重新登录'},
+    {status_code:8,status_msg:'未登录'},{status_code:401},{...profile,status_code:429}]){
+    reply=Response.json(body)
+    assert.equal(await probe('douyin'),identityStatus('douyin',body,true))
+  }
+  for(const [expected,response] of [['out',new Response(null,{status:401})],
+    ['blocked',new Response(null,{status:401,headers:{'Retry-After':'30'}})],
+    ['blocked',Response.json(profile,{headers:{'Retry-After':'20'}})],
+    ['unknown',Response.json(profile,{status:206})]]){
+    reply=response
+    assert.equal(await probe('douyin'),expected)
+  }
 })
 
 test('Volcengine checks a provisional guest in its own origin before asking for login',async t=>{
@@ -515,7 +755,7 @@ test('Baijiahao dashboard checks its own session once without sharing account da
     assert.equal(options.method??'GET','GET')
     return new Response('bjhdraft('+JSON.stringify(results.shift())+');')
   })
-  for(const status of ['in','unknown','unknown','expired'])assert.equal(await read(),status)
+  for(const status of ['in','unknown','blocked','expired'])assert.equal(await read(),status)
   location.pathname='/builder/theme/bjh/login'
   assert.equal(await read(),'unknown')
   assert.equal(fetch.mock.callCount(),4)
@@ -594,8 +834,61 @@ test('OSChina retries a slow session read only after a fresh dashboard check',as
     if(reply instanceof Error)throw reply
     return reply
   })
-  for(const expected of ['transient','transient','unknown','unknown','unknown','expired','in'])
+  for(const expected of ['transient','transient','blocked','blocked','blocked','expired','in'])
     assert.equal(await read(),expected)
+})
+
+for(const [id,profile] of [['oschina',{success:true,result:{userId:77}}],['baijiahao',{errno:0,errmsg:'success',data:{user:{userid:77}}}]]){
+  test(id+' ignores a partial profile, service error, and an explicit pause during first-party inspection',async t=>{
+    let fn
+    const {created}=mockReview(t,(tab,options)=>{
+      if(options.func===visibleAccount){tab.status='complete';return 'unknown'}
+      fn=options.func
+      return 'blocked'
+    })
+    assert.deepEqual(await reviewAccount(id,7),{status:'unknown',reason:'blocked'})
+    globalThis.location=new URL(created[0].url)
+    t.after(()=>delete globalThis.location)
+    let response
+    t.mock.method(globalThis,'fetch',async()=>response)
+    for(const [next,expected] of [
+      [Response.json(profile,{headers:{'Retry-After':'10'}}),'blocked'],
+      [Response.json(profile,{headers:{'Content-Range':'bytes 0-144/200'}}),'unknown'],
+      [Response.json(profile,{status:206}),'unknown'],
+      [Response.json({...profile,code:503,message:'请重新登录',errmsg:'登录过期'}),'unknown'],
+      [Response.json(profile),'in']
+    ]){
+      response=next
+      assert.equal(await fn(),expected)
+    }
+  })
+}
+
+test('a reload at the same dashboard URL starts a new profile observation',async t=>{
+  const {removed}=mockReview(t,()=>assert.fail('custom frames below'))
+  const frames=[['first','in'],['second','in'],['second','expired']]
+  chrome.scripting.executeScript=async()=>{
+    const [documentId,result]=frames.shift()
+    return [{documentId,result}]
+  }
+  assert.deepEqual(await reviewAccount('huawei',7),{status:'expired'})
+  assert.deepEqual(removed,[100])
+  assert.equal(frames.length,0)
+})
+
+test('account reads cannot finalize after a silent cross-origin redirect or a pin',async t=>{
+  let pin=true
+  const {created,removed}=mockReview(t,(tab,options)=>{
+    if(options.func===visibleAccount){tab.status='complete';return 'unknown'}
+    if(pin)tab.pinned=true
+    else tab.url='https://mp.csdn.net/'
+    return 'in'
+  })
+  assert.deepEqual(await reviewAccount('baijiahao',7),{status:'unknown'})
+  assert.deepEqual(removed,[])
+  pin=false
+  assert.deepEqual(await reviewAccount('yuque',7),{status:'unknown',reason:'redirect'})
+  assert.deepEqual(removed,[created[1].id])
 })
 
 test('OSChina drops a late read and leaves a tab selected by the user open',async t=>{

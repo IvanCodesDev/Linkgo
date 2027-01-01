@@ -1,3 +1,7 @@
+// Worker-only binding. A studio message cannot supply this symbol over
+// runtime messaging. A resumed job receives a fresh binding after dequeue.
+export const ctoReceiptKey=Symbol('51CTO job key')
+
 // This function also runs inside the official page via chrome.scripting.
 export function readCtoBlock(stage) {
   const status = performance.getEntriesByType('navigation')[0]?.responseStatus

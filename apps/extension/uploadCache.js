@@ -69,6 +69,77 @@ export function mediaLinkReady(url){
   return true
 }
 
+// Within one submission a repeated image may share an upload. A delayed
+// callback for a *different* file must not silently duplicate a previous
+// photo. Restrict path-only comparisons to the known object CDNs.
+export function articleImageBatch(name,total,objectId){
+  const files=new Map(),objects=new Map()
+  return {
+    get:digest=>files.get(digest),
+    record(digest,asset,position){
+      const label=name+'第 '+position+'/'+total+' 张图片'
+      let url
+      try{url=new URL(asset.url)}catch{}
+      if(typeof asset.url!=='string'||!url||!['http:','https:'].includes(url.protocol)||
+        url.username||url.password||url.pathname==='/'||!mediaLinkReady(url))
+        throw Error(label+'地址无效或已过期，请重试此平台')
+      url.hash=''
+      // A different expiry or temporary signature does not indicate a
+      // different file. Preserve identifiers on query-based image services.
+      for(const param of [...url.searchParams.keys()]){
+        if(/^(?:x-(?:oss|amz)-.+|signature|expires|sign|token|auth_key)$/i.test(param))url.searchParams.delete(param)
+      }
+      const key=/(^|\.)(csdnimg\.cn|qpic\.cn|qlogo\.cn)$/i.test(url.hostname)?
+        url.host+url.pathname:url.href
+      // Some APIs return both a display URL and a separate object ID.
+      // Rotating the CDN host must not hide reuse of the same object.
+      const keys=[key]
+      if(objectId){
+        const id=objectId(asset,url)
+        if(typeof id!=='string'||!id)throw Error(label+'缺少图片编号，已停止写入')
+        keys.push('object:'+id)
+      }
+      for(const value of keys){
+        const prior=objects.get(value)
+        if(prior&&prior.digest!==digest)
+          throw Error(label+'与第 '+prior.position+' 张地址重复，已停止写入')
+      }
+      for(const value of keys)if(!objects.has(value))objects.set(value,{digest,position})
+      files.set(digest,asset)
+    }
+  }
+}
+
+// For sequential upload APIs. Check new results before uploadCache can
+// persist them. Older caches can also contain two files with the same URL.
+export function checkedArticleUploads(cache,name,total,objectId){
+  const batch=articleImageBatch(name,total,objectId)
+  const completed=new Map()
+  return async (data,position,upload,role='body',onHit)=>{
+    const digest=await imageDigest(data)
+    const key=role+':'+digest
+    const prior=completed.get(key)
+    if(prior&&mediaLinkReady(new URL(prior.url))){
+      batch.record(digest,prior,position)
+      onHit?.()
+      return prior
+    }
+    let uploaded=false
+    const asset=await cache.use(data,async()=>{
+      const result=await upload()
+      batch.record(digest,result,position)
+      uploaded=true
+      return result
+    },role,onHit,digest)
+    if(!uploaded){
+      try{batch.record(digest,asset,position)}
+      catch(error){await cache.clear();throw error}
+    }
+    completed.set(key,asset)
+    return asset
+  }
+}
+
 function reusable(image,platform){
   if(platform==='notion')return typeof image?.fileId==='string'&&
     /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(image.fileId)&&
@@ -117,8 +188,10 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false,{defe
   async function save(id,upload){
     const result=await upload()
     if(!reusable(result,platform))return result
-    const {url,uri,width,height,fileId}=result
+    const {url,uri,width,height,fileId,objectDigest}=result
     record.entries[id]=platform==='notion'?{fileId,expiresAt:result.expiresAt}:{url,uri,width,height,fileId}
+    if(platform==='modelscope'&&typeof objectDigest==='string'&&/^[a-f0-9]{64}$/.test(objectDigest))
+      record.entries[id].objectDigest=objectDigest
     if(cleared)return result
     record.times??={}
     record.times[id]=record.updatedAt=Date.now()
@@ -137,8 +210,13 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false,{defe
   }
   return {
     flush,
-    async use(data,upload,role='body',onHit){
-      const id=role+':'+await imageDigest(data)
+    // Reserve earlier destinations on a resumed upload, even if the
+    // references now occur in a different order.
+    reservedObjects:()=>Object.values(record.entries).map(entry=>entry?.objectDigest)
+      .filter(value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)),
+    reservedFileIds:()=>Object.values(record.entries).filter(entry=>reusable(entry,platform)).map(entry=>entry.fileId),
+    async use(data,upload,role='body',onHit,digest){
+      const id=role+':'+(digest??await imageDigest(data))
       if(cleared)return upload()
       // Recheck the stored reference after the first upload. Rejections
       // propagate to all waiters, and signed URLs are never shared.

@@ -1,4 +1,5 @@
-import {fileLabel,fileMarkup,filePath,storeFile,type FileKind} from './articleFiles'
+import {fileLabel,fileMarkup,filePath,imageFile,pictureInput,storeFile,type FileKind} from './articleFiles'
+import {pictureMime} from './markdownMetadata'
 import {readRemote} from './clipboardImages'
 import {imageBatchReader,importImages} from './importImages'
 import {referenceKey,tableCoordinates} from './tablePipes'
@@ -158,13 +159,65 @@ export function replaceResource(item:Resource,url:string):string{
   return address?markup.slice(0,address.from)+url+markup.slice(address.to):markup.slice(0,labelEnd)+'('+url+')'
 }
 
-export function isRemotePicture(item:Resource){
+export function isRemotePicture(item:Pick<Resource,'url'|'kind'>){
   if(item.kind!=='image'||!/^https:\/\//i.test(item.url)||filePath(item.url))return false
   try{
     const url=new URL(item.url)
-    return !url.port&&!url.username&&!url.password&&url.hostname.includes('.')&&
-      !/^(?:\d+\.|.*\.(?:local|localhost|internal)$)/i.test(url.hostname)
+    const host=url.hostname.replace(/\.$/,'')
+    return !url.port&&!url.username&&!url.password&&host.includes('.')&&
+      !/^(?:[\d.]+$|.*\.(?:local|localhost|internal)$)/i.test(host)
   }catch{return false}
+}
+
+export type PictureMatch={file:File,items:Resource[]}
+
+// Only pair by an unambiguous filename, never by picker order. Repeated
+// occurrences of one address may share a file. Different signed URLs may not.
+export function matchOriginals(problems:Resource[],files:File[]){
+  const fold=(name:string)=>name.normalize('NFC').toLowerCase()
+  const byName=new Map<string,File|null>()
+  for(const file of files){
+    if(!file.size||!pictureInput(file))continue
+    const key=fold(file.name)
+    byName.set(key,byName.has(key)?null:file)
+  }
+  const matches=new Map<File,PictureMatch|null>()
+  for(const item of problems){
+    if(item.kind!=='image'||!item.missing&&!isRemotePicture(item))continue
+    let name=''
+    if(!item.missing){
+      try{name=decodeURIComponent(new URL(item.url).pathname.split('/').pop()??'')}
+      catch{continue}
+    }
+    if(!pictureMime(name))name=item.label.trim()
+    if(!pictureMime(name)||/[/\\\u0000-\u001f]/.test(name))continue
+    const file=byName.get(fold(name))
+    if(!file)continue
+    const group=matches.get(file)
+    if(group===undefined)matches.set(file,{file,items:[item]})
+    else if(group&&item.url&&group.items[0].url===item.url)group.items.push(item)
+    else matches.set(file,null)
+  }
+  return [...matches.values()].filter((match):match is PictureMatch=>!!match)
+}
+
+export async function saveMatchedOriginals(matches:PictureMatch[],signal:AbortSignal,progress:(n:number,total:number)=>void){
+  const changes:{from:number,to:number,insert:string}[]=[]
+  let failed=0
+  await importImages(matches,signal,async({items,file},inner)=>{
+    try{
+      const original=await imageFile(file)
+      const bitmap=await createImageBitmap(original,{resizeWidth:1,resizeHeight:1})
+      bitmap.close()
+      const path=await storeFile(original,inner)
+      for(const item of items)changes.push({from:item.from,to:item.to,insert:replaceResource(item,path)})
+    }catch(error){
+      inner.throwIfAborted()
+      if(error instanceof DOMException&&error.name==='QuotaExceededError')throw error
+      failed+=items.length
+    }
+  },progress)
+  return {changes:changes.sort((a,b)=>a.from-b.from),failed}
 }
 
 // Retry only linked images. The editor applies these edits in one undo step,

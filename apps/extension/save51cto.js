@@ -1,5 +1,5 @@
 // Runs in the official writing page. The session and form token stay on 51CTO.
-export async function saveCtoDraft(mode, title, markdown, excerpt) {
+export async function saveCtoDraft(mode, title, markdown, excerpt, expectedAccount) {
   const list=mode==='listReady'
   const path=list?/^\/creative-center\/draft\/?$/:/^\/blogger\/publish\/?$/
   if (location.origin !== 'https://blog.51cto.com' || !path.test(location.pathname)) {
@@ -32,10 +32,11 @@ export async function saveCtoDraft(mode, title, markdown, excerpt) {
   }
   if (heading.maxLength > 0 && title.length > heading.maxLength) return {error:'标题超过 51CTO 长度限制'}
   if (resume) return {loadedAt:performance.timeOrigin}
+  const account=heading.form?.querySelector('input[type=hidden][name=user_id],input[type=hidden][name=uid]')?.value
   if (mode === 'ready') {
-    const account=heading.form?.querySelector('input[type=hidden][name=user_id],input[type=hidden][name=uid]')?.value
     return /^[1-9]\d*$/.test(account||'')?{ready:true,account}:{ready:true}
   }
+  if(expectedAccount&&expectedAccount!==account)return {error:'51CTO账号已切换，请切回原账号后重试'}
   if (mode !== 'save' || !title.trim() || !markdown.trim()) return {error:'51CTO 草稿需要标题和正文'}
   // Empty identifiers request a new, unpublished Markdown draft. Never reuse
   // an identifier from a previously restored form or touch its editable fields.
@@ -54,17 +55,25 @@ export async function saveCtoDraft(mode, title, markdown, excerpt) {
     })
     if (response.status === 401) return {error:'请登录 51CTO 后继续分发'}
     if ([403, 451, 567].includes(response.status)) return {error:'51CTO 拒绝保存草稿（HTTP '+response.status+'）'}
-    if (!response.ok) return {error:uncertain}
-    const result = await response.json()
+    if (!response.ok||response.status===206||response.headers.has('content-range')||response.headers.has('retry-after')) return {error:uncertain}
+    const result = JSON.parse(await response.text(),(key,value,context)=>
+      key==='did'&&typeof value==='number'&&!Number.isSafeInteger(value)?context?.source:value)
+    const id = result?.data?.did
+    if(result?.success===false||result?.error||result?.data?.success===false)return {error:uncertain}
     if (result?.status !== 1 && result?.status !== '1') {
+      if(id)return {error:uncertain}
       const reason = result?.msg || result?.message
       return typeof reason === 'string' && reason.trim()
         ? {error:'51CTO 拒绝保存草稿：'+reason.trim().slice(0,160)} : {error:uncertain}
     }
-    const id = result.data?.did
-    if (!(typeof id === 'string' || Number.isSafeInteger(id)) || !/^[1-9]\d*$/.test(String(id))) return {error:uncertain}
+    // The service can acknowledge a save without returning did. Older
+    // browsers may also lose precision on a numeric ID. Never construct
+    // a link from a rounded number. Allow only the read-only lookup.
+    if (id==null||id===''||typeof id==='number'&&Number.isInteger(id)&&id>Number.MAX_SAFE_INTEGER)
+      return {error:uncertain,lostReply:true}
+    if (!(typeof id === 'string' || Number.isSafeInteger(id)) || !/^[1-9]\d{0,24}$/.test(String(id))) return {error:uncertain}
     return {url:location.origin + '/blogger/draft/' + id}
   } catch {
-    return {error:uncertain}
+    return {error:uncertain,lostReply:true}
   }
 }

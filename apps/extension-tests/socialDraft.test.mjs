@@ -83,6 +83,65 @@ test('Zhihu never records an unrelated origin as a recoverable editor after past
   assert.deepEqual(writer.opened,['https://zhuanlan.zhihu.com/write'])
 })
 
+for(const stage of ['write','receipt','detached','read','read twice','unrelated','pending','no id','changed']){
+  test('Zhihu restores only a committed private draft on a missing reply: '+stage,async t=>{
+    expirePage(t)
+    const {article,opened,store,tabs}=zhihuWriter(t)
+    const key='editor:zhihu:'+article.taskId
+    const read=stage.startsWith('read')
+    const write=stage!=='receipt'&&!read
+    let writes=0,reads=0
+    const get=chrome.tabs.get
+    chrome.tabs.get=async id=>({...await get(id),...(stage==='pending'&&writes?{pendingUrl:zhihuUrl+'/other'}:{})})
+    const original=chrome.scripting.executeScript
+    if(read)store[key]=zhihuUrl
+    chrome.scripting.executeScript=async options=>{
+      const {target,args,func}=options
+      if(func.name==='zhihuSaveReceipt')return stage==='receipt'?new Promise(()=>{}):original(options)
+      if(args[1]==='verify'){
+        reads++
+        if(read&&(reads===1||stage==='read twice'))return new Promise(()=>{})
+        if(stage==='changed')return [{result:{error:'知乎重开后内容不符，请核对草稿箱'}}]
+        return original(options)
+      }
+      assert.equal(args[1],'write')
+      writes++
+      if(stage!=='no id')tabs.set(target.tabId,stage==='unrelated'?zhihuUrl.replace('zhihu.com','example.org'):zhihuUrl)
+      if(stage==='detached')throw Error('Frame was removed')
+      return write?new Promise(()=>{}):original(options)
+    }
+    const attempt=socialDraft({...article,verifyOnly:read},()=>{})
+    if(['unrelated','pending','no id'].includes(stage)){
+      await assert.rejects(attempt,/核对草稿箱/)
+      assert.equal(store[key],undefined)
+      assert.equal(reads,0)
+    }else{
+      if(stage==='read twice')await assert.rejects(attempt,/核对草稿箱/)
+      else if(stage==='changed')await assert.rejects(attempt,/内容不符/)
+      else assert.equal((await attempt).url,zhihuUrl)
+      assert.equal(store[key],zhihuUrl)
+      assert.equal(reads,read?2:1)
+      assert.ok(opened.slice(read?0:1).every(url=>url===zhihuUrl))
+    }
+    assert.equal(writes,read?0:1)
+    assert.equal(tabs.size,0)
+  })
+}
+
+test('Zhihu ignores frozen and off-domain prerequisite tabs and tolerates a stalled unrelated check',async t=>{
+  expirePage(t)
+  const {article}=zhihuWriter(t)
+  chrome.tabs.query=async()=>[{id:11,url:zhihuUrl,frozen:true},{id:12,url:zhihuUrl,discarded:true},
+    {id:13,url:'https://example.org/write'},{id:14,url:zhihuUrl,pendingUrl:zhihuUrl},{id:15,url:zhihuUrl}]
+  const script=chrome.scripting.executeScript,probes=[]
+  chrome.scripting.executeScript=async options=>{
+    if(options.target.tabId>=11){probes.push(options.target.tabId);return new Promise(()=>{})}
+    return script(options)
+  }
+  assert.equal((await socialDraft(article,()=>{})).url,zhihuUrl)
+  assert.deepEqual(probes,[15])
+})
+
 test('Zhihu verifies a fresh draft on a second page and keeps subsequent retries read-only',async t=>{
   const {article,opened,modes}=zhihuWriter(t)
   assert.deepEqual(await socialDraft(article,()=>{}),{url:zhihuUrl})
@@ -107,6 +166,254 @@ test('Zhihu refuses missing, unrelated and redirected editor addresses on readba
   redirect(null)
   assert.deepEqual(await check(),{url:zhihuUrl})
   assert.deepEqual(modes,['verify'])
+})
+
+for(const lost of ['missing','removed','redirect','same','readRedirect'])test('InfoQ preserves a single creation click when navigation loses the return value: '+lost,async t=>{
+  const url='https://xie.infoq.cn/draft/915'
+  const tabs=new Map(),calls=[],store={}
+  let id=0,prepared=0,checks=0
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{if(ms<2000)queueMicrotask(fn)})
+  globalThis.chrome={
+    tabs:{create:async options=>{tabs.set(++id,options.url);return {id}},get:async id=>({url:tabs.get(id)}),remove:async id=>tabs.delete(id)},
+    storage:{local:{get:async()=>store,set:async patch=>Object.assign(store,patch)}},
+    scripting:{executeScript:async({target,func,args})=>{
+      if(func.name==='enterInfoq'){
+        calls.push('create')
+        if(lost!=='same')tabs.set(target.tabId,lost==='redirect'?'https://example.org/draft/915':url)
+        if(lost==='removed')throw Error('Frame with ID 0 was removed.')
+        return [{}]
+      }
+      assert.equal(tabs.get(target.tabId),url)
+      if(func.name==='prepareToutiaoHtml'){
+        if(!prepared++)throw Error('Document was unloaded')
+        return [{result:args[0]}]
+      }
+      assert.equal(func.name,'editRich')
+      calls.push(args[1])
+      if(args[1]==='verify'&&!checks++){
+        if(lost==='readRedirect')tabs.set(target.tabId,url+'0')
+        return [{}]
+      }
+      return [{result:{ok:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const run=socialDraft({platform:'infoq',taskId:'nav',title:'示例',html:'<p>正文</p>',images:[]},()=>{})
+  if(lost==='redirect'||lost==='same'){
+    await assert.rejects(run,/未收到编辑器确认/)
+    assert.deepEqual(calls,['create'])
+    assert.deepEqual(store,{})
+  }else{
+    assert.deepEqual(await run,{url})
+    assert.deepEqual(calls,['create','write','verify','verify'])
+    assert.equal(store['editor:infoq:nav'],url)
+    assert.equal(prepared,2)
+  }
+  assert.equal(tabs.size,0)
+})
+
+test('InfoQ reports slow readback and retries the same URL without repeating the write',async t=>{
+  const url='https://xie.infoq.cn/draft/442'
+  const tabs=new Map(),modes=[],labels=[]
+  let id=0,probe
+  t.mock.method(globalThis,'setTimeout',(cb,ms)=>{
+    if(ms===2000)probe=cb
+    else if(ms>=100000)return
+    else queueMicrotask(cb)
+  })
+  globalThis.chrome={
+    tabs:{create:async opts=>{tabs.set(++id,opts.url);return {id}},get:async i=>({url:tabs.get(i)}),remove:async i=>tabs.delete(i)},
+    storage:{local:{get:async()=>({}),set:async()=>{}}},
+    scripting:{executeScript:async({func,args,target})=>{
+      if(func.name==='enterInfoq'){tabs.set(target.tabId,url);return [{result:{ok:true}}]}
+      if(func.name==='prepareToutiaoHtml'){
+        assert.equal(args[0],article.html)
+        return [{result:args[0]}]
+      }
+      assert.equal(tabs.get(target.tabId),url)
+      if(func.name==='uploadedPictureCount')return [{result:1}]
+      assert.equal(func.name,'editRich')
+      if(args[1]==='write')assert.match(args[3],/data:image\/png;base64,AA==/)
+      else assert.equal(args[3],article.html)
+      modes.push(args[1])
+      await probe()
+      return [{result:modes.length===2?{error:'图片还未就绪'}:{ok:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const article={platform:'infoq',taskId:'slow',title:'配图',html:'<img src="abc"><p>段落</p>',
+    images:[{marker:'abc',source:'data:image/png;base64,AA=='}]}
+  assert.deepEqual(await socialDraft(article,(_,label)=>labels.push(label)),{url})
+  assert.deepEqual(modes,['write','verify','verify'])
+  assert.ok(labels.includes('载入正文图片 1/1'))
+  assert.ok(labels.includes('第 1 次核对 InfoQ 草稿，已载入配图 1/1'))
+  assert.ok(labels.includes('重开并核对 InfoQ 草稿（2/3）'))
+  assert.equal(tabs.size,0)
+})
+
+for(const failure of ['frozen','detached','partial','redirect','verifyTimeout','incomplete','queue','blur','caret']){
+  test('InfoQ lost response reopens only the exact draft and never posts again: '+failure,async t=>{
+    const url='https://xie.infoq.cn/draft/773'
+    const tabs=new Map(),store={},calls=[],opened=[]
+    let timeout,probe
+    t.mock.method(globalThis,'setTimeout',(fn,ms)=>{
+      if(ms===2000)probe=fn
+      else if(ms>=100000)timeout=fn
+      else queueMicrotask(fn)
+    })
+    globalThis.chrome={
+      tabs:{
+        create:async opts=>{
+          assert.equal(tabs.size,0)
+          const id=opened.push(opts.url)
+          tabs.set(id,opts.url)
+          return {id}
+        },
+        get:async id=>({url:tabs.get(id)}),remove:async id=>tabs.delete(id)
+      },
+      storage:{local:{get:async()=>store,set:async values=>Object.assign(store,values)}},
+      scripting:{executeScript:async({func,args,target})=>{
+        if(func.name==='enterInfoq'){tabs.set(target.tabId,url);return [{result:{ok:true}}]}
+        if(func.name==='prepareToutiaoHtml')return [{result:args[0]}]
+        if(func.name==='uploadedPictureCount')return [{result:1}]
+        assert.equal(func.name,'editRich')
+        calls.push(args[1])
+        if(args[1]==='write'){
+          if(failure==='redirect')store['editor:infoq:lost']=url+'9'
+          if(failure==='frozen'){
+            const first=timeout
+            await probe()
+            assert.notEqual(first,timeout)
+            const second=timeout
+            await probe()
+            assert.equal(second,timeout)
+            timeout()
+            return new Promise(()=>{})
+          }
+          if(failure==='detached')throw new Error('Frame with ID 0 was removed.')
+          if(failure==='blur')return [{result:{error:'InfoQ 保存时编辑器正在重载，请核对草稿箱'}}]
+          if(failure==='caret')return [{result:{error:'InfoQ 第 1/2 张图片插入前光标已移动，已停止插图，请核对草稿箱'}}]
+          if(failure==='queue')return [{result:{error:'InfoQ 仍在上传图片（7/9），尚未确认保存，请核对草稿箱'}}]
+          return [{}]
+        }
+        if(failure==='incomplete')return [{result:{ok:false}}]
+        if(failure==='verifyTimeout'){timeout();return new Promise(()=>{})}
+        if(failure==='partial'||failure==='caret')return [{result:{error:'重开草稿后已确认尾部配图（1/2），请核对草稿箱'}}]
+        return [{result:{ok:true}}]
+      }}
+    }
+    t.after(()=>delete globalThis.chrome)
+    const article={platform:'infoq',taskId:'lost',title:'多图',html:'<p>段落</p><img src="abc">'.repeat(2),
+      images:[{marker:'abc',source:'data:image/png;base64,AA=='}]}
+    const run=socialDraft(article,()=>{})
+    if(failure==='redirect')await assert.rejects(run,/原稿地址已变化/)
+    else if(failure==='partial'||failure==='caret')await assert.rejects(run,/已确认尾部配图/)
+    else if(failure==='verifyTimeout')await assert.rejects(run,/核对超时/)
+    else if(failure==='incomplete')await assert.rejects(run,/未收到编辑器确认/)
+    else assert.deepEqual(await run,{url})
+    assert.deepEqual(calls,failure==='redirect'?['write']:['write','verify'])
+    assert.deepEqual(opened,['https://xie.infoq.cn/draftbox',...failure==='redirect'?[]:[url]])
+    assert.equal(tabs.size,0)
+  })
+}
+
+for(const condition of ['before write','twice','verify','moved tab','moved receipt','different draft','creation','no address','summary']){
+  test('InfoQ bounds a frozen page and keeps the original address on '+condition,async t=>{
+    const box='https://xie.infoq.cn/draftbox',url='https://xie.infoq.cn/draft/902'
+    const key='editor:infoq:paused'
+    const store=condition==='verify'?{[key]:url}:{}
+    const opened=[],calls=[],tabs=new Map()
+    let prepared=0
+    const native=setTimeout,clocks=[]
+    t.mock.method(globalThis,'setTimeout',(fn,ms)=>{if(ms<2000)queueMicrotask(fn)})
+    t.mock.method(AbortSignal,'timeout',ms=>{
+      const signal=new AbortController()
+      clocks.push(ms)
+      native(()=>signal.abort(),1)
+      return signal.signal
+    })
+    const frozen=()=>new Promise(()=>{})
+    globalThis.chrome={
+      tabs:{
+        create:async opts=>{
+          assert.equal(opts.active,false)
+          // The successful writer stays open during its fresh readback.
+          // Only its frozen predecessor must have been closed first.
+          assert.equal(tabs.size,Number(calls.includes('write')))
+          const id=opened.push(opts.url)
+          assert.ok(id<=3)
+          tabs.set(id,condition==='different draft'&&id===2?url+'9':opts.url)
+          return {id}
+        },
+        get:async id=>({url:tabs.get(id)}),remove:async id=>tabs.delete(id)
+      },
+      storage:{local:{get:async()=>store,set:async patch=>Object.assign(store,patch)}},
+      scripting:{executeScript:async({target,func,args})=>{
+        if(func.name==='enterInfoq'){
+          calls.push('create')
+          if(condition==='no address')return frozen()
+          tabs.set(target.tabId,url)
+          return condition==='creation'?frozen():[{result:{started:true}}]
+        }
+        assert.equal(tabs.get(target.tabId),url)
+        if(func.name==='prepareToutiaoHtml'){
+          assert.equal(args[3],true)
+          if(condition==='moved tab')tabs.set(target.tabId,url+'1')
+          if(condition==='moved receipt')store[key]=url+'1'
+          if(condition==='twice'||!['creation','summary'].includes(condition)&&!prepared++)return frozen()
+          return [{result:args[0]}]
+        }
+        if(func.name==='watchExcerpt'){
+          calls.push('summary')
+          return frozen()
+        }
+        assert.equal(func.name,'editRich')
+        calls.push(args[1])
+        return [{result:{ok:true}}]
+      }}
+    }
+    t.after(()=>delete globalThis.chrome)
+    const run=socialDraft({platform:'infoq',taskId:'paused',title:'多图',html:'<p>原始正文</p>',images:[],
+      verifyOnly:condition==='verify',excerpt:condition==='summary'?'测试简介':''},()=>{})
+    if(['before write','verify','creation'].includes(condition)){
+      assert.deepEqual(await run,{url})
+      assert.deepEqual(calls,condition==='verify'?['verify']:['create','write','verify'])
+    }else{
+      await assert.rejects(run,/原稿地址|指定草稿|尚未响应|未收到编辑器确认|未响应/)
+      assert.deepEqual(calls,condition==='summary'?['create','summary']:['create'])
+    }
+    assert.equal(tabs.size,0)
+    assert.equal(opened.filter(v=>v===box).length,Number(condition!=='verify'))
+    const repeats={'before write':2,verify:2,creation:1,twice:1,'different draft':1}
+    assert.equal(opened.filter(v=>v===url).length,repeats[condition]||0)
+    assert.ok(clocks.length)
+  })
+}
+
+for(const slash of [true,false])test('InfoQ retains the bound photo order across a trailing slash redirect, stored='+slash,async t=>{
+  const address='https://xie.infoq.cn/draft/405',saved=address+(slash?'/':''),redirect=address+(slash?'':'/')
+  const order='a'.repeat(64)+'.'+'b'.repeat(64)
+  const store={'editor:infoq:slash':saved,'infoq-order:slash':order}
+  const html='<img src="a"><img src="b"><p>结尾</p>'
+  const reads=[]
+  globalThis.chrome={
+    tabs:{create:async opts=>{assert.equal(opts.url,saved);return {id:1}},get:async()=>({url:redirect}),remove:async()=>{}},
+    storage:{local:{get:async()=>store,set:async values=>Object.assign(store,values)}},
+    scripting:{executeScript:async({func,args})=>{
+      if(func.name==='prepareToutiaoHtml')return [{result:args[0]}]
+      assert.equal(func.name,'editRich')
+      reads.push(args)
+      return [{result:{ok:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const request={platform:'infoq',taskId:'slash',title:'图文',html,images:[],verifyOnly:true}
+  assert.equal((await socialDraft(request,()=>{})).url,saved)
+  assert.deepEqual(reads,[['infoq','verify','图文',html,{url:saved,photoOrder:order}]])
+  assert.equal(store['editor:infoq:slash'],saved)
+  chrome.tabs.get=async()=>({url:redirect.replace('405','406')})
+  await assert.rejects(socialDraft(request,()=>{}),/未打开指定草稿/)
+  assert.equal(reads.length,1)
 })
 
 test('InfoQ readback uses one existing draft and no source files',async t=>{
@@ -160,6 +467,11 @@ test('InfoQ retries read the recorded draft before any write, even after a no-dr
   error=undefined
   assert.deepEqual(await socialDraft(article,()=>{}),{url})
   assert.deepEqual(modes,['verify','verify','verify','verify'])
+  article.images[0].source=''
+  assert.deepEqual(await socialDraft({...article,confirmedNoDraft:true},()=>{}),{url})
+  store['editor:infoq:partial']='https://example.org/draft/42'
+  await assert.rejects(socialDraft(article,()=>{}),/原稿地址无效/)
+  assert.deepEqual(modes,['verify','verify','verify','verify','verify'])
 })
 
 function longArticle(t,read,imageCount=2){
@@ -185,6 +497,63 @@ function longArticle(t,read,imageCount=2){
   const article={platform:'xiaohongshu',taskId:'red1',title:'两处用图',html:'<img src="abc"><p>中间</p><img src="abc">',
     images:[{marker:'abc',source:'data:image/png;base64,AA=='}]}
   return {article,store,modes,events,send:(verifyOnly,repair=false)=>socialDraft({...article,verifyOnly,repair},()=>{})}
+}
+
+function expirePage(t){
+  t.mock.method(AbortSignal,'timeout',()=>{
+    const controller=new AbortController()
+    setImmediate(()=>controller.abort())
+    return controller.signal
+  })
+}
+
+test('XHS rechecks a saved article on ordinary retry even after the source picture is unavailable',async t=>{
+  const receipt={uid:'same',hash:'v2:sample',imageCount:2}
+  const run=longArticle(t,(mode,saved)=>{
+    assert.equal(mode,'recover')
+    assert.deepEqual(saved,receipt)
+    return {opened:true,...receipt}
+  })
+  run.store['red-editor:red1']=receipt
+  run.article.images[0].source=''
+  assert.deepEqual(await run.send(false),{mediaId:'local-red1'})
+  assert.deepEqual(run.events,['create','recover','close'])
+})
+for(const situation of ['frozen','read frozen','detached','card missing','denied','switched']){
+  test('XHS reopens only the recorded private draft on '+situation,async t=>{
+    expirePage(t)
+    const receipt={uid:'same',hash:'v2:sample',imageCount:2}
+    const run=longArticle(t,(mode,saved)=>{
+      if(mode==='write')return {ready:true,...receipt}
+      assert.equal(mode,'recover')
+      assert.equal(saved.hash,receipt.hash)
+      return {opened:true,...receipt,...(situation==='switched'?{uid:'other'}:{})}
+    })
+    const call=chrome.scripting.executeScript
+    let stages=0,reads=0
+    chrome.scripting.executeScript=async options=>{
+      if(options.func.name==='saveLongArticle'){
+        stages++
+        if(situation==='detached')throw Error('Frame was removed')
+        if(situation==='card missing')return [{result:{error:'小红书已执行暂存，未收到草稿卡片，请核对草稿箱'}}]
+        if(situation==='denied')return [{result:{error:'小红书暂存按钮用途不明确，已停止暂存，请核对草稿箱'}}]
+        if(situation!=='read frozen')return new Promise(()=>{})
+      }
+      if(options.args?.[1]==='recover'&&++reads===1&&situation==='read frozen')return new Promise(()=>{})
+      return call(options)
+    }
+    if(situation==='denied'||situation==='switched'){
+      await assert.rejects(run.send(false),situation==='denied'?/用途不明确/:/未确认草稿正文/)
+      assert.equal(run.store['red-editor:red1'].pending,true)
+    }else{
+      assert.deepEqual(await run.send(false),{mediaId:'local-red1'})
+      assert.deepEqual(run.store['red-editor:red1'],receipt)
+    }
+    assert.equal(stages,1)
+    assert.equal(reads,situation==='denied'?0:situation==='read frozen'?2:1)
+    assert.equal(run.modes.filter(m=>m==='write').length,1)
+    if(situation!=='denied')assert.ok(run.events.indexOf('recover')>run.events.indexOf('close'))
+  })
 }
 
 test('XHS continues a stalled fresh paste once from its own pending receipt',async t=>{
@@ -235,8 +604,9 @@ test('InfoQ continues only the verified suffix after '+state+' without pasting t
       assert.equal(tabs.get(target.tabId),url)
       calls.push(args[1])
       if(args[1]==='write')return [{result:{error:'InfoQ 第 1/2 张图片未确认上传或位置（'+state+'），请核对草稿箱'}}]
-      if(calls.length===2)return [{result:{error:'重开草稿后已确认尾部配图（1/2），请核对草稿箱'}}]
-      if(args[1]==='repair')assert.deepEqual(args[4],{url,imagesOnly:true,suffix:1})
+      const suffixProof={count:1,digest:'1'.repeat(64)}
+      if(calls.length===2)return [{result:{error:'重开草稿后已确认尾部配图（1/2），请核对草稿箱',suffixProof}}]
+      if(args[1]==='repair')assert.deepEqual(args[4],{url,imagesOnly:true,suffix:1,suffixProof})
       return [{result:{ok:true}}]
     }}
   }
@@ -262,10 +632,12 @@ for(const stalled of [false,true])test('InfoQ rechecks the same draft after a se
       calls.push(mode)
       if(mode==='verify'){
         if(++checks>2)return [{result:{ok:true}}]
-        return [{result:{error:'重开草稿后已确认尾部配图（'+(checks===1||stalled?6:10)+'/13），请核对草稿箱'}}]
+        const count=checks===1||stalled?6:10
+        return [{result:{error:'重开草稿后已确认尾部配图（'+count+'/13），请核对草稿箱',suffixProof:{count,digest:'a'.repeat(64)}}}]
       }
       if(mode==='repair'){
-        assert.deepEqual(args[4],{url,imagesOnly:true,suffix:checks===1?6:10})
+        const count=checks===1?6:10
+        assert.deepEqual(args[4],{url,imagesOnly:true,suffix:count,suffixProof:{count,digest:'a'.repeat(64)}})
         if(checks===2)return [{result:{ok:true}}]
       }
       return [{result:{error:'InfoQ 第 2/13 张图片未确认上传或位置（平台仍在上传 0/1），请核对草稿箱'}}]

@@ -111,7 +111,7 @@ test('Obsidian offers folder recovery for a generated attachment without saving 
   const read=t.mock.method(globalThis,'fetch',async()=>new Response(form))
   const open=t.mock.fn(),write=t.mock.fn()
   root.render(createElement(ImportArticle,{ticket:'obsidian-'+key,workspace:{drafts:[],importDraft:write},onImportFiles:open}))
-  await t.waitFor(()=>assert.match(document.querySelector('[role=alert]')?.textContent??'',/附件.*LinkGo/))
+  await t.waitFor(()=>assert.match(document.querySelector('[role=alert]')?.textContent??'',/附件.*LinkGo/),{timeout:5000})
   assert.match(document.querySelector('[role=alert]').textContent,/未分发.*简介.*封面.*平台/)
   assert.equal(document.querySelector('.action-btn')?.textContent,'导入文件夹或 ZIP')
   document.querySelector('.action-btn').click()
@@ -492,7 +492,19 @@ test('preview outline follows rendered HTML headings and filters long lists',asy
   assert.deepEqual(scroll,{behavior:'smooth',top:712})
 })
 
+function serveOriginals(t,status=url=>url==='https://sample.test/bad.png'?404:200){
+  const bitmap=globalThis.createImageBitmap
+  globalThis.createImageBitmap=async()=>({close(){}})
+  t.after(()=>{globalThis.createImageBitmap=bitmap})
+  return t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    assert.match(String(url),/^https:\/\/(example\.org|sample\.test|pic\.test)\//)
+    assert.equal(opts.credentials,'omit')
+    assert.equal(opts.referrerPolicy,'no-referrer')
+    return new Response('fake PNG',{status:await status(String(url),opts.signal),headers:{'Content-Type':'image/png'}})
+  })
+}
 test('resource check is opt-in, deduplicates images and preserves line numbers after filtering',async t=>{
+  const files=serveOriginals(t)
   const {root}=await setup(t,'pictures')
   const {Resources}=await import('../../studio/src/Resources.tsx')
   const {createElement}=studio('react')
@@ -513,7 +525,8 @@ test('resource check is opt-in, deduplicates images and preserves line numbers a
   assert.deepEqual(seen,[])
   button('检查正文图片').click()
   await t.waitFor(()=>assert.equal(status(),'3 处需处理'))
-  assert.deepEqual(seen.sort(),[...images.values(),'https://sample.test/bad.png','https://sample.test/ok.png'])
+  assert.equal(files.mock.callCount(),2)
+  assert.deepEqual(seen,[...images.values()])
   button('只看需处理').click()
   await t.waitFor(()=>assert.equal(document.querySelectorAll('.resource-row').length,3))
   button('定位').click()
@@ -696,12 +709,12 @@ test('the workbench excerpt edits metadata without changing Markdown and stays i
   await t.waitFor(()=>assert.equal(counter(),'正文 4 字'))
   document.querySelector('button[aria-label="媒体与附件"]').click()
   const exportActions=()=>Array.from(document.querySelectorAll('.group-palette button'),b=>b.textContent).filter(s=>s.includes('导出'))
-  await t.waitFor(()=>assert.deepEqual(exportActions(),['导出 Markdown']))
+  await t.waitFor(()=>assert.deepEqual(exportActions(),['导出 Markdown','导出离线图文包']))
   const setter=Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set
   setter.call(input,'样本🌿')
   input.dispatchEvent(new w.Event('input',{bubbles:true}))
   await t.waitFor(()=>assert.equal(counter(),'正文 4 字 · 简介 3 字'))
-  assert.deepEqual(exportActions(),['导出 Markdown','连同简介导出'])
+  assert.deepEqual(exportActions(),['导出 Markdown','导出离线图文包','连同简介导出'])
   assert.equal(draft.excerpt,'样本🌿')
   assert.equal(draft.markdown,'测试内容')
   assert.equal(draft.body.trim(),'<p>测试内容</p>')
@@ -743,6 +756,22 @@ test('legacy tab and layout errors distinguish a safe retry from readback only',
   assert.equal(cloud.querySelector('button').textContent,'重试此平台')
   assert.match(infoq.textContent,/读到标题 0\/14，图片 0\/21/)
   assert.deepEqual([...infoq.querySelectorAll('button')].map(b=>b.textContent),['核对分发结果'])
+})
+
+for(const message of ['InfoQ 重开后配图顺序与保存前不符，请核对草稿箱','重开草稿后配图所在的列表项或引用段不符，请核对草稿箱'])
+test('InfoQ image conflicts offer the official draft box and a read without any write action: '+message,async t=>{
+  const id='infoq-image-conflict'
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'a',title:'图片顺序',body:'<p>正文</p>',targets:['infoq']}
+  await saveTask({id,created:1,article,infoq:{state:'error',message}})
+  show('task')
+  await t.waitFor(()=>assert.ok(document.querySelector('.delivery-row')))
+  const row=document.querySelector('.delivery-row')
+  assert.deepEqual([...row.querySelectorAll('button')].map(b=>b.textContent),['核对分发结果'])
+  const box=row.querySelector('.delivery-error a')
+  assert.equal(box?.href,'https://xie.infoq.cn/draftbox')
+  assert.equal(box.rel,'noreferrer')
+  assert.equal(box.target,'_blank')
 })
 
 test('confirmed content conflicts only offer a readback instead of repeating an unsafe write',async t=>{
@@ -1100,6 +1129,34 @@ test('single-target X failures also probe the extension for blank article suppor
   await saveTask({id,created:1,article:{id:'a',title:'样稿',body:'<p>正文</p>',targets:['x']},x:{state:'error',message:'X 未进入长文编辑器'}})
   show('task')
   await t.waitFor(()=>assert.match(document.body.textContent,/指定空白稿/))
+})
+
+for(const conflict of ['返回的标题或正文与原稿不符','保存结果不一致'])
+test('Aliyun opens an exact conflicting draft ID without suggesting another submission: '+conflict,async t=>{
+  const id='ali-partial'
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'a',title:'模拟',body:'<p>正文</p>',targets:['aliyun']}
+  const message='阿里云'+conflict+'（草稿编号 9007199254740993），请核对平台草稿箱'
+  await saveTask({id,created:1,article,aliyun:{state:'error',message}})
+  show('task')
+  await t.waitFor(()=>assert.match(document.body.textContent,/保存待确认/))
+  const link=document.querySelector('.delivery-actions a')
+  assert.equal(link?.href,'https://developer.aliyun.com/article/new?edit=9007199254740993')
+  assert.equal(link.target,'_blank')
+  assert.equal(link.rel,'noreferrer')
+  assert.doesNotMatch(document.body.textContent,/已确认无草稿|重试此平台|已建稿/)
+})
+
+test('ambiguous Aliyun replies cannot inject a draft URL or hide a manual check',async t=>{
+  const id='ali-unconfirmed'
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'a',title:'模拟',body:'<p>正文</p>',targets:['aliyun']}
+  const message='阿里云返回的标题或正文与原稿不符（草稿编号 123&next=evil），请核对平台草稿箱'
+  await saveTask({id,created:1,article,aliyun:{state:'error',message}})
+  show('task')
+  await t.waitFor(()=>assert.match(document.body.textContent,/保存待确认/))
+  assert.equal(document.querySelector('.delivery-actions a'),null)
+  assert.match(document.body.textContent,/已确认无草稿/)
 })
 
 test('InfoQ all-missing picture repair is separate from read-only checks',async t=>{
@@ -1461,6 +1518,7 @@ test('inspection is read-only and lets users recheck a custom title and actual o
 })
 
 test('preflight keeps each platform to a single summary and discloses only the relevant warnings on demand',async t=>{
+  serveOriginals(t)
   const {root}=await setup(t,'preflight-compact')
   const {createElement}=studio('react')
   const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
@@ -1673,14 +1731,14 @@ test('slow preflight shows unique picture progress, cancels queued loads and nev
   const {readTasks}=await import('../../studio/src/tasks.ts')
   const proto=window.HTMLDialogElement.prototype
   proto.showModal=function(){this.open=true}
-  const oldImage=globalThis.Image
   const pending=[]
   let cancelled=0
-  globalThis.Image=class {
-    set src(url){this.naturalWidth=100;pending.push(this)}
-    removeAttribute(){cancelled++}
-  }
-  t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
+  serveOriginals(t,(_,signal)=>new Promise((resolve,reject)=>{
+    const cancel=()=>{cancelled++;reject(signal.reason)}
+    signal.addEventListener('abort',cancel,{once:true})
+    pending.push(()=>{signal.removeEventListener('abort',cancel);resolve(200)})
+  }))
+  t.after(()=>{delete proto.showModal})
   const body='<p>图文</p>'+[1,2,3,4,5,5,6,7,8].map(n=>'<img src="https://example.org/'+n+'.jpg">').join('')
   const draft={id:'slow',title:'慢速图片',targets:['juejin'],body}
   let state
@@ -1690,7 +1748,7 @@ test('slow preflight shows unique picture progress, cancels queued loads and nev
   const run=state.start(draft)
   await t.waitFor(()=>assert.equal(document.querySelector('.picture-scan progress')?.max,8))
   assert.equal(pending.length,4)
-  pending[2].onload()
+  pending[2]()
   await t.waitFor(()=>assert.equal(document.querySelector('.picture-scan progress').value,1))
   document.querySelector('.picture-scan button').click()
   await run
@@ -1704,6 +1762,8 @@ test('slow preflight shows unique picture progress, cancels queued loads and nev
 })
 
 for(const blocked of [false,true])test('narrowed review keeps '+(blocked?'a previously blocked':'an unchecked')+' target out of a later image recheck',async t=>{
+  let short=false,missing=blocked
+  serveOriginals(t,url=>missing&&url.endsWith('cover.png')?404:200)
   const {root}=await setup(t,'narrowed-review')
   const {createElement}=studio('react')
   const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
@@ -1711,12 +1771,10 @@ for(const blocked of [false,true])test('narrowed review keeps '+(blocked?'a prev
   const proto=window.HTMLDialogElement.prototype
   proto.showModal=function(){this.open=true}
   const previous=globalThis.Image
-  let short=false,missing=blocked
   globalThis.Image=class{
     set src(value){
-      const cover=value.endsWith('cover.png')
-      this.naturalWidth=this.naturalHeight=cover?200:short?80:300
-      queueMicrotask(()=>cover&&missing?this.onerror?.():this.onload?.())
+      this.naturalWidth=this.naturalHeight=short?80:300
+      queueMicrotask(()=>this.onload?.())
     }
     removeAttribute(){}
   }
@@ -1818,12 +1876,8 @@ test('preflight routes only body failures to repair, excluding standalone covers
   const {useDistribution}=await import('../../studio/src/useDistribution.tsx')
   const proto=window.HTMLDialogElement.prototype
   proto.showModal=function(){this.open=true}
-  const oldImage=globalThis.Image
-  globalThis.Image=class {
-    set src(url){this.naturalWidth=url.endsWith('ok.png')?50:0;queueMicrotask(()=>this.onload?.())}
-    removeAttribute(){}
-  }
-  t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
+  serveOriginals(t,url=>url.endsWith('ok.png')?200:404)
+  t.after(()=>{delete proto.showModal})
   const original={id:'a',title:'示例',targets:['csdn'],body:'<p>正文</p>'}
   let state,checks
   function Probe(){
@@ -2077,13 +2131,12 @@ test('a Notion handoff keeps the progress window separate from an actionable rev
   const {readTasks}=await import('../../studio/src/tasks.ts')
   const proto=window.HTMLDialogElement.prototype
   proto.showModal=function(){this.open=true}
-  const oldImage=globalThis.Image
   let last
-  globalThis.Image=class {
-    set src(value){last=this}
-    removeAttribute(){}
-  }
-  t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
+  serveOriginals(t,(_,signal)=>new Promise((resolve,reject)=>{
+    last=resolve
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+  }))
+  t.after(()=>{delete proto.showModal})
   const article={id:'notion-slow',title:'样稿',targets:['csdn'],source:{platform:'notion'},body:'<p>稿件<img src="https://example.org/slow.jpg"></p>'}
   const updates=[]
   const relay={taskId:'',update:value=>updates.push(value)}
@@ -2093,9 +2146,10 @@ test('a Notion handoff keeps the progress window separate from an actionable rev
   document.querySelector('.picture-scan button').click()
   await t.waitFor(()=>assert.ok(updates.at(-1).review))
   assert.match(updates.at(-1).message,/暂停/)
+  const cancelled=last
   document.querySelector('.action-btn').click()
-  await t.waitFor(()=>assert.ok(!updates.at(-1).review&&last?.onerror))
-  last.onerror()
+  await t.waitFor(()=>assert.ok(!updates.at(-1).review&&last!==cancelled))
+  last(404)
   await t.waitFor(()=>assert.ok(document.querySelector('.review')&&updates.at(-1).review))
   assert.match(updates.at(-1).message,/确认/)
   // A previously missing image could now load. This second attempt is
@@ -2104,9 +2158,8 @@ test('a Notion handoff keeps the progress window separate from an actionable rev
   await t.waitFor(()=>assert.ok(document.querySelector('.action-btn')))
   const failedImage=last
   document.querySelector('.action-btn').click()
-  await t.waitFor(()=>assert.ok(last!==failedImage&&last?.onload))
-  last.naturalWidth=100
-  last.onload()
+  await t.waitFor(()=>assert.ok(last!==failedImage))
+  last(200)
   await t.waitFor(()=>assert.match(document.querySelector('.review')?.textContent??'',/格式通过/))
   assert.equal(relay.taskId,'')
   assert.deepEqual(await readTasks(),[])
@@ -2124,6 +2177,13 @@ test('imported targets offer a review even when all selected platforms require t
   }
   t.after(()=>{delete proto.showModal;globalThis.Image=oldImage})
   const article={id:'imported-cover',title:'样稿',targets:['csdn'],cover:'https://example.org/missing.png',body:'<p>文章正文</p>'}
+  // The preview and the uploader read independently. Make both fail
+  // locally instead of relying on a response from example.org.
+  const reads=[]
+  t.mock.method(globalThis,'fetch',async url=>{
+    reads.push(String(url))
+    return new Response(null,{status:404})
+  })
   show('targets',{drafts:[article],cover:{busy:false,setBusy(){}}})
   await t.waitFor(()=>assert.match(document.body.textContent,/封面图片无法读取/))
   const review=document.querySelector('.workflow footer .text-action')
@@ -2131,6 +2191,7 @@ test('imported targets offer a review even when all selected platforms require t
   assert.equal(document.querySelector('.workflow footer .action-btn').disabled,true)
   review.click()
   await t.waitFor(()=>assert.ok(document.querySelector('.review-cover input')))
+  assert.deepEqual(reads,[article.cover])
   document.querySelector('.review-cover input').click()
   await t.waitFor(()=>assert.equal(document.querySelector('.review .primary').textContent,'重新检查'))
   document.querySelector('.review .primary').click()
@@ -3141,6 +3202,61 @@ test('plain unknown Douyin and X sessions get an automatic live check only in a 
   assert.equal(done.csdn.verification,true)
   assert.equal(done.juejin.status,'expired')
   assert.equal(done.huawei.status,'out')
+})
+
+test('a reopened account dialog waits for a worker slot and never retries completed or abandoned checks',async t=>{
+  await setup(t,'unused')
+  const {scanAccounts}=await import('../../studio/src/accountChecks.ts')
+  Object.defineProperty(document,'hidden',{configurable:true,value:false,writable:true})
+  t.after(()=>{delete document.hidden})
+  for(const mode of ['ready','closing','hidden','blocked','unknown']){
+    const control=new AbortController(),scope=['csdn'],done=[]
+    document.hidden=false
+    let reads=0
+    window.chrome={runtime:{sendMessage(_,msg,reply){
+      if(msg.type==='capabilities')return reply({accountPlatforms:scope,reviewPlatforms:scope})
+      assert.equal(msg.type,'reviewAccount')
+      if(++reads>1)return reply({status:'in'})
+      if(mode==='closing')setTimeout(()=>control.abort(),40)
+      if(mode==='hidden')setTimeout(()=>{document.hidden=true},40)
+      reply({status:'unknown',reason:mode==='blocked'?'blocked':mode==='unknown'?undefined:'busy'})
+    }}}
+    await scanAccounts(scope,control.signal,(_,entry)=>done.push(entry),'resume')
+    assert.equal(reads,mode==='ready'?2:1,mode)
+    assert.equal(done.length,mode==='closing'?0:1,mode)
+    if(mode==='ready')assert.equal(done[0].status,'in')
+    if(mode==='hidden')assert.equal(done[0].deferred,true)
+    if(mode==='blocked')assert.equal(done[0].reviewable,false)
+  }
+})
+
+test('only a visible account dialog rechecks provisional Douyin, X, CSDN and WeChat guests on their dashboards',async t=>{
+  await setup(t,'unused')
+  const {scanAccounts}=await import('../../studio/src/accountChecks.ts')
+  Object.defineProperty(document,'hidden',{configurable:true,value:false,writable:true})
+  t.after(()=>{delete document.hidden})
+  const scope=['douyin','x','wechat','csdn','sohu']
+  const calls=[],done=[]
+  let initial={status:'out'}
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:scope,reviewPlatforms:scope})
+    if(msg.type==='accountStatus')return reply(initial)
+    assert.equal(msg.type,'reviewAccount')
+    calls.push(msg.platform)
+    reply({status:['douyin','csdn','wechat'].includes(msg.platform)?'in':'out'})
+  }}}
+  const scan=mode=>scanAccounts(scope,new AbortController().signal,(id,r)=>done.push([id,r.status]),mode)
+  await scan('quick')
+  document.hidden=true
+  await scan('dialog')
+  assert.deepEqual(calls,[])
+  document.hidden=false
+  done.length=0
+  await scan('dialog')
+  assert.deepEqual(calls.splice(0).sort(),['csdn','douyin','wechat','x'])
+  assert.deepEqual(done.sort(),[['csdn','in'],['douyin','in'],['sohu','out'],['wechat','in'],['x','out']])
+  for(initial of [{status:'in'},{status:'expired'},{status:'unknown',reason:'blocked'}])await scan('dialog')
+  assert.deepEqual(calls,[])
 })
 
 test('live checks start before slow peers finish and cancellation stops queued tabs',async t=>{

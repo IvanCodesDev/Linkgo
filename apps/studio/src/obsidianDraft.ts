@@ -2,7 +2,7 @@ import {digest} from './articleFiles'
 import {readRemote} from './clipboardImages'
 import {exportMarkdown,noteSource,safeName} from './markdownExport'
 import {obsidianLink} from './obsidianLink'
-import {selectedVault,vaultRecord} from './obsidianVault'
+import {reservedNoteNames,selectedVault,vaultRecord} from './obsidianVault'
 import type {Draft} from './data'
 import type {DeliveryProgress} from './deliveryProgress'
 
@@ -18,18 +18,29 @@ async function existing(directory:Directory,name:string){
     throw error
   }
 }
-async function writeFile(directory:Directory,name:string,data:Blob,hash:string,resume:boolean){
+async function matches(directory:Directory,name:string,data:Blob,hash:string,resume:boolean){
   const prior=await existing(directory,name)
-  if(prior){
-    if(resume&&await digest(await prior.getFile())===hash)return
-    throw Error(conflict)
-  }
+  if(!prior)return false
+  if(!resume)throw Error(conflict)
+  const file=await prior.getFile()
+  if(file.size!==data.size||await digest(file)!==hash)throw Error(conflict)
+  return true
+}
+type OutputFile={file:string,data:Blob,hash:string}
+async function writeFile(directory:Directory,item:OutputFile,resume:boolean,beforeCommit:()=>Promise<void>){
+  const {file:name,data,hash}=item
+  if(await matches(directory,name,data,hash,resume))return
   const handle=await directory.getFileHandle(name,{create:true})
   if((await handle.getFile()).size)throw Error(conflict)
   let stream:FileSystemWritableFileStream|undefined
   try{
     stream=await handle.createWritable()
     await stream.write(data)
+    // The browser stages changes until close. A sync client or another
+    // editor may have filled the placeholder while the stream was open.
+    await beforeCommit()
+    const current=await existing(directory,name)
+    if(!current||!await handle.isSameEntry(current)||(await current.getFile()).size)throw Error(conflict)
     await stream.close()
   }catch(error){
     await stream?.abort().catch(()=>{})
@@ -42,12 +53,13 @@ async function writeFile(directory:Directory,name:string,data:Blob,hash:string,r
     }catch{/* Preserve the original write error when access has expired. */}
     throw error
   }
-  if(await digest(await handle.getFile())!==hash)throw Error('写入后校验失败，请检查仓库剩余空间')
+  if((await handle.getFile()).size!==data.size)throw Error('写入后校验失败，请检查仓库剩余空间')
 }
 
-async function newName(directory:Directory,base:string){
+async function newName(directory:Directory,base:string,reserved:Set<string>){
   for(let n=1;n<=10000;n++){
     const name=base+(n===1?'':' ('+n+')')+'.md'
+    if(reserved.has(name.normalize('NFC').toLowerCase()))continue
     try{if(!await existing(directory,name))return name}
     catch(error){if((error as DOMException).name!=='TypeMismatchError')throw error}
   }
@@ -84,27 +96,58 @@ export async function saveObsidian(article:Draft,taskId:string,progress:Progress
   // Serialize name selection and creation across Studio tabs. The reservation
   // survives reloads. A retry only accepts byte-identical existing files.
   return window.navigator.locks.request('linkgo-obsidian-write',async()=>{
-    const current=await selectedVault(destination)
-    if(!await root.isSameEntry(current.root))throw Error('仓库已切换，请重新确认保存位置')
+    async function confirmVault(){
+      const current=await selectedVault(destination)
+      if(!await root.isSameEntry(current.root))throw Error('仓库已切换，请重新确认保存位置')
+    }
+    await confirmVault()
     const dir=await root.getDirectoryHandle('LinkGo',{create:true})
     const prior=await vaultRecord<Plan>(key)
     if(prior&&prior.hash!==hash)throw Error(conflict)
     if(prior?.assetHash&&prior.assetHash!==assetHash)
       throw Error('附件或封面内容已变化，已停止写入。请恢复原文件，或用新内容重新分发。')
-    const name=prior?.name??await newName(dir,base)
+    const name=prior?.name??await newName(dir,base,await reservedNoteNames(account))
     const url=obsidianLink(root.name,'LinkGo/'+name)
+    // Inspect every existing path before creating a missing file. A retry
+    // after a crash can encounter both a user-edited note and lost media.
+    if(prior)await matches(dir,name,blob,hash,true)
+    const output=files.size?await (await dir.getDirectoryHandle('assets',{create:true})).getDirectoryHandle(taskId,{create:true}):undefined
+    const attachments=[...files].map(([path,data])=>({file:path.slice(folder.length+1),data,hash:checksums.get(path)!}))
+    const missing=new Set<string>()
+    if(output)for(const item of attachments){
+      if(!await matches(output,item.file,item.data,item.hash,!!prior))missing.add(item.file)
+    }
     if(!prior)await vaultRecord(key,{name,hash,assetHash,pipeTables:true,assetPaths:3})
-    if(files.size){
-      const assets=await dir.getDirectoryHandle('assets',{create:true})
-      const output=await assets.getDirectoryHandle(taskId,{create:true})
+    if(output){
       let index=0
-      for(const [path,data] of files){
-        progress({percent:35+Math.floor(55*index/files.size),label:'保存附件 '+(++index)+' / '+files.size})
-        await writeFile(output,path.slice(folder.length+1),data,checksums.get(path)!,!!prior)
+      for(const item of attachments){
+        if(!missing.has(item.file))continue
+        progress({percent:35+Math.floor(50*index/missing.size),label:'保存附件 '+(++index)+' / '+missing.size})
+        await confirmVault()
+        await writeFile(output,item,false,confirmVault)
       }
     }
-    progress({percent:94,label:'写入并核对笔记'})
-    await writeFile(dir,name,blob,hash,!!prior)
+    async function confirmPaths(){
+      await confirmVault()
+      if(!await dir.isSameEntry(await root.getDirectoryHandle('LinkGo')))throw Error(conflict)
+      if(!output)return
+      const current=await (await dir.getDirectoryHandle('assets')).getDirectoryHandle(taskId)
+      if(!await current.isSameEntry(output))throw Error(conflict)
+      for(const item of attachments){
+        if(!await matches(current,item.file,item.data,item.hash,true))throw Error('笔记附件已移除，已停止写入。请检查仓库后重试。')
+      }
+    }
+    // Check the actual referenced paths immediately before committing a
+    // note and once more after the swap, including the resume-only path.
+    progress({percent:86,label:output?'核对笔记中的附件':'写入笔记'})
+    await confirmVault()
+    await writeFile(dir,{file:name,data:blob,hash},!!prior,async()=>{
+      await confirmPaths()
+      if(output)await confirmVault()
+    })
+    progress({percent:94,label:'核对笔记和附件'})
+    await confirmPaths()
+    if(!await matches(dir,name,blob,hash,true))throw Error('写入后找不到笔记，请检查仓库后重试。')
     return url
   })
 }

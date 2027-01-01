@@ -151,6 +151,51 @@ function imageMessage(platform){
   return {message,key,send,status}
 }
 
+function pairOfImages(message){
+  const next='linkgoasset'+'c'.repeat(32)
+  return {images:[...message.images,{source:gif,marker:next}],html:message.html+'<p><img src="'+next+'"></p>',
+    markdown:message.markdown+'\n\n![第二张]('+next+')'}
+}
+
+for(const platform of platforms){
+  test(platform+' — different bytes returning the same object stop before submission and can recover',async t=>{
+    const {state}=simulate(t,platform)
+    const {message,send,status}=imageMessage(platform)
+    const pair=pairOfImages(message)
+    const first=urls[platform],second=first.replace('.png','-second.gif')
+    state.images=[first,first,second]
+    await send(pair)
+    assert.equal(state.saves,0)
+    assert.match((await status()).result.error,/2\/2.*地址重复/)
+    assert.equal(state.uploads,2)
+    await send({...pair,attempt:crypto.randomUUID()})
+    assert.equal((await status()).result.url,addresses[platform])
+    assert.equal(state.uploads,3)
+    assert.equal(state.saves,1)
+    assert.ok(JSON.stringify(state.form).includes(second))
+  })
+}
+
+test('modelscope — a renewed signature cannot reuse a previous PUT path, even on retry',async t=>{
+  const {state,storage}=simulate(t,'modelscope')
+  const {message,send,status}=imageMessage('modelscope')
+  const pair=pairOfImages(message)
+  state.images=[urls.modelscope,urls.modelscope.replace('.png','-second.gif')]
+  state.repeatGrant=true
+  for(let i=0;i<2;i++){
+    await send({...pair,attempt:crypto.randomUUID()})
+    assert.equal(state.uploads,1)
+    assert.equal(state.saves,0)
+    assert.match((await status()).result.error,/2\/2.*重复/)
+    assert.doesNotMatch(JSON.stringify(storage),/never-persist|oss-cn-hangzhou/)
+  }
+  state.repeatGrant=false
+  await send({...pair,attempt:crypto.randomUUID()})
+  assert.equal((await status()).result.url,addresses.modelscope)
+  assert.equal(state.saves,1)
+  assert.equal(state.uploads,2)
+})
+
 for(const platform of platforms){
   test(platform+' — concurrent clicks before storage confirms the save boundary cannot open a second writer',async t=>{
     const {state,storage}=simulate(t,platform)
@@ -414,6 +459,10 @@ for(const platform of platforms){
       ['403','','blocked',/拒绝|权限/],
       [429,'','blocked',/频繁/],
       [500,'会话已过期','expired',/请登录/],
+      [500,'请先登录','unknown',/检查失败/],
+      [503,'会话已过期','unknown',/检查失败/],
+      [' 503 ','请先登录','unknown',/检查失败/],
+      [502,'请重新登录','unknown',/检查失败/],
       [null,'请求过于频繁，请稍后再试','blocked',/频繁/]
     ]){
       const {send,status}=imageMessage(platform)
@@ -426,7 +475,9 @@ for(const platform of platforms){
       const result=(await status()).result
       assert.match(result.error,pattern)
       assert.doesNotMatch(JSON.stringify(result),/must stay private/)
-      assert.equal(state.requests.length,before+1)
+      // A temporary gateway may retry the account read once. An expired
+      // session, a throttle or an ordinary business error must not retry.
+      assert.equal(state.requests.length,before+([502,503].includes(Number(code))?2:1))
       assert.equal(result.hasDraftId,undefined)
     }
     assert.equal(state.saves,0)

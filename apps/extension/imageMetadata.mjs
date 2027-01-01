@@ -52,6 +52,11 @@ export async function rasterType(blob,declared=blob.type){
 }
 
 export class IncompleteImage extends Error{}
+// Distinguish a vanished rendition from a denial or a response that merely
+// looks like an image. Only the former may use an alternate supplied by IMG.
+export class MissingImage extends Error{
+  constructor(){super('无法获取原图')}
+}
 export class ImageBackoff extends Error{
   constructor(){super('图片服务请求受限，请稍后再试')}
 }
@@ -81,7 +86,7 @@ export async function completeImageBlob(response){
 // Fetch can succeed even if the body is subsequently cut off. Check the
 // stream before handing bytes to the editor, cache or a second service.
 // Public sources are raster-only. Keep the existing private Notion formats.
-export async function readImageResponse(response,{signal,localReader=false,rasterOnly=true}={}){
+export async function readImageResponse(response,{signal,localReader=false,rasterOnly=true,upload=false}={}){
   const limit=24*1024*1024
   const {headers,body,status}=response
   const length=headers.get('content-length')
@@ -91,11 +96,13 @@ export async function readImageResponse(response,{signal,localReader=false,raste
   if(!response.ok||partialImage(response)){
     await body?.cancel().catch(()=>{})
     if(status===429||delayed)throw new ImageBackoff()
+    if((status===404||status===410)&&(!localReader||headers.get('x-linkgo-image')==='missing'))throw new MissingImage()
     if(response.ok&&partialImage(response))throw new IncompleteImage('图片未传输完整')
     if([408,500,502,503,504].includes(status))throw new IncompleteImage('无法获取原图')
     throw new Error('无法获取原图')
   }
-  if(!body||!type||rasterOnly&&!/^image\/(?:jpeg|a?png|webp|gif|avif)$/.test(type)||
+  const binary=upload&&(!declared||declared==='application/octet-stream')
+  if(!body||!binary&&(!type||rasterOnly&&!/^image\/(?:jpeg|a?png|webp|gif|avif)$/.test(type)&&!(upload&&type==='image/bmp'))||
     length!==null&&(!/^\d+$/.test(length)||Number(length)>limit)){
     await body?.cancel().catch(()=>{})
     throw new Error('无法获取原图')
@@ -120,7 +127,7 @@ export async function readImageResponse(response,{signal,localReader=false,raste
     }
     // Cross-origin responses can hide Content-Encoding. Check the exact
     // size only on uncompressed responses whose headers we can see.
-    if(localReader&&incompleteLength(response,size))
+    if((localReader||upload)&&incompleteLength(response,size))
       throw new IncompleteImage('图片未传输完整')
     if(!size)throw new Error('图片内容为空')
     const blob=new Blob(chunks,{type})

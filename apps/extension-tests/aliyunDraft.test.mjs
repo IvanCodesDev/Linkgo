@@ -35,6 +35,36 @@ test('only an explicit session error requests login',async t=>{
   assert.match((await aliyunEditorRequest('session')).error,/请登录/)
 })
 
+test('the Aliyun hidden writer checks only full profile responses before asking for login',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  globalThis.chrome={tabs:{get:async()=>({status:'complete'})}}
+  t.after(()=>{delete globalThis.chrome})
+  let answer
+  t.mock.method(globalThis,'fetch',async()=>answer)
+  for(answer of [Response.json({code:40001},{status:503}),Response.json({code:40001},{status:206}),
+    Response.json({code:40001},{headers:{'Retry-After':'20'}}),Response.json({code:500,message:'未登录'}),
+    Response.json({code:429,message:'登录已失效'})]){
+    await assert.rejects(waitForEditor(7),/写作页未就绪/)
+  }
+  answer=Response.json({code:'401'})
+  await assert.rejects(waitForEditor(7),/请登录/)
+})
+
+test('Aliyun rejects stale login hints on a gateway error and keeps a contradictory save ID for review',async t=>{
+  let reply={code:503,success:false,message:'请重新登录'}
+  editor(t,async()=>Response.json(reply))
+  const session=await aliyunEditorRequest('session')
+  assert.equal(session.reconnect,true)
+  assert.doesNotMatch(session.error,/登录/)
+  for(const aid of ['9007199254740993',123,'1&other=0','0',false]){
+    reply={code:503,success:false,message:'请重新登录',data:{aid}}
+    const result=await aliyunEditorRequest('save',{title:'示例',markdown:'正文'})
+    assert.match(result.error,/核对平台草稿箱/)
+    assert.equal(result.error.includes('草稿编号 '+aid),/^[1-9]\d*$/.test(aid))
+    assert.ok(!result.reconnect)
+  }
+})
+
 test('save preserves Markdown, requests a new draft and requires a positive ID',async t=>{
   const payload={title:'验收',excerpt:'摘要',markdown:'## 小节\n\n```js\nconst ok=true\n```'}
   let aid=123
@@ -64,6 +94,92 @@ test('an Aliyun save keeps its ID when the returned abstract differs and ignores
 test('an interrupted draft save is marked uncertain',async t=>{
   editor(t,async()=>{throw new TypeError('network')})
   assert.match((await aliyunEditorRequest('save',{title:'测试',markdown:'正文'})).error,/核对平台草稿箱/)
+})
+
+test('Aliyun preserves long numeric author and draft IDs without changing text and rejects unsafe tokens',async t=>{
+  const big='9007199254740993'
+  let token=big
+  const payload={title:'验收',markdown:'数字 '+big}
+  editor(t,async(url,options)=>{
+    assert.equal(options.redirect,'error')
+    return new Response('{"success":true,"data":{"uccId":'+token+',"aid":'+token+',"content":"数字 '+big+'"}}')
+  })
+  assert.equal((await aliyunEditorRequest('session')).account,big)
+  assert.deepEqual(await aliyunEditorRequest('save',payload),{id:big})
+  for(token of ['9.2','{}','true','[70]','-21','0']){
+    assert.match((await aliyunEditorRequest('session')).error,/身份/)
+    assert.match((await aliyunEditorRequest('save',payload)).error,/核对平台草稿箱/)
+  }
+})
+
+test('Aliyun retries a failed preparation only without backoff, never a save or an explicit rate limit',async t=>{
+  let status=502,headers={}
+  editor(t,async()=>new Response(null,{status,headers}))
+  assert.equal((await aliyunEditorRequest('session')).reconnect,true)
+  assert.match((await aliyunEditorRequest('save',{title:'测试',markdown:'正文'})).error,/核对平台草稿箱/)
+  headers={'retry-after':'20'}
+  assert.ok(!(await aliyunEditorRequest('session')).reconnect)
+  status=429;headers={}
+  assert.ok(!(await aliyunEditorRequest('session')).reconnect)
+})
+
+test('Aliyun never treats partial responses, stale error envelopes or explicit verification requests as proof',async t=>{
+  let init={},overrides={}
+  const payload={title:'检查',markdown:'正文'}
+  editor(t,async()=>Response.json({success:true,data:{aid:102,uccId:'456'},...overrides},init))
+  for(init of [{status:206},{headers:{'Content-Range':'bytes 0-40/127'}},{headers:{'Retry-After':'30'}}]){
+    const session=await aliyunEditorRequest('session')
+    assert.ok(session.error)
+    assert.ok(!session.reconnect)
+    assert.match((await aliyunEditorRequest('save',payload)).error,/核对平台草稿箱/)
+  }
+  init={}
+  for(overrides of [{code:503},{success:false,code:500},{message:'需要安全验证'},{success:false,code:403},{error:true}]){
+    const session=await aliyunEditorRequest('session')
+    assert.ok(session.error)
+    assert.equal(!!session.reconnect,overrides.code>=500)
+    assert.match((await aliyunEditorRequest('save',payload)).error,/核对平台草稿箱/)
+  }
+})
+
+test('Aliyun never returns upload credentials and distinguishes a media key from its signature',async t=>{
+  const file='data:image/png;base64,AA=='
+  const grants=[1,1,2],writes=[]
+  const published='https://cdn.example/picture?id='
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  editor(t,async(address,options)=>{
+    if(address===file)return new Response('test',{headers:{'content-type':'image/png'}})
+    if(options.method==='PUT'){
+      writes.push(new URL(address).searchParams.get('id'))
+      return new Response()
+    }
+    const id=grants.shift()
+    return Response.json({success:true,data:{
+      uploadUrl:'https://oss.example/picture?id='+id+'&Signature=private-'+grants.length,
+      imageUrl:published+(grants.length===1?2:id),header:{'content-type':'image/png','x-oss-meta-author':'test'}
+    }})
+  })
+  const first=await aliyunEditorRequest('image',{data:file,marker:'one'})
+  assert.equal(first.image,published+'1')
+  assert.doesNotMatch(JSON.stringify(first),/private|oss\.example/)
+  const second=await aliyunEditorRequest('image',{data:file,marker:'two',used:first.slots})
+  assert.equal(second.image,published+'2')
+  assert.deepEqual(writes,['1','2'])
+  assert.equal(grants.length,0)
+})
+
+test('Aliyun stops a save if the editor opens a restored draft while the configuration is mounting',async t=>{
+  let posted=false
+  editor(t,async()=>{posted=true;return Response.json({success:true,data:{aid:3}})})
+  const config=window.GLOBAL_CONFIG
+  window.GLOBAL_CONFIG=null
+  t.mock.method(globalThis,'setTimeout',fn=>{
+    window.GLOBAL_CONFIG=config
+    location.searchParams.set('edit','9')
+    queueMicrotask(fn)
+  })
+  assert.match((await aliyunEditorRequest('save',{title:'测试',markdown:'正文'})).error,/已切换/)
+  assert.equal(posted,false)
 })
 
 test('Aliyun waits for late writer configuration and refuses an existing edit page',async t=>{

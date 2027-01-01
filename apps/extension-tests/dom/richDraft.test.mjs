@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {runInContext} from 'node:vm'
 import {JSDOM} from 'jsdom'
 import {prepareToutiaoHtml} from '../../extension/toutiaoHeadings.js'
-import {editRich,enterInfoq,uploadedPictureCount} from '../../extension/socialDraft.js'
+import {editRich,enterInfoq,uploadedPictureCount,socialDraft} from '../../extension/socialDraft.js'
 import {saveLongArticle} from '../../extension/saveLongArticle.js'
 import {baijiahaoPage,baijiahaoDraft,draftCards} from '../../extension/baijiahaoDraft.js'
 import {startDelivery,deliveryStatus} from '../../extension/deliveryJobs.js'
@@ -38,12 +38,39 @@ const zhihuUrl='https://zhuanlan.zhihu.com/p/678901/edit'
 const zhihuPrompt='添加图片注释，不超过 140 字（可选）'
 function zhihuForm(t){
   const {w,editor,call}=fixture(t,zhihuUrl)
+  Object.defineProperties(w.HTMLImageElement.prototype,{
+    complete:{configurable:true,get(){return !this.hasAttribute('data-loading')}},
+    naturalWidth:{configurable:true,get(){return this.hasAttribute('data-broken')?0:128}},
+    naturalHeight:{configurable:true,get(){return this.hasAttribute('data-broken')?0:120}}
+  })
   editor.className='public-DraftEditor-content'
   const input=w.document.querySelector('input')
   const verify=(html,url=zhihuUrl)=>call(editRich,'zhihu','verify',title,html,{url})
   return {w,editor,input,call,verify}
 }
 
+for(const problem of ['another title','another body','hidden','readonly','draft switch','new page','remounted']){
+  test('Zhihu checks the exact live form before paste on '+problem,async t=>{
+    const {w,editor,input,call}=zhihuForm(t)
+    input.value=''
+    let pasted=0
+    w.DataTransfer=class{setData(){}}
+    w.ClipboardEvent=w.Event
+    editor.addEventListener('paste',()=>pasted++)
+    input.oninput=()=>{
+      if(problem==='another title')input.after(input.cloneNode(true))
+      if(problem==='another body')editor.after(editor.cloneNode(true))
+      if(problem==='hidden')editor.setAttribute('aria-hidden','true')
+      if(problem==='readonly')input.readOnly=true
+      if(problem==='draft switch')w.history.replaceState(null,'','/p/111111/edit')
+      if(problem==='new page')w.history.replaceState(null,'','/settings')
+      if(problem==='remounted')editor.replaceWith(editor.cloneNode(true))
+    }
+    const result=await call(editRich,'zhihu','write',title,'<p>原稿</p>','')
+    assert.equal(pasted,0)
+    assert.match(result.error,/变化|多个/)
+  })
+}
 test('Zhihu paste and reopened draft exclude 22 empty image hints from the 91st character on',async t=>{
   const {w,editor,input,call,verify}=zhihuForm(t)
   input.value=''
@@ -109,6 +136,101 @@ test('Zhihu only normalizes a complete hint tied to its photo, including wrapped
   assert.match((await verify(body)).error,/正文第 3 字起不符/)
   editor.innerHTML=body.replace(img,'<figure>'+img+hint+'</figure>')+'<pre>  return 1</pre>'
   assert.match((await verify(body+'<pre>return 1</pre>')).error,/缩进不符/)
+})
+
+test('Zhihu waits for a decodable remote picture and recognizes resolved relative and protocol-relative CDN URLs',async t=>{
+  const {editor,verify}=zhihuForm(t)
+  const original='<p>起</p><img src="linkgoasset12"><p>末</p>'
+  for(const address of ['/image-1.png','//pic.example.org/paper.png','https://pic.example.org/paper.png']){
+    editor.innerHTML=original.replace('linkgoasset12',address)
+    assert.equal((await verify(original)).ok,true,address)
+  }
+  for(const src of ['data:image/png;base64,AA==','blob:test','#','linkgoasset12','https://example.org/p.png" data-broken="true']){
+    editor.innerHTML=original.replace('linkgoasset12',src)
+    assert.match((await verify(original)).error,/第 1 张配图|配图地址|图片解码|配图尚未载入/)
+  }
+})
+
+test('Zhihu checks lazy photos below the fold and restores the scroll position without accepting a thumbnail',async t=>{
+  const {w,editor,verify}=zhihuForm(t)
+  const scroll=w.document.createElement('div')
+  scroll.className='scroll'
+  scroll.scrollTop=105
+  editor.before(scroll)
+  scroll.append(editor)
+  const html='<p>正文</p><img src="/first.png"><img src="/end.png"><p>末段</p>'
+  for(const stalled of [true,false]){
+    editor.innerHTML=html
+    const img=editor.querySelectorAll('img')[1]
+    img.src='data:image/png;base64,AAAA'
+    img.loading='lazy'
+    let visits=0
+    img.scrollIntoView=()=>{
+      visits++
+      scroll.scrollTop=980
+      if(!stalled)img.src='/end.png'
+    }
+    const result=await verify(html)
+    if(stalled)assert.match(result.error,/第 2 张配图/)
+    else assert.equal(result.ok,true,result.error)
+    assert.equal(visits,1)
+    assert.equal(scroll.scrollTop,105)
+  }
+})
+
+test('Zhihu compares four original blocks to eight PRE elements without masking duplicates or indentation changes',async t=>{
+  const {editor,verify}=zhihuForm(t)
+  const blocks=Array.from({length:4},(_,i)=>['if ready'+i+':','    finish()'])
+  const html=blocks.map(lines=>'<pre><code>'+lines.join('\n')+'</code></pre>').join('<p>分段</p>')
+  editor.innerHTML=blocks.map(lines=>'<div class="CodeMirror-code">'+lines.map(s=>'<pre class="CodeMirror-line">'+s+'</pre>').join('')+'</div>').join('<p>分段</p>')
+  assert.equal(editor.querySelectorAll('pre').length,8)
+  assert.equal((await verify(html)).ok,true)
+  editor.querySelectorAll('pre')[1].textContent='  finish()'
+  assert.match((await verify(html)).error,/缩进/)
+  editor.innerHTML=html.replaceAll('<pre>','<pre><pre>').replaceAll('</pre>','</pre></pre>')
+  assert.equal((await verify(html)).ok,true)
+  editor.innerHTML=html+html
+  assert.match((await verify(html)).error,/代码块数量不符/)
+})
+
+test('Zhihu detects a CDN image permutation despite matching text, captions and dimensions',async t=>{
+  const {w,editor,call}=zhihuForm(t)
+  w.TextEncoder=TextEncoder
+  Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
+  const html='<p>开头</p><img src="https://pic1.zhimg.com/first.png?sign=a"><p>第二节</p>'+
+    '<img src="https://pic2.zhimg.com/end.png?sign=b"><p>末段</p>'
+  editor.innerHTML=html
+  const {photoOrder}=await call(editRich,'zhihu','write',title,html,'')
+  assert.match(photoOrder,/^[a-f0-9]{64}\.[a-f0-9]{64}$/)
+  const check=()=>call(editRich,'zhihu','verify',title,html,{url:zhihuUrl,photoOrder})
+  editor.innerHTML=html.replaceAll(/pic\d/g,'pic4').replaceAll('sign=','fresh=')
+  assert.equal((await check()).ok,true)
+  const [first,last]=editor.querySelectorAll('img')
+  const src=first.src
+  first.src=last.src
+  last.src=src
+  assert.match((await check()).error,/知乎.*配图顺序.*核对草稿箱/)
+  // Independent CDN rewrites do not prove a permutation.
+  last.src='https://images.example.org/reencoded.png'
+  assert.equal((await check()).ok,true)
+})
+
+test('Zhihu ignores marked empty photo controls only and checks actual link targets through the official wrapper',async t=>{
+  const {editor,verify}=zhihuForm(t)
+  const href='https://example.org/a?k=1&ref=test#part'
+  const original='<p><a href="'+href+'">链接</a></p><img src="https://example.org/a"><p>图注</p>'
+  const markup=original.replace('<img','<figure><img').replace('<p>图注','<figcaption><span aria-hidden="true">添加图片说明（选填）</span></figcaption></figure><p>图注')
+  editor.innerHTML=markup.replace(href,'https://link.zhihu.com/?target='+encodeURIComponent(href))
+  assert.equal((await verify(original)).ok,true)
+  editor.querySelector('figcaption span').removeAttribute('aria-hidden')
+  assert.match((await verify(original)).error,/正文/)
+  editor.innerHTML=original.replace(href,'https://example.org/b')
+  assert.match((await verify(original)).error,/链接/)
+  editor.innerHTML=original.replace(href,'https://link.zhihu.com.other.test/?target='+encodeURIComponent(href))
+  assert.match((await verify(original)).error,/链接/)
+  editor.innerHTML=original
+  editor.querySelector('a').replaceWith('链接')
+  assert.match((await verify(original)).error,/链接/)
 })
 
 test('Baijiahao draft cards resolve only local editor links next to an exact title',t=>{
@@ -351,6 +473,15 @@ test('Baijiahao checks native code, not its visible viewport or image controls',
   const before=editor.innerHTML
   assert.equal((await verify()).ready,true)
   assert.equal(editor.innerHTML,before)
+  const field=editor.querySelector('.cm-content')
+  delete field.cmView
+  field.cmTile={root:{view:{state:{doc}}}}
+  field.insertAdjacentHTML('beforeend','<div class="cm-gap"></div>')
+  assert.equal((await verify()).ready,true)
+  delete field.cmTile
+  const clipped=html.replace(code,'def mean(xs):')
+  assert.equal((await call(baijiahaoPage,'verify',{id:'456',title,html:clipped,strict:true})).ready,false)
+  field.cmTile={root:{view:{state:{doc}}}}
   editor.append('\u200d')
   assert.equal((await verify()).ready,true)
   editor.querySelector('h3').textContent='示\u200d例'
@@ -485,7 +616,8 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}
   const add=(target,src='https://example.org/image')=>{
     const image=doc.createElement('img')
     image.src=src
-    Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:950},naturalHeight:{value:430}})
+    const start=w.Date.now()
+    Object.defineProperties(image,{complete:{get:()=>change!=='slow-https'||w.Date.now()-start>=42000},naturalWidth:{value:950},naturalHeight:{value:430}})
     target.prepend(image)
   }
   editor.onpaste=e=>{
@@ -503,6 +635,19 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}
     const range=w.getSelection().getRangeAt(0)
     files.push([file.name,file.type,range.startContainer.nextElementSibling?.textContent])
     add(range.startContainer)
+    if(file.name==='article-11.png'&&change==='last-poll'){
+      const image=editor.querySelector('img')
+      image.src='blob:https://xie.infoq.cn/slow'
+      const tick=w.setTimeout
+      const start=w.Date.now()
+      w.setTimeout=(fn,ms)=>tick(()=>{
+        if(w.Date.now()-start>=90000){
+          image.src='https://example.org/image-11'
+          w.setTimeout=tick
+        }
+        fn()
+      },ms)
+    }
     if(file.name==='article-4.png'&&['slow-preview','stuck-preview'].includes(change)){
       const image=editor.querySelector('img')
       image.src='blob:https://xie.infoq.cn/preview'
@@ -547,14 +692,83 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}
   }
   const repair=(options={})=>call(editRich,'infoq','repair',title,html,{url,imagesOnly:true,...options})
   const verify=()=>call(editRich,'infoq','verify',title,html,{url})
-  return {files,editor,loadDraft,repair,verify,run:()=>call(editRich,'infoq','write',title,html,{url}),saves:()=>saves}
+  return {files,editor,call,loadDraft,repair,verify,run:()=>call(editRich,'infoq','write',title,html,{url}),saves:()=>saves}
 }
+
+test('InfoQ waits for an already hosted HTTPS image to finish loading without a second paste',async t=>{
+  const sample=strippedInfo(t,{change:'slow-https',count:1})
+  const result=await sample.run()
+  assert.equal(result.ok,true,result.error)
+  assert.equal(sample.files.length,1)
+  assert.equal(sample.saves(),1)
+})
 
 test('InfoQ waits for image 4/12 to become remote after 42 seconds without duplicate pastes',async t=>{
   const sample=strippedInfo(t,{change:'slow-preview',count:12})
   const result=await sample.run()
   assert.equal(result.ok,true,result.error)
   assert.deepEqual(sample.files.map(([name])=>name),Array.from({length:12},(_,i)=>'article-'+(12-i)+'.png'))
+  assert.equal(sample.saves(),1)
+  assert.equal((await sample.verify()).ok,true)
+})
+
+for(const state of ['load','stuck','changed'])test('InfoQ visits the pending lazy slot during paste only once, '+state,async t=>{
+  const sample=strippedInfo(t,{count:3})
+  const {editor}=sample,w=editor.ownerDocument.defaultView
+  const scroll=w.document.createElement('div')
+  scroll.className='scroll-area'
+  editor.before(scroll)
+  scroll.append(editor)
+  scroll.scrollTop=71
+  let visits=0
+  const paste=editor.onpaste
+  editor.onpaste=event=>{
+    paste(event)
+    if(sample.files.length!==2)return
+    const img=editor.querySelector('img')
+    img.src='blob:https://xie.infoq.cn/temporary'
+    img.dataset.original='https://example.org/second.png'
+    img.scrollIntoView=()=>{
+      visits++
+      scroll.scrollTop=220
+      if(state==='changed')w.history.replaceState({},'','/draft/999')
+      if(state!=='stuck')img.src=img.dataset.original
+    }
+  }
+  const result=await sample.run()
+  if(state==='load')assert.equal(result.ok,true,result.error)
+  else assert.match(result.error||'',state==='changed'?/地址已变化/:/临时预览/)
+  assert.equal(sample.files.length,state==='load'?3:2)
+  assert.equal(sample.saves(),state==='load'?1:0)
+  assert.equal(visits,1)
+  assert.equal(scroll.scrollTop,71)
+})
+
+test('InfoQ checks external upload activity before offering a partial draft for repair',async t=>{
+  const sample=strippedInfo(t,{count:3})
+  sample.loadDraft()
+  const {editor}=sample,doc=editor.ownerDocument
+  const img=doc.createElement('img')
+  img.src='https://example.org/tail.png'
+  Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:500},naturalHeight:{value:320}})
+  editor.querySelectorAll('p:empty')[2].append(img)
+  const status=doc.createElement('div')
+  doc.body.append(status)
+  for(const progress of ['1 / 3','0 / 1']){
+    status.textContent='正在上传图片 '+progress
+    const busy=await sample.verify()
+    assert.doesNotMatch(busy.error,/已确认尾部配图/)
+    assert.equal(busy.suffixProof,undefined)
+  }
+  status.remove()
+  assert.match((await sample.verify()).error,/已确认尾部配图/)
+})
+
+test('InfoQ verifies image 11/15 when the first stable URL arrives on the final poll',async t=>{
+  const sample=strippedInfo(t,{change:'last-poll',count:15})
+  const result=await sample.run()
+  assert.equal(result.ok,true,result.error)
+  assert.deepEqual(sample.files.map(([name])=>name),Array.from({length:15},(_,i)=>'article-'+(15-i)+'.png'))
   assert.equal(sample.saves(),1)
   assert.equal((await sample.verify()).ok,true)
 })
@@ -637,6 +851,180 @@ test('InfoQ locates 13 stripped images after a virtual code block among 18 headi
   assert.equal(saves(),1)
 })
 
+test('InfoQ rechecks the DOM and native carets after selectionchange without replaying a file',async t=>{
+  for(const drift of ['once','always','native','view','range','foreground']){
+    const {editor,run,files,saves}=strippedInfo(t,{count:1})
+    const doc=editor.ownerDocument
+    const selection=doc.defaultView.getSelection()
+    Object.defineProperty(doc,'hidden',{value:drift!=='foreground'})
+    const state={}
+    if(drift==='native')editor.editor={view:{dom:editor,state,posAtDOM:()=>3},
+      commands:{setTextSelection(pos){state.selection={from:pos,to:pos}}}}
+    if(drift==='view'){
+      state.selection={from:3,to:3}
+      editor.pmViewDesc={view:{dom:editor,state,posAtDOM:()=>3}}
+    }
+    let attempts=0
+    doc.addEventListener('selectionchange',()=>{
+      attempts++
+      if(drift==='once'&&attempts>1)return
+      if(drift==='native'||drift==='view')state.selection={from:21,to:21}
+      else if(drift==='range')selection.selectAllChildren(editor.lastChild)
+      else selection.collapse(editor.lastChild,0)
+    })
+    const result=await run()
+    if(drift==='once'){
+      assert.equal(result.ok,true,result.error)
+      assert.deepEqual(files,[['article-1.png','image/png','图 0']])
+      assert.equal(saves(),1)
+    }else{
+      assert.match(result.error,/光标/)
+      assert.deepEqual([files.length,saves()],[0,0])
+    }
+    assert.equal(attempts,['foreground','range'].includes(drift)?1:2)
+  }
+})
+
+test('InfoQ checks previously uploaded photos after a node remount at the same text offset',async t=>{
+  for(const order of ['correct','reversed','duplicate','replaced']){
+    const {editor,call,files,saves}=strippedInfo(t,{count:2})
+    const body='<p>上</p><p><img src="data:image/png;base64,QQ=="><img src="data:image/png;base64,Qg=="></p><p>下</p>'
+    editor.onpaste=e=>{
+      const [file]=e.clipboardData.items
+      if(!file){editor.innerHTML='<p>上</p><p></p><p>下</p>';return}
+      files.push(file.name)
+      const names=files.slice().reverse()
+      if(order==='reversed')names.reverse()
+      if(order==='replaced'&&names.length===2)names[1]='alien.png'
+      editor.children[1].replaceChildren(...names.map(name=>{
+        const img=editor.ownerDocument.createElement('img')
+        img.src='https://example.org/'+(order==='duplicate'?'same.png':name)
+        Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+        return img
+      }))
+    }
+    const result=await call(editRich,'infoq','write',title,body,{url})
+    assert.deepEqual(files,['article-2.png','article-1.png'])
+    if(order==='correct'||order==='duplicate'){
+      assert.equal(result.ok,true,result.error)
+      assert.equal(saves(),1)
+    }else{
+      assert.match(result.error,/图片顺序|已上传图片/)
+      assert.equal(saves(),0)
+    }
+  }
+})
+
+test('InfoQ checks the article again when blur changes the body or replaces a photo',async t=>{
+  for(const change of ['body','photo']){
+    const {editor,run,saves}=strippedInfo(t,{count:2})
+    editor.blur=()=>{
+      if(change==='body')editor.querySelector('h2').textContent='新标题'
+      else editor.querySelector('img').src='https://example.org/unrelated.png'
+    }
+    const result=await run()
+    assert.match(result.error,/保存前/)
+    assert.equal(saves(),0)
+  }
+})
+
+for(const change of ['second body','second title','locked subject','locked body','hidden body','readonly on focus','inert after title','changed on blur']){
+  test('InfoQ refuses a non-current active composer on '+change,async t=>{
+    const {editor,files,run,saves}=strippedInfo(t,{count:1})
+    const doc=editor.ownerDocument,subject=doc.querySelector('input')
+    if(change==='second body')editor.after(editor.cloneNode(true))
+    if(change==='second title')subject.after(subject.cloneNode(true))
+    if(change==='locked subject')subject.setAttribute('aria-disabled','true')
+    if(change==='locked body')editor.setAttribute('aria-readonly','true')
+    if(change==='hidden body')editor.style.visibility='hidden'
+    if(change==='readonly on focus')editor.onfocus=()=>editor.setAttribute('contenteditable','false')
+    if(change==='inert after title')subject.oninput=()=>editor.setAttribute('inert','')
+    if(change==='changed on blur')editor.blur=()=>{editor.setAttribute('aria-hidden','true');editor.after(editor.cloneNode(false))}
+    const result=await run()
+    assert.ok(result.error,JSON.stringify(result))
+    assert.equal(saves(),0)
+    if(change!=='changed on blur'){
+      assert.equal(files.length,0)
+      assert.equal(editor.innerHTML,'')
+    }
+    if(!['readonly on focus','inert after title','changed on blur'].includes(change))assert.equal(subject.value,'')
+  })
+}
+
+test('InfoQ replaces a blank loading shell before writing but never overwrites a hydrated existing draft',async t=>{
+  for(const occupied of [false,true]){
+    const {w,call,editor}=fixture(t,url)
+    const input=w.document.querySelector('input')
+    input.value=''
+    const html='<p>原稿最后一段</p>'
+    const active=editor.cloneNode(false)
+    let pastes=0
+    w.DataTransfer=class{setData(k,v){this[k]=v}}
+    w.ClipboardEvent=class extends w.Event{constructor(type,p){super(type,p);this.clipboardData=p.clipboardData}}
+    active.onpaste=e=>{pastes++;active.innerHTML=e.clipboardData['text/html']}
+    const tick=w.setTimeout
+    w.setTimeout=(fn,ms)=>tick(()=>{
+      if(ms===2000&&editor.isConnected){
+        if(occupied)active.innerHTML='<p>已有草稿</p>'
+        input.replaceWith(input.cloneNode(false))
+        editor.replaceWith(active)
+      }
+      fn()
+    },ms)
+    const result=await call(editRich,'infoq','write',title,html,{url})
+    if(occupied)assert.ok(result.error)
+    else assert.ok(result.ok,result.error)
+    assert.equal(pastes,occupied?0:1)
+    assert.equal(active.innerHTML,occupied?'<p>已有草稿</p>':html)
+  }
+})
+
+test('InfoQ rejects a brief match that changes before the second restored reading',async t=>{
+  const {w,call,editor}=fixture(t,url)
+  const html='<p>原稿末段</p>'
+  editor.innerHTML=html
+  const tick=w.setTimeout
+  w.setTimeout=(fn,ms)=>tick(()=>{editor.innerHTML='<p>另一个版本</p>';fn()},ms)
+  const result=await call(editRich,'infoq','verify',title,html,{url})
+  assert.match(result.error||'',/不符|变化/)
+})
+
+for(const unsafe of ['<a href="/publish">保存草稿</a>','<form><button type="submit">保存草稿</button></form>',
+  '<button aria-label="发布文章">保存草稿</button>','<button style="visibility:hidden">保存草稿</button>',
+  '<div inert><span class="btn">保存草稿</span></div>','<button class="save-btn"><span class="btn">保存草稿</span></button>']){
+  test('InfoQ verifies the actual draft control before clicking '+unsafe,async t=>{
+    const {editor,run}=strippedInfo(t,{count:1})
+    const doc=editor.ownerDocument
+    doc.querySelector('button').outerHTML=unsafe
+    let clicks=0
+    doc.addEventListener('click',e=>{e.preventDefault();clicks++})
+    const result=await run()
+    assert.ok(result.ok,result.error)
+    assert.equal(clicks,unsafe.startsWith('<button class="save-btn"')?1:0)
+  })
+}
+
+test('InfoQ chooses only a unique draft action outside media dialogs and editable content',async t=>{
+  for(const scenario of ['draft','duplicate','autosave','generic']){
+    const {editor,run,saves}=strippedInfo(t,{count:1})
+    const doc=editor.ownerDocument
+    const save=doc.querySelector('button')
+    doc.body.insertAdjacentHTML('afterbegin','<div contenteditable="true"><a>保存草稿</a></div>'+
+      '<div role="dialog"><button>保存草稿</button></div><button disabled><span class="btn">保存草稿</span></button>'+
+      '<button aria-disabled="true">保存草稿</button><button hidden>保存草稿</button>')
+    if(scenario==='draft')doc.body.insertAdjacentHTML('afterbegin','<button>保存</button>')
+    if(scenario==='duplicate')doc.body.insertAdjacentHTML('beforeend','<button>保存草稿</button>')
+    if(scenario==='autosave')save.remove()
+    if(scenario==='generic')save.textContent='保存'
+    let wrong=0
+    doc.addEventListener('click',e=>{if(e.target!==save)wrong++})
+    const result=await run()
+    assert.equal(result.ok,true,result.error)
+    assert.equal(wrong,0)
+    assert.equal(saves(),['draft','generic'].includes(scenario)?1:0)
+  }
+})
+
 test('InfoQ writes 14 headings and Python as HTML before uploading 21 independent images',async t=>{
   for(const native of [false,true]){
     const {w,editor,call}=fixture(t,url)
@@ -716,6 +1104,57 @@ test('InfoQ places an inline equation at its text offset and checks the editor s
   }
 })
 
+test('InfoQ anchors paragraph-end files before a heading and inside the last paragraph, including during repair',async t=>{
+  for(const repair of [false,true]){
+    const {w,editor,call}=fixture(t,url)
+    const img='<img src="data:image/png;base64,QQ==">'
+    const html='<p>说明<strong>文字</strong>'+img+'</p><h2>新标题</h2><p>末段'+img+'</p>'
+    const load=body=>editor.innerHTML=body.replace('</strong>','</strong><br class="ProseMirror-trailingBreak">')
+    if(repair)load(html.replaceAll(img,''))
+    else w.document.querySelector('input').value=''
+    w.DataTransfer=class{
+      items=[]
+      constructor(){this.items.add=f=>this.items.push(f)}
+      setData(k,v){this[k]=v}
+    }
+    const insertions=[]
+    w.ClipboardEvent=class extends w.Event{constructor(type,p){super(type,p);this.clipboardData=p.clipboardData}}
+    editor.onpaste=e=>{
+      const file=e.clipboardData.items[0]
+      if(!file){insertions.push('body');return load(e.clipboardData['text/html'])}
+      const range=w.getSelection().getRangeAt(0)
+      insertions.push([range.startContainer.nodeName,range.startContainer.textContent,range.startOffset])
+      const photo=w.document.createElement('img')
+      photo.src='https://example.org/'+file.name
+      Object.defineProperties(photo,{complete:{value:true},naturalWidth:{value:400},naturalHeight:{value:300}})
+      range.insertNode(photo)
+    }
+    const result=await call(editRich,'infoq',repair?'repair':'write',title,html,repair?{url,imagesOnly:true,suffix:0}:{url})
+    assert.equal(result.ok,true,result.error)
+    assert.deepEqual(insertions,[...(repair?[]:['body']),['P','末段',1],['P','说明文字',2]])
+    assert.equal(editor.querySelector('h2 img, strong img'),null)
+    assert.equal(editor.querySelector('img').nextElementSibling.tagName,'BR')
+  }
+})
+
+test('InfoQ rejects a neighboring list item with the right image count and text offsets, including a missing suffix',async t=>{
+  const {editor,call,w}=fixture(t,url)
+  const photo='<img src="https://example.org/first.png">'
+  const html='<p>列表</p><ul><li><p>'+photo+'</p></li><li><p>'+photo+'</p></li></ul>'
+  editor.innerHTML=html
+  for(const img of editor.querySelectorAll('img'))
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+  const verify=()=>call(editRich,'infoq','verify',title,html,{url})
+  assert.equal((await verify()).ok,true)
+  const first=w.document.querySelector('li p')
+  first.append(editor.querySelector('li:last-child img'))
+  assert.match((await verify()).error,/列表项或引用段/)
+  first.firstChild.remove()
+  const partial=await verify()
+  assert.match(partial.error,/图片数量不符/)
+  assert.doesNotMatch(partial.error,/已确认尾部配图/)
+})
+
 test('InfoQ flattened articles do not offer a heading-only or image-only repair',async t=>{
   const {editor,loadDraft,verify,files}=strippedInfo(t)
   loadDraft()
@@ -784,9 +1223,80 @@ test('progress only counts complete article images in the intended editor, ignor
       Object.defineProperties(img,{complete:{value:i!==2},naturalWidth:{value:900},naturalHeight:{value:800}})
     }
     assert.equal(count(),page===url?1:2)
+    if(page===url){
+      editor.insertAdjacentHTML('beforeend','<img src="https://example.org/tiny" data-original="https://example.org/real">')
+      Object.defineProperties(editor.lastChild,{complete:{value:true},naturalWidth:{value:1},naturalHeight:{value:1}})
+      assert.equal(count(),1)
+      editor.lastChild.src=editor.lastChild.dataset.original
+      assert.equal(count(),2)
+    }
     assert.equal(call(uploadedPictureCount,page===url?page+'/other':page.replace('target=article','target=video'),page===url),0)
     editor.after(editor.cloneNode(true))
     assert.equal(count(),0)
+  }
+})
+
+test('InfoQ only signals a decoded local preview in the matching hidden writer, without returning its URL',t=>{
+  const {w,editor,call}=fixture(t,url)
+  const probe=()=>call(uploadedPictureCount,url,true,title)
+  Object.defineProperty(w.document,'hidden',{configurable:true,value:true})
+  editor.innerHTML='<img src="https://example.org/a"><img src="blob:local-only">'
+  for(const img of editor.querySelectorAll('img'))
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:150},naturalHeight:{value:85}})
+  assert.deepEqual({...probe()},{ready:1,preview:true})
+  assert.equal(call(uploadedPictureCount,url,true),1)
+  assert.equal(call(uploadedPictureCount,url,true,'其他标题'),1)
+  const dialog=w.document.createElement('dialog')
+  dialog.open=true
+  w.document.body.append(dialog)
+  assert.equal(probe(),1)
+  dialog.remove()
+  Object.defineProperty(w.document,'hidden',{value:false})
+  assert.equal(probe(),1)
+})
+
+test('InfoQ progress finds the active body despite hidden forms, nested code editors and missing class names',t=>{
+  const {editor,call}=fixture(t,url)
+  const count=()=>call(uploadedPictureCount,url,true)
+  editor.insertAdjacentHTML('beforebegin','<div aria-hidden="true"><div class="ProseMirror" contenteditable="true"></div></div>')
+  editor.innerHTML='<img src="https://example.org/a"><div class="cm-editor"><div contenteditable="true"></div></div>'
+  Object.defineProperties(editor.firstChild,{complete:{value:true},naturalWidth:{value:90},naturalHeight:{value:80}})
+  assert.equal(count(),1)
+  editor.className=''
+  editor.setAttribute('aria-label','长文正文')
+  assert.equal(count(),1)
+  editor.removeAttribute('aria-label')
+  editor.getBoundingClientRect=()=>({width:620})
+  assert.equal(count(),1)
+  editor.setAttribute('inert','')
+  assert.equal(count(),0)
+})
+
+test('InfoQ waits for deferred text insertion without replaying the body or touching a late edit',async t=>{
+  for(const changed of [false,true]){
+    const {run,editor,files,saves}=strippedInfo(t,{count:3})
+    const w=editor.ownerDocument.defaultView
+    const paste=editor.onpaste,tick=w.setTimeout
+    let bodies=0
+    editor.onpaste=e=>{
+      if(e.clipboardData.items.length)return paste(e)
+      bodies++
+      const start=w.Date.now()
+      w.setTimeout=(fn,ms)=>tick(()=>{
+        if(w.Date.now()-start>=2400){
+          w.setTimeout=tick
+          paste(e)
+          if(changed)editor.querySelector('h2').textContent='用户修改'
+        }
+        fn()
+      },ms)
+    }
+    const result=await run()
+    assert.equal(bodies,1)
+    if(changed)assert.ok(result.error)
+    else assert.equal(result.ok,true,result.error)
+    assert.equal(files.length,changed?0:3)
+    assert.equal(saves(),changed?0:1)
   }
 })
 
@@ -813,6 +1323,13 @@ test('InfoQ compares all CM6 lines, including offscreen indentation',async t=>{
   editor.innerHTML='<div class="code-block"><button>代码</button><div class="cm-editor"><div class="cm-content"><div class="cm-line">first</div></div></div></div>'
   const doc={toString:()=> 'first\n    tail'}
   editor.querySelector('.cm-content').cmView={rootView:{view:{state:{doc}}}}
+  assert.equal((await verify()).ok,true)
+  const field=editor.querySelector('.cm-content')
+  delete field.cmView
+  field.insertAdjacentHTML('beforeend','<div class="cm-gap"></div>')
+  const clipped=await call(editRich,'infoq','verify',title,'<pre>first</pre>',{url})
+  assert.match(clipped.error,/代码块尚未载入完整内容/)
+  field.cmTile={root:{view:{state:{doc}}}}
   assert.equal((await verify()).ok,true)
   doc.toString=()=> 'first\ntail'
   assert.match((await verify()).error,/缩进/)
@@ -894,6 +1411,85 @@ test('InfoQ visits a lazy placeholder once and restores scroll without accepting
   assert.equal(clicks,0)
 })
 
+test('InfoQ visits late lazy pictures in the same editor across throttled background timers',async t=>{
+  const {w,editor,call}=fixture(t,url)
+  const html='<p>正文</p>'+Array.from({length:9},(_,i)=>'<img src="https://example.org/'+i+'.png">').join('')
+  editor.innerHTML='<p>正文</p>'
+  const tick=w.setTimeout
+  let visits=0
+  w.setTimeout=(fn,ms)=>tick(()=>{
+    if(w.Date.now()>=3000&&!editor.querySelector('img')){
+      editor.innerHTML=html
+      for(const img of editor.querySelectorAll('img')){
+        let ready=false
+        Object.defineProperties(img,{complete:{get:()=>ready},naturalWidth:{value:90},naturalHeight:{value:80}})
+        img.scrollIntoView=()=>{visits++;ready=true}
+      }
+    }
+    fn()
+  },ms===160?1000:ms)
+  const result=await call(editRich,'infoq','verify',title,html,{url})
+  assert.equal(result.ok,true,result.error)
+  assert.equal(visits,9)
+})
+
+test('InfoQ keeps a progressing 36-image draft open through throttling, with a bounded wait on stalls',async t=>{
+  for(const scenario of ['progress','stalled','endless']){
+    const {w,editor,call}=fixture(t,url)
+    const length=scenario==='endless'?90:36
+    const html='<p>正文</p>'+Array.from({length},(_,i)=>'<img src="https://example.org/'+i+'.png">').join('')
+    editor.innerHTML=html
+    const tick=w.setTimeout
+    w.setTimeout=(fn,ms)=>ms===4000?setImmediate(fn):tick(fn,ms===160?1000:ms)
+    w.clearTimeout=handle=>clearImmediate(handle)
+    let visits=0
+    for(const img of editor.querySelectorAll('img')){
+      let ready=false
+      Object.defineProperties(img,{complete:{get:()=>ready},naturalWidth:{value:90},naturalHeight:{value:80}})
+      img.scrollIntoView=()=>{visits++;ready=scenario!=='stalled'}
+    }
+    const result=await call(editRich,'infoq','verify',title,html,{url})
+    if(scenario==='progress'){
+      assert.equal(result.ok,true,result.error)
+      assert.equal(visits,length)
+    }else{
+      assert.match(result.error,/配图尚未载入/)
+      assert.ok(w.Date.now()<=(scenario==='stalled'?33000:63000),w.Date.now())
+      assert.ok(visits<length)
+    }
+  }
+})
+
+test('InfoQ retries the failed decode only and invalidates a changed source in the same node',async t=>{
+  const {w,editor,call}=fixture(t,url)
+  const html='<p>正文</p><img src="https://example.org/1"><img src="https://example.org/2"><img src="https://example.org/3">'
+  editor.innerHTML=html
+  const images=[...editor.querySelectorAll('img')]
+  const calls=[0,0,0]
+  const tick=w.setTimeout
+  w.setTimeout=(fn,ms)=>ms===4000?setImmediate(fn):tick(fn,ms)
+  w.clearTimeout=handle=>clearImmediate(handle)
+  for(const [i,img] of images.entries()){
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:140},naturalHeight:{value:80}})
+    img.decode=async()=>{
+      calls[i]++
+      if(i===2&&calls[i]===1)images[0].src='https://example.org/4'
+      if(i===2&&calls[i]<3)throw Error('not ready')
+    }
+  }
+  const result=await call(editRich,'infoq','verify',title,html,{url})
+  assert.equal(result.ok,true,result.error)
+  assert.deepEqual(calls,[2,1,3])
+})
+
+test('InfoQ performs a last read after waking past the verification deadline',async t=>{
+  const {w,editor,call}=fixture(t,url)
+  const tick=w.setTimeout
+  w.setTimeout=fn=>tick(()=>{editor.innerHTML='<p>末段</p>';fn()},30000)
+  const result=await call(editRich,'infoq','verify',title,'<p>末段</p>',{url})
+  assert.equal(result.ok,true,result.error)
+})
+
 test('InfoQ refuses a draft changed during image decoding',async t=>{
   const {editor,call}=fixture(t,url)
   editor.innerHTML='<p>示例</p><img src="https://example.com/p.png">'
@@ -901,6 +1497,21 @@ test('InfoQ refuses a draft changed during image decoding',async t=>{
   Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:50},naturalHeight:{value:50}})
   image.decode=async()=>{editor.querySelector('p').textContent='其他内容'}
   assert.match((await call(editRich,'infoq','verify',title,editor.innerHTML,{url})).error,/正文/)
+})
+
+test('InfoQ ignores hidden duplicate entry points, disabled labels and links to existing drafts',async t=>{
+  const {w,call}=fixture(t,'https://xie.infoq.cn/draftbox')
+  w.document.body.innerHTML='<div hidden><span>登录</span><button>立即创作</button></div>'+
+    '<button disabled><span>立即创作</span></button><a href="/draft/67">立即创作</a>'+
+    '<button aria-disabled="true">立即创作</button><button id="write"><span>写文章</span></button>'
+  w.document.body.innerText='草稿箱（12 篇）'
+  const clicks=[]
+  w.document.addEventListener('click',event=>{event.preventDefault();clicks.push(event.target.id)})
+  assert.equal((await call(enterInfoq)).started,true)
+  assert.deepEqual(clicks,['write'])
+  w.document.body.innerHTML='<a href="https://example.org/write">写文章</a>'
+  assert.match((await call(enterInfoq)).error,/入口已变化/)
+  assert.deepEqual(clicks,['write'])
 })
 
 test('InfoQ waits for the empty draft box and skips an author application link',async t=>{
@@ -974,8 +1585,54 @@ function xhs(t){
     editor.remove()
     w.document.querySelector('button').setAttribute('aria-label',title+' 编辑')
   }
-  return {stats,seen,urls,editor,nodes,save:inserted=>call(saveLongArticle,title,source,true,inserted)}
+  return {stats,seen,urls,editor,nodes,save:(inserted,uid)=>call(saveLongArticle,title,source,true,inserted,uid)}
 }
+
+for(const change of ['button','account','busy','pending','incomplete','extraButton','readonly','partialRange','rateLimit','staleError','pendingStatus'])
+test('XHS waits for account confirmation and checks late '+change+' before its only click',async t=>{
+  const {save,editor,stats}=xhs(t)
+  const win=editor.ownerDocument.defaultView
+  let checks=0
+  win.fetch=async()=>{
+    checks++
+    if(change==='button')editor.ownerDocument.querySelector('button').textContent='发布'
+    if(change==='busy'){
+      const status=editor.ownerDocument.createElement('span')
+      status.setAttribute('role','status')
+      status.innerText='图片上传中'
+      editor.append(status)
+    }
+    if(change==='pending')editor.querySelector('img').src='blob:changed'
+    if(change==='extraButton')win.document.body.insertAdjacentHTML('beforeend','<span data-action="save-draft">保存草稿</span>')
+    if(change==='readonly')win.document.querySelector('input').readOnly=true
+    const headers=change==='partialRange'?{'Content-Range':'bytes 0-5/9'}:change==='rateLimit'?{'Retry-After':'60'}:{}
+    return Response.json({data:{userId:change==='account'?'other':'author'},
+      ...(change==='staleError'?{error:'temporary'}:change==='pendingStatus'?{status_code:102}:{})},
+    {status:change==='incomplete'?206:200,headers})
+  }
+  const result=await save(0,'author')
+  assert.equal(checks,1)
+  assert.ok(result.error,JSON.stringify(result))
+  assert.equal(stats.saves,0)
+})
+
+test('XHS supports named draft controls and ignores plain text that repeats the label',async t=>{
+  const {save,editor}=xhs(t)
+  const doc=editor.ownerDocument
+  doc.querySelector('button').outerHTML='<div>保存草稿</div><div data-action="save-draft"><span class="btn">保存草稿</span></div>'
+  const action=doc.querySelector('[data-action]')
+  let clicks=0
+  action.onclick=()=>{
+    clicks++
+    editor.remove()
+    action.className='draft-item'
+    action.setAttribute('aria-label',title+' 编辑')
+  }
+  doc.defaultView.fetch=async()=>Response.json({code:0,data:{userId:'author'}})
+  const reply=await save(0,'author')
+  assert.equal(clicks,1)
+  assert.equal(reply.staged,true,reply.error)
+})
 
 test('XHS 0/13: persistent sources replace only temporary URLs, in one document transaction',async t=>{
   const {save,seen,urls,stats}=xhs(t)
@@ -1324,6 +1981,304 @@ test('XHS rehydrates failed opaque local image references at verified offsets',a
   assert.deepEqual(seen.map(([,attrs])=>attrs.src),urls)
 })
 
+test('InfoQ preserves the bytes and positions of repeated photos in older browsers and nested HTML',async t=>{
+  for(const nested of [false,true]){
+    const {editor,call,saves}=strippedInfo(t,{count:3})
+    const w=editor.ownerDocument.defaultView
+    const repeated='data:image/png;base64,QUJD'
+    const other='data:image/png;base64,REU='
+    const html='<p>asset</p><p><img src="asset"></p><p>中间</p><p><img src="'+other+'"></p><p>末段</p><p><img src="asset"></p>'
+    const body=nested?'<ul><li>'+html+'</li></ul>':html
+    w.Uint8Array.fromBase64=undefined
+    const decoded=[],pasted=[],pending=[]
+    const decode=w.atob.bind(w)
+    w.atob=value=>{decoded.push(value);return decode(value)}
+    w.DataTransfer.prototype.setData=function(k,v){this[k]=v}
+    const load=(img,n)=>{
+      img.src='https://example.org/'+n+'.png'
+      Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+    }
+    editor.onpaste=e=>{
+      const [file]=e.clipboardData.items
+      if(!file){
+        editor.innerHTML=e.clipboardData['text/html']
+        for(const [i,img] of editor.querySelectorAll('img').entries()){
+          pasted.push(img.getAttribute('src'))
+          load(img,i+1)
+        }
+        return
+      }
+      const reader=new w.FileReader()
+      pending.push(new Promise((resolve,reject)=>{
+        reader.onload=()=>resolve([file.name,reader.result])
+        reader.onerror=()=>reject(reader.error)
+        reader.readAsDataURL(file)
+      }))
+      const img=w.document.createElement('img')
+      load(img,4-pending.length)
+      w.getSelection().getRangeAt(0).insertNode(img)
+    }
+    const result=await call(editRich,'infoq','write',title,body,{url},[['asset',repeated]])
+    assert.equal(result.ok,true,result.error)
+    assert.equal(saves(),1)
+    assert.equal(editor.textContent,'asset中间末段')
+    assert.deepEqual(pasted,nested?[repeated,other,repeated]:[])
+    assert.deepEqual(decoded,nested?[]:['QUJD','REU='])
+    assert.deepEqual(await Promise.all(pending),nested?[]:[
+      ['article-3.png',repeated],['article-2.png',other],['article-1.png',repeated]])
+  }
+})
+
+test('InfoQ stops at invalid repeated image data with a slot number and no payload in the error',async t=>{
+  for(const encoded of ['','private-invalid-data']){
+    const {editor,loadDraft,call,files,saves}=strippedInfo(t,{count:2})
+    loadDraft()
+    const html=editor.innerHTML.replaceAll('<p></p>','<p><img src="asset"></p>')
+    const result=await call(editRich,'infoq','repair',title,html,{url,imagesOnly:true},[['asset','data:image/png;base64,'+encoded]])
+    assert.match(result.error,/第 2\/2 张图片数据无效/)
+    assert.doesNotMatch(result.error,/private|base64/)
+    assert.deepEqual([files.length,saves()],[0,0])
+  }
+})
+
+function mixedInfoq(t,scenario){
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const local='data:image/png;base64,'+png
+  const remote='https://cdn.example.org/photo.png?token=do-not-print&n=1'
+  const article={platform:'infoq',taskId:'mixed',title,
+    html:'<h2>开头</h2><p><img src="local"></p><p>图 0</p><p><img src="remote"></p><p>图 1</p>'+
+      '<p><img class="math-display" src="formula"></p><p>图 2</p><p><img src="remote"></p><p>图 3</p><h5>结束</h5>',
+    images:[{marker:'remote',source:remote},{marker:'local',source:local},{marker:'formula',source:local,formula:true}]}
+  const reads=[],opened=[],modes=[],pastes=[],db={},tabs=new Map()
+  const sample=strippedInfo(t,{count:4})
+  const w=sample.editor.ownerDocument.defaultView
+  w.DataTransfer.prototype.setData=function(key,value){this[key]=value}
+  const originalPaste=sample.editor.onpaste
+  sample.editor.onpaste=e=>{
+    const markup=e.clipboardData['text/html']||''
+    if(!markup.startsWith('<img '))return originalPaste(e)
+    if(scenario==='ignored'||scenario==='partial'&&sample.files.length===1&&modes.length===1)return
+    const template=w.document.createElement('template')
+    template.innerHTML=markup
+    const img=template.content.querySelector('img')
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+    w.getSelection().getRangeAt(0).insertNode(img)
+  }
+  sample.editor.addEventListener('paste',e=>{
+    if(!e.clipboardData.items.length)pastes.push(e.clipboardData['text/html'])
+  })
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{if(ms<2000)queueMicrotask(fn)})
+  t.mock.method(globalThis,'fetch',async (address,options)=>{
+    assert.equal(options.credentials,'omit')
+    assert.equal(options.referrerPolicy,'no-referrer')
+    reads.push(address)
+    if(address===remote){
+      if(scenario==='login')return new Response('<html>登录</html>',{headers:{'Content-Type':'image/png'}})
+      if(scenario==='gone')return new Response(null,{status:404})
+      if(scenario==='stream')return new Response(new ReadableStream({start(controller){
+        controller.error(new TypeError('incomplete body'))
+      }}),{headers:{'Content-Type':'image/png'}})
+      if(scenario==='partial-then-timeout'){
+        if(reads.filter(src=>src===remote).length===1)return new Response('partial',{status:206})
+        throw new DOMException('timeout','TimeoutError')
+      }
+      if(['cors','ignored','partial','batch'].includes(scenario))throw new TypeError('network')
+      if(scenario==='slow')throw new DOMException('timeout','TimeoutError')
+    }else if(address!==local)assert.match(address,/^https:\/\/cdn\.example\.org\/[0-3]\.png$/)
+    return new Response(Buffer.from(png,'base64'),{headers:{'Content-Type':'image/png'}})
+  })
+  globalThis.createImageBitmap=async()=>({width:1100,height:200,close(){}})
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){
+      this.result='data:'+blob.type+';base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+      this.onload()
+    }
+  }
+  globalThis.chrome={
+    storage:{local:{get:async()=>structuredClone(db),set:async change=>Object.assign(db,change)}},
+    tabs:{create:async opts=>{const id=opened.push(opts.url);tabs.set(id,opts.url);return {id}},
+      get:async id=>({url:tabs.get(id)}),remove:async id=>tabs.delete(id)},
+    scripting:{executeScript:async({target,func,args})=>{
+      if(func===enterInfoq){tabs.set(target.tabId,url);return [{result:{ok:true}}]}
+      if(func===editRich){
+        modes.push(args[1])
+        if(!['mixed','cors','slow','ignored','partial'].includes(scenario)){
+          if(args[1]==='write')pastes.push(args[3])
+          return [{result:{ok:true}}]
+        }
+      }
+      return [{result:await sample.call(func,...args)}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.createImageBitmap;delete globalThis.FileReader})
+  return {article,sample,reads,opened,modes,pastes,db,remote}
+}
+
+test('InfoQ uploads mixed remote, local and formula files in position without sending a signed URL to the writer',async t=>{
+  const {article,sample,reads,opened,modes,pastes,remote}=mixedInfoq(t,'mixed')
+  assert.deepEqual(await socialDraft(article,()=>{}),{url})
+  assert.equal(reads.filter(src=>src===remote).length,1)
+  assert.deepEqual(opened,['https://xie.infoq.cn/draftbox',url])
+  assert.deepEqual(modes,['write','verify'])
+  assert.equal(pastes.length,1)
+  assert.doesNotMatch(pastes[0],/do-not-print|<img|data:image/)
+  assert.deepEqual(sample.files.map(([name,,text])=>[name,text]),[4,3,2,1].map(i=>['article-'+i+'.png','图 '+(i-1)]))
+  assert.equal(sample.saves(),1)
+})
+
+for(const scenario of ['login','gone','stream','partial-then-timeout'])test('InfoQ refuses an invalid mixed external image before draft creation: '+scenario,async t=>{
+  const {article,opened}=mixedInfoq(t,scenario)
+  await assert.rejects(socialDraft(article,()=>{}),error=>{
+    assert.match(error.message,/第 2、4 张图片/)
+    assert.doesNotMatch(error.message,/do-not-print|https:|草稿箱/)
+    return true
+  })
+  assert.deepEqual(opened,[])
+})
+
+for(const scenario of ['cors','slow'])test('InfoQ isolates blocked links while still uploading local pictures and formulas: '+scenario,async t=>{
+  const {article,pastes,reads,remote,sample,modes}=mixedInfoq(t,scenario)
+  assert.deepEqual(await socialDraft(article,()=>{}),{url})
+  assert.equal(reads.filter(src=>src===remote).length,scenario==='cors'?2:1)
+  assert.deepEqual(modes,['write','verify'])
+  assert.equal(pastes.length,3)
+  assert.doesNotMatch(pastes[0],/<img|data:image|do-not-print/)
+  assert.deepEqual(pastes.slice(1),Array(2).fill('<img src="'+remote.replace('&','&amp;')+'">'))
+  assert.deepEqual(sample.files.map(([file])=>file),['article-3.png','article-1.png'])
+  assert.deepEqual([...sample.editor.querySelectorAll('img')].map(img=>img.src),['https://example.org/image',remote,'https://example.org/image',remote])
+  assert.equal(sample.saves(),1)
+})
+
+test('InfoQ never repeats a dropped native image or saves the incomplete draft',async t=>{
+  const {article,pastes,sample,modes}=mixedInfoq(t,'ignored')
+  await assert.rejects(socialDraft(article,()=>{}),error=>{
+    assert.match(error.message,/第 4\/4 张图片.*外链.*核对草稿箱/)
+    assert.match(error.message,/图片数量不符（0\/4）/)
+    assert.doesNotMatch(error.message,/do-not-print|https:/)
+    return true
+  })
+  assert.deepEqual(modes,['write','verify'])
+  assert.equal(pastes.length,2)
+  assert.equal(sample.saves(),0)
+})
+
+test('InfoQ reads back a blocked mid-article link once and only fills the missing slots after explicit repair',async t=>{
+  const {article,pastes,sample,modes,opened,remote}=mixedInfoq(t,'partial')
+  await assert.rejects(socialDraft(article,()=>{}),{message:'重开草稿后已确认尾部配图（2/4），请核对草稿箱'})
+  assert.deepEqual(modes,['write','verify'])
+  assert.deepEqual(opened,['https://xie.infoq.cn/draftbox',url])
+  const saved=[...sample.editor.querySelectorAll('img')]
+  assert.deepEqual(saved.map(img=>img.src),['https://example.org/image',remote])
+  assert.deepEqual(sample.files.map(([file])=>file),['article-3.png'])
+  assert.equal(sample.saves(),0)
+  assert.deepEqual(await socialDraft({...article,repair:true,imagesOnly:true,suffix:2},()=>{}),{url})
+  assert.deepEqual(modes,['write','verify','repair','verify'])
+  assert.deepEqual([...sample.editor.querySelectorAll('img')].slice(2),saved)
+  assert.deepEqual(sample.files.map(([file])=>file),['article-3.png','article-1.png'])
+  assert.equal(pastes.filter(markup=>!markup.startsWith('<img ')).length,1)
+  assert.equal(sample.saves(),1)
+})
+
+test('InfoQ explicit repair can insert a blocked link in its original slot without a body paste',async t=>{
+  const {article,pastes,sample,db,modes,remote}=mixedInfoq(t,'cors')
+  sample.loadDraft()
+  db['editor:infoq:mixed']=url
+  assert.deepEqual(await socialDraft({...article,repair:true,imagesOnly:true,suffix:0},()=>{}),{url})
+  assert.deepEqual(modes,['repair','verify'])
+  assert.equal(pastes.length,2)
+  assert.ok(pastes.every(markup=>markup.startsWith('<img ')))
+  assert.deepEqual([...sample.editor.querySelectorAll('img')].map(img=>img.src),['https://example.org/image',remote,'https://example.org/image',remote])
+  assert.equal(sample.saves(),1)
+})
+
+test('InfoQ keeps URL-only manuscripts intact and reuses readable links across a blocked batch',async t=>{
+  const {article,pastes,reads,remote}=mixedInfoq(t,'batch')
+  const links=Array.from({length:3},(_,i)=>({marker:'picture'+i,source:'https://cdn.example.org/'+i+'.png'}))
+  const html=links.map(({marker})=>'<p><img src="'+marker+'"></p>').join('')
+  await socialDraft({...article,html,images:links},()=>{})
+  assert.deepEqual(reads,[])
+  const last={marker:'after',source:'https://cdn.example.org/3.png'}
+  await socialDraft({...article,taskId:'mixed-2',html:html+article.html+'<img src="after">',images:[...links,...article.images,last]},()=>{})
+  for(const {source} of links){
+    assert.ok(pastes[0].includes(source))
+    assert.ok(!pastes[1].includes(source))
+    assert.equal(reads.filter(address=>address===source).length,1)
+  }
+  assert.ok(!pastes[1].includes(last.source))
+  assert.equal(reads.filter(address=>address===last.source).length,1)
+  assert.equal(reads.filter(address=>address===remote).length,2)
+})
+
+test('InfoQ heading-only repair needs no original images and performs no file reads',async t=>{
+  const {article,db,reads,modes}=mixedInfoq(t,'gone')
+  db['editor:infoq:mixed']=url
+  article.images.forEach(image=>image.source='')
+  assert.deepEqual(await socialDraft({...article,repair:true},()=>{}),{url})
+  assert.deepEqual(reads,[])
+  assert.deepEqual(modes,['repair','verify'])
+})
+
+test('InfoQ reuses one transfer and decode for repeated pictures, even if the source expires during recovery',async t=>{
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const source='https://img-blog.csdnimg.cn/diagram.png'
+  const article={platform:'infoq',taskId:'repeat',title,
+    html:'<h2>开头</h2>'+Array.from({length:4},(_,i)=>'<p><img src="asset"></p><p>图 '+i+'</p>').join('')+'<h5>结束</h5>',
+    images:[{marker:'asset',source}]}
+  let reads=0
+  t.mock.method(globalThis,'fetch',async (address,options)=>{
+    assert.equal(options.credentials,'omit')
+    assert.equal(address,source)
+    if(++reads>1)return new Response(null,{status:403})
+    return new Response(Buffer.from(png,'base64'),{headers:{'Content-Type':'image/png'}})
+  })
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){
+      this.result='data:'+blob.type+';base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+      this.onload()
+    }
+  }
+  t.after(()=>delete globalThis.FileReader)
+  const db={},modes=[],payloads=[],tabs=new Map()
+  const sample=strippedInfo(t,{count:4})
+  const w=sample.editor.ownerDocument.defaultView
+  w.TextEncoder=TextEncoder
+  Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
+  let decodes=0
+  w.Uint8Array.fromBase64=encoded=>{decodes++;return Uint8Array.from(Buffer.from(encoded,'base64'))}
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{if(ms<2000)queueMicrotask(fn)})
+  globalThis.chrome={
+    storage:{local:{get:async()=>structuredClone(db),set:async change=>Object.assign(db,change)}},
+    tabs:{create:async opts=>{const id=tabs.size+1;tabs.set(id,opts.url);return {id}},
+      get:async id=>({url:tabs.get(id)}),remove:async id=>tabs.delete(id)},
+    scripting:{executeScript:async({target,func,args})=>{
+      if(func===enterInfoq){tabs.set(target.tabId,url);return [{result:{ok:true}}]}
+      if(func===editRich){
+        modes.push(args[1])
+        payloads.push(JSON.stringify(args).split(png).length-1)
+        if(args[1]==='write'){
+          sample.loadDraft()
+          const img=w.document.createElement('img')
+          img.src='https://example.org/4.png'
+          Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+          sample.editor.querySelectorAll('p:empty')[3].append(img)
+          return [{result:{error:'InfoQ 第 3/4 张图片未确认上传或位置（仍为临时预览），请核对草稿箱'}}]
+        }
+      }
+      return [{result:await sample.call(func,...args)}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  assert.deepEqual(await socialDraft(article,()=>{}),{url})
+  assert.deepEqual(modes,['write','verify','repair','verify'])
+  assert.deepEqual(payloads,[1,0,1,0])
+  assert.equal(reads,1)
+  assert.equal(decodes,1)
+  assert.equal(sample.saves(),1)
+  assert.deepEqual(sample.files.map(([name])=>name),['article-3.png','article-2.png','article-1.png'])
+  assert.equal(JSON.stringify(db).includes(png),false)
+  assert.equal(tabs.size,0)
+})
+
 test('InfoQ 9/12 receipt fills just the first three images and never repastes existing content',async t=>{
   const sample=strippedInfo(t,{count:12})
   sample.loadDraft()
@@ -1345,6 +2300,152 @@ test('InfoQ 9/12 receipt fills just the first three images and never repastes ex
   assert.equal(editor.querySelector('h2'),heading)
   assert.equal(sample.saves(),1)
   assert.equal((await sample.verify()).ok,true)
+})
+
+test('InfoQ refuses to resume when an existing image cannot decode or changes before the first paste',async t=>{
+  for(const scenario of ['broken','changed']){
+    const {editor,loadDraft,repair,verify,files,saves}=strippedInfo(t,{count:2})
+    loadDraft()
+    const w=editor.ownerDocument.defaultView
+    const img=w.document.createElement('img')
+    img.src='https://example.org/2.png'
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+    editor.querySelectorAll('p:empty')[1].append(img)
+    img.decode=async()=>{if(scenario==='broken')throw Error('bad image')}
+    const tick=w.setTimeout
+    w.setTimeout=(fn,ms)=>ms===4000?setImmediate(fn):tick(()=>{
+      if(ms===3500)img.src='https://example.org/replacement.png'
+      fn()
+    },ms)
+    w.clearTimeout=handle=>clearImmediate(handle)
+    const receipt=await verify()
+    if(scenario==='broken')assert.doesNotMatch(receipt.error,/已确认尾部配图/)
+    else assert.match(receipt.error,/已确认尾部配图/)
+    const result=await repair({suffix:1})
+    assert.match(result.error,/原稿已变化|解码|配图已变化/)
+    assert.deepEqual([files.length,saves()],[0,0])
+  }
+})
+
+test('InfoQ rechecks autosave during the pre-paste pause and never replays an already completed repair',async t=>{
+  for(const changed of [false,true]){
+    const {editor,loadDraft,repair,files,saves}=strippedInfo(t,{count:3})
+    loadDraft()
+    const w=editor.ownerDocument.defaultView
+    const rows=[...editor.querySelectorAll('p:empty')]
+    const append=i=>{
+      const img=w.document.createElement('img')
+      img.src='https://example.org/'+i+'.png'
+      Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:840},naturalHeight:{value:400}})
+      rows[i].append(img)
+    }
+    append(2)
+    const tick=w.setTimeout
+    w.setTimeout=(fn,ms)=>tick(()=>{
+      if(ms===3500){
+        append(0)
+        append(1)
+        if(changed)rows[2].firstChild.src='https://example.org/other.png'
+      }
+      fn()
+    },ms)
+    const result=await repair({suffix:1})
+    if(changed)assert.match(result.error,/配图已变化/)
+    else assert.equal(result.ok,true,result.error)
+    assert.deepEqual([files.length,saves()],[0,0])
+  }
+})
+
+test('InfoQ late completion while opening repair only verifies the finished draft, without new file events',async t=>{
+  const {editor,loadDraft,repair,files,saves}=strippedInfo(t,{count:3})
+  const w=editor.ownerDocument.defaultView
+  const tick=w.setTimeout
+  w.setTimeout=(fn,ms)=>tick(()=>{
+    if(ms===200&&!editor.childNodes.length){
+      loadDraft()
+      for(const p of editor.querySelectorAll('p:empty')){
+        const img=w.document.createElement('img')
+        img.src='https://example.org/image.png'
+        Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
+        p.append(img)
+      }
+    }
+    fn()
+  },ms)
+  const result=await repair({suffix:2})
+  assert.equal(result.ok,true,result.error)
+  assert.equal(files.length,0)
+  assert.equal(saves(),0)
+})
+
+test('InfoQ uses only the missing image bytes even if a marker occurs on both sides of a saved suffix',async t=>{
+  const sample=strippedInfo(t,{count:4})
+  const {editor,files,loadDraft,saves}=sample
+  loadDraft()
+  const w=editor.ownerDocument.defaultView
+  const html=editor.innerHTML.replaceAll('<p></p>','<p><img src="shared"></p>')
+  const partial=sample.call(prepareToutiaoHtml,html,'infoq',3)
+  assert.equal(partial.match(/<img\b/g).length,4)
+  assert.equal(partial.match(/src="shared"/g).length,1)
+  const saved=[...editor.querySelectorAll('p:empty')].slice(1).map((p,i)=>{
+    const img=w.document.createElement('img')
+    img.src='https://example.org/'+i+'.png'
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:840},naturalHeight:{value:400}})
+    p.append(img)
+    return img
+  })
+  assert.match((await sample.call(editRich,'infoq','repair',title,partial,{url,imagesOnly:true,suffix:3})).error,/第 1 张图片缺少原图/)
+  assert.equal(files.length,0)
+  const origin='https://example.org'
+  const job={platform:'infoq',taskId:'partial-images',title,html,imagesOnly:true,repair:true,expectedSuffix:3,
+    images:[{marker:'shared',source:'https://example.org/source.png'}]}
+  const key=['delivery',origin,job.platform,job.taskId].join(':')
+  const db={['editor:infoq:'+job.taskId]:url,[key]:{needsCheck:true,result:{error:'重开草稿后已确认尾部配图（3/4），请核对草稿箱'}}}
+  const opened=[],modes=[]
+  const reopened=fixture(t,url)
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const reads=[]
+  t.mock.method(globalThis,'fetch',async (address,options)=>{
+    assert.equal(options.credentials,'omit')
+    reads.push(address)
+    return new Response(Buffer.from(png,'base64'),{headers:{'Content-Type':'image/png'}})
+  })
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){
+      this.result='data:'+blob.type+';base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+      this.onload()
+    }
+  }
+  t.after(()=>delete globalThis.FileReader)
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{if(ms<2000)queueMicrotask(fn)})
+  globalThis.chrome={
+    storage:{local:{get:async()=>structuredClone(db),set:async change=>Object.assign(db,change)}},
+    tabs:{
+      create:async opts=>{
+        if(opened.length){
+          reopened.editor.innerHTML=editor.innerHTML
+          for(const img of reopened.editor.querySelectorAll('img'))
+            Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:840},naturalHeight:{value:400}})
+        }
+        return {id:opened.push(opts.url)}
+      },
+      get:async id=>({url:opened[id-1]}),remove:async()=>{}
+    },
+    scripting:{executeScript:async({target,func,args})=>{
+      if(func===editRich)modes.push([args[1],args[3].match(/data:image/g)?.length||0])
+      return [{result:await (target.tabId===1?sample:reopened).call(func,...args)}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  await startDelivery(job,origin,socialDraft,{waitForResult:true})
+  const {result}=await deliveryStatus(job,origin)
+  assert.equal(result.url,url,result.error)
+  assert.deepEqual(opened,[url,url])
+  assert.deepEqual(reads,['https://example.org/source.png'])
+  assert.deepEqual(modes,[['repair',1],['verify',0]])
+  assert.deepEqual(files.map(([file])=>file),['article-1.png'])
+  assert.deepEqual([...editor.querySelectorAll('img')].slice(1),saved)
+  assert.equal(saves(),1)
 })
 
 test('InfoQ only resumes a verified image suffix and preserves all previously saved nodes',async t=>{

@@ -1,13 +1,13 @@
 import {checkExcerpt} from './draftExcerpt.js'
-import {withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
 import {imageData,insertMarkdownImage} from './imageData.js'
-import {uploadCache} from './uploadCache.js'
+import {checkedArticleUploads,uploadCache,verifyDraftAccount} from './uploadCache.js'
 
 const home='https://my.oschina.net/'
 const login='请登录开源中国后继续分发'
 const pending='开源中国未确认保存，请核对草稿箱'
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
-const valid=value=>/^[1-9]\d{0,19}$/.test(value)
+const valid=value=>typeof value==='string'&&/^[1-9]\d{0,19}$/.test(value)
 const editUrl=({user,id})=>home+'u/'+user+'/blog/ai-write/draft/'+id
 
 // Runs on the author's own site, using its first-party session. The only
@@ -34,48 +34,83 @@ export async function oscRequest(action,payload){
       ...(payload.excerpt?{summary:payload.excerpt}:{}),catalog:0,originUrl:'',privacy:true,disableComment:false})
   }else return {wrongPage:true}
   const response=await fetch(api+path,options)
-  if(!response.ok)return {status:response.status}
-  const json=await response.json()
+  if(!response.ok||response.status===206||response.headers.has('content-range')||response.headers.has('retry-after'))
+    return {status:response.status,cooldown:response.status===429||response.headers.has('retry-after')}
+  const json=JSON.parse(await response.text(),(key,value,context)=>{
+    // Keep a 64-bit draft ID exact, without rewriting strings in the JSON.
+    if((key==='id'||key==='userId')&&typeof value==='number'&&!Number.isSafeInteger(value))
+      return context?.source
+    return value
+  })
   const value=json.result
-  if(!json.success||!value){
-    const loggedOut=/未登录|请登录|尚未登录|登录过期|登录失效/.test(json.message||'')||json.code===401
-    return {status:loggedOut?401:403}
+  if(json.success!==true||!value||json.code!=null&&![0,200,'0','200'].includes(json.code)){
+    if(json.success===false&&!value){
+      const loggedOut=/未登录|请登录|尚未登录|登录过期|登录失效/.test(json.message||'')||[401,'401'].includes(json.code)
+      if(loggedOut||[403,'403'].includes(json.code))return {status:loggedOut?401:403}
+    }
+    return {invalid:true}
   }
   if(action==='image')return {src:typeof value==='string'?value:value.url}
   const id=action==='account'?value.userId:value.id
-  if(Number.isSafeInteger(id)||typeof id==='string')return {id:String(id)}
+  if((Number.isSafeInteger(id)||typeof id==='string')&&/^[1-9]\d{0,19}$/.test(id))return {id:String(id)}
   return {invalid:true}
 }
 
 export async function checkOscDraft(path,title,expected){
   const normalize=text=>text.replace(/\r\n?/g,'\n').trim()
-  let detail
+  const shown=el=>el.getClientRects().length&&!el.closest('[hidden],[inert],[aria-hidden=true],dialog,[role=dialog]')&&
+    getComputedStyle(el).visibility!=='hidden'
+  const header='input[placeholder*="标题"],textarea[placeholder*="标题"],input#title,input[name="title"],.title-input input,[contenteditable=true][data-placeholder*="标题"]'
+  const body='.CodeMirror,.cm-content,.vditor-sv [contenteditable=true],.md-editor-input-wrapper [contenteditable=true]'
+  let detail,previous,sawContent=false
   const checked=new Set()
   for(let i=0;i<120;i++){
     if(location.origin!=='https://my.oschina.net'||location.pathname.replace(/\/$/,'')!==path)return {wrongPage:true}
-    const headers=[...document.querySelectorAll('input[placeholder*="标题"],textarea[placeholder*="标题"],input#title,input[name="title"],.title-input input,[contenteditable=true][data-placeholder*="标题"]')]
-    const match=headers.some(el=>(el.value??el.textContent).trim()===title)
-    const values=[]
-    for(const el of document.querySelectorAll('.CodeMirror,.cm-content,textarea:not([placeholder*="标题"]):not([aria-hidden]),.vditor-sv [contenteditable=true],.md-editor-input-wrapper [contenteditable=true]')){
-      const view=el.cmView
-      const raw=el.CodeMirror?.getValue?.()??view?.view?.state?.doc?.toString()??view?.rootView?.view?.state?.doc?.toString()??
-        el.value??(el.matches('.cm-content')?[...el.querySelectorAll('.cm-line')].map(line=>line.textContent).join('\n'):el.innerText)
-      if(raw)values.push(normalize(raw))
+    const headers=[...document.querySelectorAll(header)].filter(shown)
+    const titles=headers.map(el=>(el.value??el.textContent).trim())
+    const match=titles.length>0&&titles.every(value=>value===title)
+    // A retained source textarea or a summary may still contain the old
+    // Markdown while the active CodeMirror has loaded another document.
+    let writers=[...document.querySelectorAll(body)].filter(shown)
+    if(!writers.length){
+      writers=[...document.querySelectorAll('textarea')].filter(el=>shown(el)&&!el.matches(header)&&
+        !el.closest('.CodeMirror,.cm-editor')&&!/摘要|简介|描述|备注|标签|搜索|summary|excerpt|description|search|tags/i.test(
+          [el.name,el.id,el.placeholder,el.getAttribute('aria-label')].join(' ')))
+      const named=writers.filter(el=>/(?:^|\b)(content|article|markdown|body)(?:\b|$)/i.test([el.id,el.name,el.className].join(' ')))
+      if(named.length)writers=named
     }
-    for(const raw of values){
-      if(!match||checked.has(raw))continue
+    const values=new Set()
+    for(const el of writers){
+      // CodeMirror 6 renders a viewport. A gap represents unmounted lines,
+      // so even an exact match of the visible text cannot verify a draft.
+      const doc=el.cmTile?.root?.view?.state?.doc??el.cmView?.rootView?.view?.state?.doc??el.cmView?.view?.state?.doc
+      const raw=el.CodeMirror?.getValue?.()??doc?.toString()??el.value??
+        (!el.matches('.cm-content')?el.innerText:el.querySelector('.cm-gap')?'':
+          [...el.querySelectorAll('.cm-line')].map(line=>line.textContent).join('\n'))
+      values.add(normalize(raw||''))
+    }
+    const raw=values.size===1&&values.values().next().value
+    if(values.size>1||raw||titles.some(value=>value&&value!==title))sawContent=true
+    // Re-sample after the asynchronous digest and one more render turn.
+    // The title, URL and complete content must still agree on that turn.
+    if(match&&raw&&raw===previous)return {ok:true}
+    previous=undefined
+    if(match&&raw&&!checked.has(raw)){
       const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))
-      if(Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===expected)return {ok:true}
-      if(checked.size<5)checked.add(raw)
+      if(Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')===expected)previous=raw
+      else if(checked.size<5)checked.add(raw)
     }
-    detail=!match?headers.length?'标题不符':'未找到标题栏':values.length?'Markdown 内容不符（读回 '+Math.max(...values.map(v=>v.length))+' 字符）':'未读到 Markdown 正文'
+    detail=!match?headers.length?'标题不符':'未找到标题栏':values.size>1?'多个正文区域内容不符':
+      raw?'Markdown 内容不符（读回 '+raw.length+' 字符）':'未读到 Markdown 正文'
     await new Promise(resolve=>setTimeout(resolve,300))
   }
-  return {mismatch:true,detail}
+  return {mismatch:true,detail,cold:!sawContent}
 }
 
 async function onPage(tab,func,args){
-  const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func,args})
+  const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',func,args},func===oscRequest?45000:55000,
+    '开源中国写作页未响应，请稍后重试')
+  if(func===checkOscDraft&&!frame?.result&&!frame?.error)return {cold:true,detail:'编辑器未返回核对结果'}
   if(!frame?.result||frame.result.wrongPage)throw new Error('开源中国未进入指定页面')
   return frame.result
 }
@@ -83,32 +118,68 @@ async function onPage(tab,func,args){
 async function ready(tab){
   for(let i=0;i<90;i++){
     const page=await chrome.tabs.get(tab.id)
-    if(!page.pendingUrl&&page.url!=='about:blank'){
-      if(!page.url||new URL(page.url).origin!==new URL(home).origin||page.url.includes('/login'))throw new Error(login)
-      return
+    if(!page.pendingUrl&&page.url&&page.url!=='about:blank'){
+      const url=new URL(page.url)
+      if(['https://my.oschina.net','https://www.oschina.net'].includes(url.origin)&&/^\/(?:user\/)?login(?:\/|$)/.test(url.pathname))throw new Error(login)
+      if(url.origin!==new URL(home).origin||url.username||url.password)throw new Error('开源中国未进入指定页面')
+      if(await draftDocumentReady(tab.id,page,url.origin))return
     }
     await pause(250)
   }
   throw new Error('开源中国写作页未就绪')
 }
 async function request(tab,action,payload=null){
-  const result=await onPage(tab,oscRequest,[action,payload]).catch(()=>null)
+  const call=()=>onPage(tab,oscRequest,[action,payload]).catch(error=>{
+    if(error.pageTimeout&&action!=='save')throw error
+    return null
+  })
+  let result=await call().catch(error=>{
+    if(action==='account'&&error.pageTimeout)return null
+    throw error
+  })
+  // Read-only session checks can fail while the page is reconnecting.
+  // Never retry an upload or save after the request may have gone through.
+  if(action==='account'&&!result?.cooldown&&(!result||[408,500,502,503,504].includes(result.status))){
+    await pause(450)
+    await ready(tab)
+    result=await call()
+  }
+  if(result?.cooldown)throw Error(action==='save'?pending:'开源中国暂时限制请求，请稍后再试')
   if(result?.status===401)throw new Error(login)
   if(result?.status===403)throw new Error('开源中国拒绝'+({account:'读取账号',image:'上传图片',save:'保存草稿'})[action]+'，请确认创作权限')
   if(!result||result.status||result.invalid)throw new Error(action==='save'?pending:'开源中国请求失败'+(result?.status?'（HTTP '+result.status+'）':''))
   return result
 }
 
-async function verify(receipt,title,report,excerpt){
-  if(!valid(receipt.user)||!valid(receipt.id)||!receipt.expected)throw new Error(pending)
+async function verify(receipt,title,report,excerpt,taskId){
+  if(!valid(receipt.user)||!valid(receipt.id)||!/^[0-9a-f]{64}$/.test(receipt.expected))throw new Error(pending)
   const url=editUrl(receipt)
   report(94,'重开开源中国草稿并核对 Markdown')
-  return withDraftTab(url,async tab=>{
+  const read=()=>withDraftTab(url,async tab=>{
     await ready(tab)
-    const result=await onPage(tab,checkOscDraft,[new URL(url).pathname,title,receipt.expected]).catch(()=>null)
-    if(!result?.ok)throw new Error(pending+'。草稿编号 '+receipt.id+'，'+(result?.detail||'编辑器尚未载入'))
+    await verifyDraftAccount('oschina',taskId,async()=>(await request(tab,'account')).id)
+    const result=await onPage(tab,checkOscDraft,[new URL(url).pathname,title,receipt.expected]).catch(error=>{
+      if(error.pageTimeout)throw error
+      // Reopen only a read of this saved ID. A navigation during the
+      // original upload or save must never cause another write.
+      if(/frame.*removed|no frame with id|document.*unloaded|execution context.*destroyed/i.test(error.message))
+        return {cold:true,detail:'编辑器正在重新加载'}
+      return null
+    })
+    if(!result?.ok)throw Object.assign(new Error(pending+'。草稿编号 '+receipt.id+'，'+(result?.detail||'编辑器尚未载入')),
+      {cold:result?.cold===true})
     return {url,...await checkExcerpt(tab,url,title,excerpt)}
   })
+  try{return await read()}
+  catch(error){
+    if(!error.pageTimeout&&!error.cold)throw error
+    report(95,'重新打开同一篇开源中国草稿核对内容')
+    try{return await read()}
+    catch(retry){
+      if(!retry.pageTimeout)throw retry
+      throw Error(pending+'。草稿编号 '+receipt.id+'，写作页未响应')
+    }
+  }
 }
 
 export async function oschinaDraft(article,report){
@@ -117,36 +188,41 @@ export async function oschinaDraft(article,report){
   if(!/^[\w-]{1,80}$/.test(article.taskId))throw new Error('开源中国任务编号无效')
   const key='osc-draft:'+article.taskId
   const stored=(await chrome.storage.local.get(key))[key]
-  if(stored?.id)return verify(stored,title,report,article.excerpt)
+  if(stored?.id)return verify(stored,title,report,article.excerpt,article.taskId)
   if(article.verifyOnly||stored?.pending&&!article.confirmedNoDraft)throw new Error(pending)
   report(33,'检查开源中国登录状态')
   const receipt=await withDraftTab(home,async tab=>{
     await ready(tab)
     const user=(await request(tab,'account')).id
-    if(!valid(user)||!Number.isSafeInteger(Number(user)))throw new Error(login)
+    if(!valid(user)||!Number.isSafeInteger(Number(user)))throw new Error('开源中国未能确认账号编号，已停止写入')
+    const sameAccount=async()=>{
+      if((await request(tab,'account')).id!==user)throw new Error('开源中国账号已切换，请确认后重试')
+    }
     let content=article.markdown
     const images=article.images||[]
     const cache=await uploadCache('oschina',article.taskId,user)
+    const upload=checkedArticleUploads(cache,'开源中国',images.length)
     for(const [i,image] of images.entries()){
       const position=(i+1)+'/'+images.length
       if(!/^linkgoasset[\da-f]{32}$/.test(image.marker)||!content.includes(image.marker))throw new Error('开源中国稿件缺少图片位置')
       report(38+Math.floor(44*i/images.length),'上传图片 '+position)
       try{
         const data=await imageData(image.source,{portable:true,maxBytes:5*1024*1024})
-        const asset=await cache.use(data,async()=>{
+        const asset=await upload(data,i+1,async()=>{
           const {src}=await request(tab,'image',{data,index:i+1})
+          await sameAccount()
           const link=new URL(src,home)
           if(typeof src!=='string'||!src||link.protocol!=='https:'||link.username||link.password||!src.startsWith('/')&&!/^https:\/\//i.test(src))throw new Error('图片地址无效')
           return {url:link.href}
         },'body',()=>report(38+Math.floor(44*i/images.length),'复用已上传图片 '+position))
         content=insertMarkdownImage(content,image.marker,asset.url)
       }catch(error){
-        if(error.message===login)throw error
+        if(error.message===login||error.message.startsWith('开源中国第 '))throw error
         throw new Error('开源中国第 '+position+' 张图片上传失败。'+error.message)
       }
     }
     if(/linkgoasset[\da-f]{32}/.test(content))throw new Error('开源中国正文中还有未上传的图片')
-    if((await request(tab,'account')).id!==user)throw new Error('开源中国账号已切换，请确认后重试')
+    await sameAccount()
     const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content.replace(/\r\n?/g,'\n').trim()))
     const expected=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
     report(87,'保存开源中国草稿')
@@ -163,5 +239,5 @@ export async function oschinaDraft(article,report){
     await cache.clear()
     return record
   })
-  return verify(receipt,title,report,article.excerpt)
+  return verify(receipt,title,report,article.excerpt,article.taskId)
 }

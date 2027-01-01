@@ -1,8 +1,8 @@
-import {draftDocumentReady,editTab,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,editTab,withDraftTab} from './draftTabs.js'
 import {draftLink,mediaEditor,mediaManagement,sohuWriter,neteaseWriter} from './draftLinks.mjs'
 import {mediaPage} from './mediaPage.js'
 import {imageData} from './imageData.js'
-import {imageDigest,uploadCache} from './uploadCache.js'
+import {checkedArticleUploads,imageDigest,uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {checkExcerpt,onEditorOpen} from './draftExcerpt.js'
 
 const channels={
@@ -11,6 +11,7 @@ const channels={
 }
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const proof=(title,body)=>imageDigest(JSON.stringify([title.trim(),body]))
+const referenceProof=(bodyDigest,refs)=>imageDigest(JSON.stringify([bodyDigest,refs.photos,refs.links]))
 function parseLink(platform,url){
   try{return draftLink(platform,url)}catch{return undefined}
 }
@@ -29,10 +30,15 @@ function visit(message,url,read,work){
       const redirected=expected&&parseLink(platform,current.url)?.id!==expected.id
       if(redirected&&!(platform==='sohu'&&new URL(current.url).pathname==='/')&&
         !/login|passport|signin/i.test(current.url))return {waiting:true,detail:'未返回原编辑页'}
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:mediaPage,
-        args:[redirected?'guest':action,{platform,writer,title,read,href:current.url,...fields}]}).catch(error=>{
+      // Sohu may perform two account checks before its single upload or
+      // save. NetEase can lose the tab immediately after the Save click.
+      const budget=platform==='sohu'&&['upload','save'].includes(action)?90000:
+        ['account','store','import'].includes(action)?50000:20000
+      const [frame]=await draftScript({target:{tabId:tab.id},func:mediaPage,
+        args:[redirected?'guest':action,{platform,writer,title,read,href:current.url,...fields}]},
+        budget,name+'写作页未响应，请稍后重试').catch(error=>{
           if(action==='import')throw Error('网易号图文导入回执中断，请核对草稿箱')
-          if(action==='store'&&/frame.*removed|document.*unloaded/i.test(error.message))return []
+          if(action==='store'&&(error.pageTimeout||/frame.*removed|document.*unloaded/i.test(error.message)))return []
           throw error
         })
       const value=frame?.result
@@ -118,19 +124,27 @@ async function locate(message,{prepare=false,beforeRetry=false}={}){
   })
 }
 
-async function verify(message,id,digest){
+async function verify(message,id,digest,mediaDigest){
   const {platform,title,excerpt}=message
   const url=mediaEditor(platform,id)
   if(!url||!digest)throw Error('缺少草稿编号或原文校验记录，请核对草稿箱')
-  return visit(message,url,true,async({tab,call})=>{
+  return visit(message,url,true,async({tab,call,until})=>{
     // Editors can hydrate text before inserting the pictures. Require two
     // consecutive complete snapshots of this exact draft in one bounded wait.
     let matched=false,detail='编辑器未就绪'
     for(let i=0;i<60;i++){
       const draft=await call('inspect')
-      const complete=!draft.waiting&&!!draft.body&&await proof(title,draft.body)===digest
-      if(complete&&matched)return {url,...await checkExcerpt(tab,url,title,excerpt)}
+      const sameBody=!draft.waiting&&!!draft.body&&await proof(title,draft.body)===digest
+      const complete=sameBody&&(!mediaDigest||draft.references&&await referenceProof(digest,draft.references)===mediaDigest)
+      if(complete&&matched){
+        if(platform==='sohu')await verifyDraftAccount(platform,message.taskId,async()=>(await until('account')).account)
+        const metadata=await checkExcerpt(tab,url,title,excerpt)
+        const current=await chrome.tabs.get(tab.id)
+        if(current.pendingUrl||parseLink(platform,current.url)?.id!==id)throw Error(channels[platform].name+'核对中已切换稿件，请核对草稿箱')
+        return {url,...metadata}
+      }
       detail=draft.waiting?draft.detail||'编辑器未就绪':
+        sameBody&&!complete?'重开后的配图顺序或链接不符':
         complete||matched?'草稿内容仍在变化':'重开后的正文或图片位置不符'
       matched=complete
       await pause(complete?600:500)
@@ -151,7 +165,7 @@ export async function mediaDraft(message,report,checkpoint){
   const {title,html,images=[],word,taskId,platform,verifyOnly,excerpt}=message
   const {writer,name}=channels[platform]
   const sohu=platform==='sohu'
-  let {receiptId:id,bodyDigest:digest}=message
+  let {receiptId:id,bodyDigest:digest,mediaDigest}=message
   if(!title?.trim()||!id&&!html?.trim())throw Error('请填写标题和正文')
   let attempted=false,fromList=false,cache
   try{
@@ -172,11 +186,13 @@ export async function mediaDraft(message,report,checkpoint){
         if(sohu){
           account=(await until('account')).account
           cache=await uploadCache(platform,taskId,account)
+          const upload=checkedArticleUploads(cache,name,images.length,(asset,url)=>asset.fileId||url.pathname)
+          if(new Set(images.map(item=>item.marker)).size!==images.length)throw Error('搜狐号配图标记重复，请重新检查文章')
           for(const [index,image] of images.entries()){
             if(!image.marker||!html.includes(image.marker))throw Error('搜狐号未找到配图位置')
             report(38+Math.floor(index*42/images.length),'上传第 '+(index+1)+'/'+images.length+' 张图片')
             const source=await imageData(image.source,{portable:true,maxBytes:5*1024*1024})
-            const {url}=await cache.use(source,()=>until('upload',{source,index:index+1,account}))
+            const {url}=await upload(source,index+1,()=>until('upload',{source,index:index+1,account}))
             pictures.push([image.marker,url])
           }
         }else{
@@ -188,6 +204,8 @@ export async function mediaDraft(message,report,checkpoint){
         if(!prepared.body)throw Error('文章正文为空')
         digest=await proof(title,prepared.body)
         if(sohu){
+          mediaDigest=await referenceProof(digest,prepared.references)
+          await checkpoint.beforeSave?.(mediaDigest)
           report(85,'保存搜狐号草稿')
           attempted=true
           id=(await until('save',{html:prepared.html,excerpt,account})).id
@@ -196,10 +214,12 @@ export async function mediaDraft(message,report,checkpoint){
           await until('import',{word})
           attempted=true
           report(60,'等待网易号处理图片并核对正文')
-          await until('finish',{body:prepared.body,excerpt},120)
+          const {references}=await until('finish',{body:prepared.body,links:prepared.references.links,excerpt},120)
+          mediaDigest=await referenceProof(digest,references)
+          await checkpoint.beforeSave?.(mediaDigest)
           await pause(750)
           report(82,'保存网易号草稿')
-          const stored=await until('store',{body:prepared.body},18)
+          const stored=await until('store',{body:prepared.body,references},18)
           if(stored.lost)report(88,'保存回执中断，正在只读查找网易号草稿')
           // Some versions stay on the blank route after Save.
           for(let i=0;i<16&&!id;i++){
@@ -217,7 +237,7 @@ export async function mediaDraft(message,report,checkpoint){
       })
     }
     report(93,'重开并核对'+name+'草稿')
-    const result=await verify(message,id,digest)
+    const result=await verify(message,id,digest,mediaDigest)
     if(fromList)await checkpoint(id,undefined,digest)
     await cache?.clear()
     return result
@@ -228,7 +248,7 @@ export async function mediaDraft(message,report,checkpoint){
       throw Error(name+'未确认保存，请登录后核对草稿箱')
     if(/^请登录/.test(error.message))throw error
     if((attempted||id||verifyOnly||fromList)&&!/核对.*草稿箱/.test(error.message)&&!/^搜狐号未接受草稿|^搜狐号账号已变化/.test(error.message)){
-      const detail=/^(搜狐号|网易号|重开后|草稿内容)/.test(error.message)?'。'+error.message:''
+      const detail=/^(搜狐号|网易号|重开后|草稿内容|当前账号已切换)/.test(error.message)?'。'+error.message:''
       throw Error(name+'未确认保存，请核对草稿箱'+detail)
     }
     throw error

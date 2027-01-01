@@ -71,6 +71,14 @@ export function microsoftBoard(value){
 }
 export function tracksDraftId(platform){return tracked.has(platform)||usesBodyDigest(platform)}
 
+// A conflicting echo is not a successful save. The exact ID is still a
+// reason to open that draft for review instead of replaying a create.
+export function aliyunConflictEditor(message){
+  if(typeof message!=='string')return
+  const match=/^阿里云(?:返回的标题或正文与原稿不符|保存结果不一致)（草稿编号 ([1-9]\d*)），请核对平台草稿箱$/.exec(message)
+  if(match)return 'https://developer.aliyun.com/article/new?edit='+match[1]
+}
+
 export function baijiahaoEditor(id){
   if(typeof id==='string'&&longId.test(id))
     return 'https://baijiahao.baidu.com/builder/rc/edit?type=news&article_id='+id

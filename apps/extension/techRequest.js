@@ -121,14 +121,19 @@ export async function techRequest(site,action,payload){
       const Type='RACE_IMAGE'
       const result=await api('/api/v1/rm/uploadUrl',{Type,FileName:name})
       const put=new URL(result.UploadUrl)
-      if(put.protocol!=='https:'||put.port||put.username||put.password||put.hash||
+      if(put.protocol!=='https:'||put.port||put.username||put.password||put.hash||put.pathname==='/'||
         !/^(?:[\w-]+\.)+(?:aliyuncs\.com|modelscope\.cn)$/.test(put.hostname))fail()
+      // A re-signed upload URL can still overwrite an earlier file. Keep
+      // only the object digest outside the page, not its upload credentials.
+      const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(put.origin+put.pathname))
+      const objectDigest=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('')
+      if(payload.reserved?.includes(objectDigest))return {duplicate:true}
       const response=await fetch(put.href,{method:'PUT',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
         headers:{'Content-Type':'application/octet-stream','x-oss-meta-author':'aliy'},body:file,signal:AbortSignal.timeout(45000)})
       await check(response)
       const link=await api('/api/v1/rm/downloadUrl',{Type,FileUrl:put.origin+put.pathname})
       const url=link.DownloadUrl?.split('?')[0]
-      return {url,width,height}
+      return {url,width,height,objectDigest}
     }
     const form=new FormData()
     form.append(cn?'image':'file',file,name)

@@ -11,6 +11,26 @@ export async function editTab(change){
   }
 }
 
+// Keep the worker's clock independent of a frozen page. A timeout cannot
+// cancel an already dispatched edit. The caller may only reopen a known
+// read-only step, or confirm the original receipt after an uncertain save.
+export async function pageDeadline(request,ms,message){
+  const signal=AbortSignal.timeout(ms)
+  let expired
+  const timeout=new Promise((_,reject)=>{
+    expired=()=>reject(Object.assign(new Error(message),{pageTimeout:true}))
+    signal.addEventListener('abort',expired,{once:true})
+  })
+  try{return await Promise.race([request,timeout])}
+  finally{signal.removeEventListener('abort',expired)}
+}
+
+// A request timeout inside the tab does not run while Chromium suspends
+// that tab. Keep the guard in the worker, with a budget for the whole step.
+export function draftScript(options,ms,message){
+  return pageDeadline(chrome.scripting.executeScript(options),ms,message)
+}
+
 // Some web editors defer requestAnimationFrame while their tab is hidden.
 // Limit visibility to the action that needs it. Never switch windows or
 // switch the reader back if they have already moved to another tab.
@@ -18,26 +38,41 @@ export async function editTab(change){
 // phases within each browser window, or one editor could hide another's
 // save timer and restore focus to the wrong tab.
 const foreground=new Map()
-export async function whileVisible(tab,work){
+export async function whileVisible(tab,work,allowSwitch){
   const key=tab.windowId
   const previous=foreground.get(key)
-  const next=(previous||Promise.resolve()).then(()=>showTab(tab,work))
+  const next=(previous||Promise.resolve()).then(()=>showTab(tab,work,allowSwitch))
   const done=next.then(()=>{},()=>{})
   foreground.set(key,done)
   try{return await next}
   finally{if(foreground.get(key)===done)foreground.delete(key)}
 }
 
-async function showTab(tab,work){
+async function showTab(tab,work,allowSwitch){
   const [prior]=await chrome.tabs.query({windowId:tab.windowId,active:true})
+  // Optional visual recovery must not activate a stale queued tab, or
+  // switch away from a different site after the reader has moved on.
+  if(allowSwitch&&(!prior||prior.id===tab.id||!allowSwitch(prior)))return
   if(!prior||prior.id===tab.id)return work()
-  await editTab(()=>chrome.tabs.update(tab.id,{active:true}))
+  const activated=await editTab(async()=>{
+    if(allowSwitch){
+      const current=await chrome.tabs.get(prior.id)
+      if(!current.active||current.windowId!==tab.windowId||!allowSwitch(current))return false
+    }
+    await chrome.tabs.update(tab.id,{active:true})
+    return true
+  })
+  if(!activated)return
   try{return await work()}
   finally{
     try{
-      const current=await chrome.tabs.get(tab.id)
-      if(current.active&&current.windowId===tab.windowId&&(await chrome.tabs.get(prior.id)).windowId===tab.windowId)
-        await editTab(()=>chrome.tabs.update(prior.id,{active:true}))
+      // A refused restore can be retried seconds later. Re-read both
+      // tabs on every attempt so a drag or manual switch takes priority.
+      await editTab(async()=>{
+        const [current,original]=await Promise.all([chrome.tabs.get(tab.id),chrome.tabs.get(prior.id)])
+        if(current.active&&current.windowId===tab.windowId&&original.windowId===tab.windowId)
+          await chrome.tabs.update(prior.id,{active:true})
+      })
     }catch{/* Either tab may have closed. Do not replay the action. */}
   }
 }
@@ -49,8 +84,9 @@ export async function draftDocumentReady(tabId,current,origin){
   if(current.status==='complete')return true
   if(current.status!=='loading')return false
   try{
-    const [frame]=await chrome.scripting.executeScript({target:{tabId},args:[current.url],
-      func:href=>location.href===href&&document.readyState!=='loading'&&!!document.body})
+    const [frame]=await draftScript({target:{tabId},injectImmediately:true,args:[current.url],
+      func:href=>location.href===href&&document.readyState!=='loading'&&!!document.body},
+      5000,'写作页未响应，尚未执行本次操作，请稍后重试')
     return frame?.result===true
   }catch(error){
     if(/frame.*removed|no frame|document.*unloaded|cannot access contents/i.test(error.message))return false

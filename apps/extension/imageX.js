@@ -64,6 +64,23 @@ export function imageXObject(uri,serviceId){
   return /^[\w-]+(?:\.[\w-]+)*$/.test(name)
 }
 
+// Reserve every confirmed object, even those after a missing slot in a
+// resumed task. If two source digests share an old object, neither can
+// prove which bytes survived. Only those slots need to be filled again.
+export function imageXBatch(cache,serviceId){
+  const uploaded=cache&&typeof cache==='object'&&!Array.isArray(cache)?{...cache}:{}
+  const reserved=new Set(),collisions=new Set()
+  for(const uri of Object.values(uploaded)){
+    if(!imageXObject(uri,serviceId))continue
+    if(reserved.has(uri))collisions.add(uri)
+    reserved.add(uri)
+  }
+  for(const [key,uri] of Object.entries(uploaded)){
+    if(!reserved.has(uri)||collisions.has(uri))delete uploaded[key]
+  }
+  return {uploaded,reserved}
+}
+
 // https://docs.volcengine.com/docs/veimagex/switch-upload-line
 // These are the two service-specific routes for the same ImageX object.
 // Never construct a destination from a rejected host, URL or path.
@@ -86,7 +103,7 @@ export async function uploadImageX(file,options){
   }
 }
 
-async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,refreshing}){
+async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,refreshing,reserved}){
   const request=(stage,send,read)=>mediaRequest(platform+stage,send,read)
   const json=response=>response.json()
   const endpoint=new URL('https://imagex.bytedanceapi.com/')
@@ -113,7 +130,10 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
     const nodes=address?.UploadHosts||[]
     hosts=uploadNodes(nodes,serviceId)
     const usable=imageXObject(store?.StoreUri,serviceId)
-    if(usable&&store.Auth&&address.SessionKey&&!reply.ResponseMetadata?.Error){
+    // A fresh signature does not mean the storage slot is new. A second
+    // PUT to an earlier object's key can replace a confirmed picture.
+    const repeated=usable&&reserved?.has(store.StoreUri)
+    if(usable&&!repeated&&store.Auth&&address.SessionKey&&!reply.ResponseMetadata?.Error){
       const routes=alternateNodes(serviceId)
       // Prefer a fresh issued host over an alternate-only allocation.
       if(hosts.length||i>=2&&routes.length){
@@ -122,11 +142,11 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
         break
       }
     }
-    const nodeUnavailable=store?.Auth&&address.SessionKey&&!hosts.length
+    const nodeUnavailable=!repeated&&store?.Auth&&address.SessionKey&&!hosts.length
     if(i>=(nodeUnavailable?6:2)){
       const code=String(reply.ResponseMetadata?.Error?.Code||'')
       const unavailable=nodes.length?'无可用上传节点':'未返回上传节点'
-      const reason=/^[a-zA-Z0-9_.-]{1,48}$/.test(code)?code:!store?'无存储位置':!hosts.length?unavailable:!usable?'图片存储位置无效':'上传凭证不完整'
+      const reason=repeated?'图片存储位置重复':/^[a-zA-Z0-9_.-]{1,48}$/.test(code)?code:!store?'无存储位置':!hosts.length?unavailable:!usable?'图片存储位置无效':'上传凭证不完整'
       throw new Error(platform+'未分配图片上传地址（'+reason+'）')
     }
   }
@@ -149,6 +169,7 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
   endpoint.searchParams.set('SessionKey',address.SessionKey)
   const result=(await signed('确认图片上传','POST')).Result
   if(!result?.Results?.some(item=>item.Uri===store.StoreUri&&item.UriStatus===2000))throw new Error(platform+'图片提交未获确认')
+  reserved?.add(store.StoreUri)
   return store.StoreUri
 }
 

@@ -114,6 +114,84 @@ test('Tencent Docs existing image slots use a valid thumbnail only when bytes ar
   assert.equal(body.querySelectorAll('img').length,1)
 })
 
+test('Tencent Docs partially materialized paragraphs recover only the missing pictures and links',async()=>{
+  const urls=['first','second','third'].map(name=>'https://docimg10.docs.qq.com/image/'+name+'.png')
+  const story='📷甲\b乙\b丙\b丁\x13HYPERLINK "https://example.org/a" normalLink \x14甲站\x15和\x13HYPERLINK "https://example.org/b" normalLink \x14乙站\x15\r'
+  const html=tencentDoc('<p>📷甲<img alt="内嵌" src="data:image/png;base64,YQ==">乙<span>丙</span><img src="blob:stale">丁'+
+    '<a href="https://example.org/a">甲站</a>和<span>乙</span>站</p>',story,[[3,urls[0]],[5,urls[1]],[7,urls[2]]])
+  const seen=[]
+  const {body,calls,missing,source}=await paste(html,'',[],async src=>{
+    seen.push(src)
+    return new File(['image'],'photo.png',{type:'image/png'})
+  })
+  assert.deepEqual(seen,urls.slice(1))
+  assert.equal(calls,3)
+  assert.equal(missing,0)
+  assert.doesNotMatch(source,/blob:|docimg|HYPERLINK|base64|tdoc-data/)
+  assert.deepEqual([...body.querySelectorAll('a')].map(el=>[el.textContent,el.getAttribute('href')]),
+    [['甲站','https://example.org/a'],['乙站','https://example.org/b']])
+  for(const image of body.querySelectorAll('img'))image.replaceWith('图')
+  assert.equal(body.textContent.replace(/\s/g,''),'📷甲图乙图丙图丁甲站和乙站')
+})
+
+test('Tencent Docs CRLF and LF, including a multibyte character, keep drawing offsets in the original text',async()=>{
+  for(const sep of ['\r\n','\n','\r']){
+    const story='前文'+sep+'📷\b后文'+sep
+    const html=tencentDoc('<p>前文</p><p>📷后文</p>',story,[[story.indexOf('\b'),'https://docimg1.docs.qq.com/image/photo.png']])
+    const {body,calls}=await paste(html)
+    assert.equal(calls,1,JSON.stringify(sep))
+    body.querySelector('img').replaceWith('图')
+    assert.equal(body.textContent.replace(/\s/g,''),'前文📷图后文')
+  }
+})
+
+test('Tencent Docs never borrows an adjacent drawing or repeats an unmatched rendered image',async()=>{
+  const a='https://docimg3.docs.qq.com/image/original.png'
+  const b='https://docimg3.docs.qq.com/image/other.png'
+  const existing='<img src="data:image/png;base64,YQ==">'
+  for(const [markup,story,images] of [
+    ['甲'+existing+'乙','甲乙\b\r',[[2,a]]],
+    ['甲'+existing+'乙','甲\b\b乙\r',[[1,a],[2,b]]],
+    ['甲'+existing+'乙','同\b字\r',[[1,a]]]
+  ]){
+    const result=await paste(tencentDoc('<p>'+markup+'</p>',story,images),'',[],async()=>assert.fail('no proven image slot'))
+    assert.equal(result.calls,1)
+    assert.equal(result.body.querySelectorAll('img').length,1)
+  }
+  const requested=[]
+  const conflict=await paste(tencentDoc('<p>甲乙</p>','甲\b乙\r',[[1,a],[1,b]]),'',[],async src=>{requested.push(src)})
+  assert.deepEqual(requested,[])
+  assert.equal(conflict.calls,0)
+  assert.equal(conflict.missing,1)
+})
+
+test('Tencent Docs CF_HTML recovers an adjacent stream only for a complete selected document',async()=>{
+  const picture='https://docimg2.docs.qq.com/image/doc.png'
+  const all=tencentDoc('<p>前后</p>','前\b后\r',[[1,picture]])
+  const [start,end]=['<!--StartFragment-->','<!--EndFragment-->']
+  const header='Version:1.0\r\nStartHTML:0000000105\r\nSourceURL:https://docs.qq.com/doc/a\r\n'
+  const full=header+all.replace('<div class="document">',start+'<div class="document">')+end
+  const alternate=full.replace('tdoc-data-src','TDOC-DATA-SRC')
+  for(const text of [full,alternate]){
+    const read=[]
+    const result=await paste(text,'',[],async src=>{read.push(src);return new File(['image'],'a.png',{type:'image/png'})})
+    assert.deepEqual(read,[picture])
+    assert.equal(result.calls,1)
+    assert.equal(result.body.querySelectorAll('img').length,1)
+  }
+  for(const text of [
+    header+all.replace('前后',start+'前后'+end),
+    header+start+all.replace('前后','前后'+end),
+    header+all.replace('前后',start+'前后')+end,
+    header+all.replace('<div class="document">','<p>前文</p>'+start+'<div class="document">')+end
+  ]){
+    const read=[]
+    const result=await paste(text,'',[],async src=>{read.push(src)})
+    assert.deepEqual(read,[])
+    assert.equal(result.source,'前后')
+  }
+})
+
 test('Tencent Docs clipboard respects selected text and ignores malformed or mismatched metadata',async()=>{
   const url='https://docimg1.docs.qq.com/image/outside.png'
   const partial=await paste(tencentDoc('<p>前<!--StartFragment-->选中<!--EndFragment-->后</p>','前\b选中后\r',[[1,url]]))
@@ -194,6 +272,35 @@ test('DingTalk metadata fallback decodes only a bounded content tree and ignores
   assert.equal(unsafe.content.querySelector('script'),null)
   assert.equal((await paste('<article data-clipboard-cangjie="bad"><p>保留</p></article>')).source,'保留')
   assert.equal((await paste('<p>可见</p><template><p>隐藏</p></template>')).source,'可见')
+})
+
+test('DingTalk rich metadata keeps ordered list starts, code language and captions across block wrappers',async()=>{
+  const tree=['root',{},['section',{},['h2',{},'操作说明'],
+    ['ol',{start:4},['li',{},'下载'],['li',{},'安装']],
+    ['pre',{language:'python'},['code',{},'if ok:\n    run()']],
+    ['figure',{},['img',{src:'data:image/png;base64,YQ==',alt:'步骤图',onload:'hidden()'}],['figcaption',{},'操作顺序']],
+    ['p',{},'末段 ',['sup',{},'2']]]]
+  const {source,body,calls}=await paste('<article data-clipboard-cangjie=\''+JSON.stringify(tree)+'\'></article>')
+  assert.equal(calls,1,source)
+  assert.equal(body.querySelector('ol')?.start,4)
+  assert.match(source,/python\nif ok:\n    run\(\)/)
+  assert.equal(body.querySelector('img')?.alt,'步骤图')
+  assert.equal(body.querySelector('sup')?.textContent,'2')
+  assert.match(body.textContent,/操作顺序.*末段/s)
+  assert.doesNotMatch(source,/onload|hidden\(|base64|cangjie/)
+})
+
+test('DingTalk skips duplicate templates beside the rendered copy but honors explicit fragment selection',async()=>{
+  const zero=await paste('<article data-clipboard-cangjie=""><span data-cangjie-zero-width>\u200b</span><template><p>原文</p></template></article>')
+  assert.equal(zero.source,'原文')
+  const rendered='<p>可见稿件<img src="data:image/png;base64,YQ=="></p>'
+  const content='<article data-clipboard-cangjie="">'+rendered+'<template><p>旧的模板<img src="https://example.org/unused"></p></template></article>'
+  const result=await paste(content,'',[],async()=>assert.fail('hidden copy'))
+  assert.equal(result.calls,1)
+  assert.equal(result.body.textContent.trim(),'可见稿件')
+  const selected=await paste('<article data-clipboard-cangjie="">'+rendered+'<template><p><!--StartFragment-->仅选中<!--EndFragment--></p></template></article>')
+  assert.equal(selected.calls,0)
+  assert.equal(selected.source,'仅选中')
 })
 
 test('DingTalk clipboard reader only accepts document image and CDN paths',()=>{

@@ -15,7 +15,7 @@ function decodeSelection(doc:Document,raw:string){
     const [name,attrs,...children]=value
     if(typeof name!=='string'||!attrs||typeof attrs!=='object')return
     const tag=name==='root'?'div':name==='tc'?'td':name
-    if(!/^(div|p|h[1-6]|span|strong|em|u|del|a|br|img|blockquote|code|pre|ul|ol|li|table|tbody|tr|th|td)$/.test(tag))return
+    if(!/^(div|section|p|h[1-6]|span|strong|b|em|i|u|del|s|sup|sub|mark|a|br|hr|img|figure|figcaption|blockquote|code|pre|ul|ol|li|table|caption|thead|tbody|tfoot|tr|th|td)$/.test(tag))return
     // A merged cell still has a hidden placeholder for each covered slot.
     if(name==='tc'&&attrs.hidden===true)return doc.createDocumentFragment()
     const node=doc.createElement(tag)
@@ -23,7 +23,19 @@ function decodeSelection(doc:Document,raw:string){
     if(tag==='img'){
       if(typeof attrs.src==='string')node.setAttribute('src',attrs.src)
       if(typeof attrs.alt==='string')node.setAttribute('alt',attrs.alt)
+      for(const key of ['data-original','data-src']){
+        if(typeof attrs[key]==='string'&&attrs[key].length<=8192)node.setAttribute(key,attrs[key])
+      }
       return node
+    }
+    if(tag==='pre'||tag==='code'){
+      const language=attrs.language??attrs.lang??attrs['data-language']
+      if(typeof language==='string'&&/^[\w+#-]{1,40}$/.test(language))node.dataset.language=language
+    }
+    if(tag==='ol'||tag==='li'){
+      const key=tag==='ol'?'start':'value'
+      if(Number.isInteger(attrs[key])&&Math.abs(attrs[key])<=999999999)node.setAttribute(key,String(attrs[key]))
+      if(tag==='ol'&&attrs.reversed===true)node.setAttribute('reversed','')
     }
     if(tag==='td'||tag==='th')for(const key of ['rowSpan','colSpan']){
       if(Number.isInteger(attrs[key])&&attrs[key]>1&&attrs[key]<=1000)node.setAttribute(key,String(attrs[key]))
@@ -40,7 +52,7 @@ function decodeSelection(doc:Document,raw:string){
       if(!content)return // Do not import a partial article on an unknown format.
       node.append(content)
     }
-    if(tag==='span'&&attrs['data-type']==='text'&&node.children.length){
+    if(tag==='span'&&attrs['data-type']==='text'&&node.children.length&&!node.style.cssText){
       const runs=doc.createDocumentFragment()
       runs.append(...node.childNodes)
       return runs
@@ -66,6 +78,13 @@ export function unwrapDingTalk(root:DocumentFragment){
   for(const template of templates){
     if(template.closest('pre,code')||!template.content)continue
     const wrapper=template.closest('[data-clipboard-cangjie]')
+    // Do not concatenate the template fallback and the rendered selection.
+    // A fragment explicitly marked inside the template still takes priority.
+    if(wrapper&&(wrapper.textContent?.replace(/[\u200b\ufeff]/g,'').trim()||wrapper.querySelector('img,table,pre,svg'))&&
+      !/<!--\s*StartFragment\s*-->[\s\S]*<!--\s*EndFragment\s*-->/i.test(template.innerHTML)){
+      template.remove()
+      continue
+    }
     const standalone=templates.length===1&&!root.textContent?.trim()&&!root.querySelector('img,table,pre,svg')&&
       (template.parentNode===root||root.querySelector(marker))
     if(!wrapper&&!standalone&&!template.content.querySelector(marker))continue

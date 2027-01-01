@@ -1,7 +1,7 @@
 import {postPage} from './communityPage.mjs'
 export {postPage}
 import {checkedReceipt} from './deliveryIntegrity.mjs'
-import {draftDocumentReady,withDraftTab,whileVisible} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab,whileVisible} from './draftTabs.js'
 import {redditBoard,redditDraftPage,postImageLink} from './draftLinks.mjs'
 import {imageDigest,bindDraftAccount,verifyDraftAccount} from './uploadCache.js'
 
@@ -15,23 +15,27 @@ async function inComposer(platform,read,title,work){
   const {name,url}=composers[platform]
   return withDraftTab(url,async(tab,reveal,retain)=>{
     async function run(action,data={}){
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:postPage,args:[platform,action,{read,title,...data}]})
+      const [frame]=await draftScript({target:{tabId:tab.id},func:postPage,args:[platform,action,{read,title,...data}]},
+        action==='fill'?30000:12000,name+' 编辑器未响应')
       const result=frame?.result
       if(result?.login)throw Error('请登录 '+name+' 后继续分发')
       if(result?.error)throw Object.assign(Error(result.error),{started:!!result.started})
       if(!result)throw Error('未收到'+name+'编辑器响应')
       return result
     }
-    async function until(action,data={},max=46){
+    async function until(action,data={},max=46,accept){
       let stage=action==='empty'?'空草稿箱':'编辑器'
       for(let i=0;i<max;i++){
         await pause(350)
         const current=await chrome.tabs.get(tab.id)
         const origin=new URL(url).origin
         if(current.status==='complete'&&!current.pendingUrl&&!current.url?.startsWith(origin+'/'))throw Error('请登录 '+name+' 后继续分发')
-        if(!await draftDocumentReady(tab.id,current,origin))continue
+        if(!await draftDocumentReady(tab.id,current,origin)){
+          if(accept)await accept({waiting:true})
+          continue
+        }
         const result=await run(action,data)
-        if(!result.waiting)return result
+        if(accept?await accept(result):!result.waiting)return result
         if(result.stage)stage=result.stage
       }
       throw Error(name+' '+stage+'未就绪')
@@ -102,8 +106,8 @@ async function recover(platform,title,id,windowId,expectedCommunity,message){
   if(!title||!id)throw Error('缺少原稿校验信息')
   return inComposer(platform,true,title,async(run,until,reveal)=>{
     if(platform==='reddit'&&(await run('inspect')).waiting){
-      await until('list')
-      await until('select')
+      const opened=await until('list')
+      if(!opened.loaded)await until('select')
     }
     const question=platform==='stackoverflow'
     if(question){
@@ -116,17 +120,31 @@ async function recover(platform,title,id,windowId,expectedCommunity,message){
     const tables=message?.integrityVersion!==1?{}:message.tableDigest?{compareTables:true}:
       message.tablePlan?{tablePlan:message.tablePlan}:
       message.html?.includes('<table')?{tableSource:message.html}:{}
-    const draft=await until('inspect',{source:question,...tables})
+    // Both forms hydrate in stages, sometimes with the old version first.
+    // Only accept two consecutive matching snapshots from the same location.
+    let previous,visible=0
+    const draft=await until('inspect',{source:question,...tables},46,async candidate=>{
+      if(candidate.waiting){previous=undefined;return false}
+      const current=await digest(platform,candidate)
+      const matches=candidate.title===title&&(current===id||await matchesDraft(platform,candidate,id))
+      const snapshot=matches&&JSON.stringify([current,candidate.markdown,candidate.address,candidate.community,candidate.profile,
+        candidate.owner,candidate.tableSnapshot,candidate.tables,candidate.changedTable])
+      if(matches&&previous===snapshot)return true
+      previous=snapshot
+      if(++visible>=8)throw Error(name+' 原稿与重开后的'+(candidate.markdown?' Markdown ':'正文')+'不一致（'+candidate.text.length+' 字符、'+candidate.links.length+' 个链接），请在平台核对')
+      return false
+    })
     const exact=await digest(platform,draft)===id
-    if(draft.title!==title||!exact&&!await matchesDraft(platform,draft,id))
-      throw Error(name+' 原稿与重开后的'+(draft.markdown?' Markdown ':'正文')+'不一致（'+draft.text.length+' 字符、'+draft.links.length+' 个链接），请在平台核对')
     if(windowId!==undefined){await reveal(windowId);return {opened:true}}
     const address=platform==='reddit'?redditDraftPage(draft.address):undefined
     const actual=address?.split('/')[4]||draft.community
     if(expectedCommunity==='@me'?!!actual:expectedCommunity&&expectedCommunity!==actual)
       throw Error(actual||draft.profile?'Reddit 重开后的社区与本次选择不一致，请核对原草稿':'Reddit 未确认原草稿的社区，请核对草稿箱')
-    if(expectedCommunity==='@me'&&draft.profile)
+    if(platform==='reddit'&&draft.owner)await verifyDraftAccount('reddit',message?.taskId,()=>draft.owner)
+    if(expectedCommunity==='@me'){
+      if(!draft.profile)throw Error('Reddit 未确认原草稿的个人资料，请核对草稿箱')
       await verifyDraftAccount('reddit',message?.taskId,()=>draft.profile)
+    }
     const receipt={url:(address||url)+'#linkgo-'+id}
     // Older digests did not cover code whitespace. Do not upgrade their
     // evidence merely because the current editor displays the same title.

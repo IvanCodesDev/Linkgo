@@ -28,7 +28,7 @@ import {clipboardPictureTag,platformPaste} from './platformClipboard'
 import {ToolGroup} from './ToolGroup'
 import {lineFormat,inlineFormat,headingLevel} from './editorCommands'
 import {Resources,type PictureRepair} from './Resources'
-import {renameResource,replaceResource,saveLinkedPictures,type Resource} from './editorResources'
+import {renameResource,replaceResource,saveLinkedPictures,saveMatchedOriginals,type PictureMatch,type Resource} from './editorResources'
 import {incomingFile,pictureInput,storeFile,kindOf,fileMarkup,type FileKind} from './articleFiles'
 
 type Mode='编辑'|'分栏'|'预览'
@@ -108,7 +108,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
   const exporting=useRef<AbortController|null>(null)
   const [exportStatus,setExportStatus]=useState('')
   useLayoutEffect(()=>()=>exporting.current?.abort(),[])
-  async function download(includeExcerpt=false){
+  async function download(includeExcerpt=false,offline=false){
     const view=cm.current
     if(!view||exporting.current)return
     if(uploadStatus||coverBusy){notify(coverBusy?'请等封面保存完成后再导出。':'请等正文导入完成后再导出。');return}
@@ -117,7 +117,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
     setExportStatus('正在准备导出…')
     try{
       const {exportMarkdown,downloadMarkdown}=await import('./markdownExport')
-      const file=await exportMarkdown(snapshot,request.signal,setExportStatus)
+      const file=await exportMarkdown({...snapshot,offline},request.signal,setExportStatus)
       if(!request.signal.aborted){
         downloadMarkdown(file)
         if(file.warning)notify(file.warning)
@@ -156,13 +156,17 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
     view.dispatch({selection:{anchor:item.from,head:item.to},effects:EditorView.scrollIntoView(item.from,{y:'center'})})
     view.focus()
   },[managing])
-  function localize(items:Resource[]){
+  function localize(items:Resource[],checked:ReadonlyMap<string,Blob>){
     const view=cm.current
     if(!view)return
     const snapshot=view.state.doc
     closeFiles()
     void imports.enqueue(view.state.selection.main,'正在转存外链图片…',
-      (signal,progress)=>saveLinkedPictures(items,signal,(done,total)=>progress('正在转存外链图片 '+done+'/'+total)),
+      (signal,progress)=>saveLinkedPictures(items,signal,(done,total)=>progress('正在转存外链图片 '+done+'/'+total),
+        async(src,inner)=>{
+          const blob=checked.get(src)??await (await import('./distributionImages')).remotePicture(src,inner)
+          return new File([blob],'文章配图',{type:blob.type})
+        }),
       (_range,{changes,failed})=>{
         if(cm.current!==view||view.state.doc!==snapshot){
           callbacks.current.notify('正文已修改，原链接已保留，请重新转存。')
@@ -171,6 +175,28 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
         if(changes.length)view.dispatch({annotations:isolateHistory.of('full'),changes})
         callbacks.current.notify(failed?failed+' 张图片仍使用外链，可在「管理文件」中替换。':'已将 '+changes.length+' 张图片存到本机。')
       })
+  }
+  function batch(matches:PictureMatch[]){
+    const view=cm.current
+    if(!view||imports.busy)return
+    const snapshot=view.state.doc
+    setFileMessage('')
+    void imports.enqueue(view.state.selection.main,'正在补图…',async(signal,progress)=>{
+      try{return await saveMatchedOriginals(matches,signal,(n,total)=>progress('正在补图 '+n+'/'+total))}
+      catch(error){
+        if(!signal.aborted)setFileMessage(error instanceof Error?error.message:'未能保存原图，请重试。')
+      }
+    },(_range,result)=>{
+      if(!result)return
+      if(cm.current!==view||view.state.doc!==snapshot||
+          matches.some(m=>m.items.some(i=>snapshot.sliceString(i.from,i.to)!==i.markup))){
+        setFileMessage('正文已修改，请重新选择要替换的图片。')
+        return
+      }
+      const {changes,failed}=result
+      if(changes.length)view.dispatch({annotations:isolateHistory.of('full'),changes})
+      setFileMessage('已补齐 '+changes.length+' 处图片，可一次撤销。'+(failed?failed+' 处未能保存，请检查图片格式和本机空间。':''))
+    })
   }
   function changeResource(item:Resource,insert:string){
     const view=cm.current
@@ -293,7 +319,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
           if(typeof paste==='function'){
             event.preventDefault()
             const dingTalk=html&&/data-(?:clipboard-cangjie|cangjie-content|cangjie-leaf-block)\b/i.test(html)
-            const tencentDocs=html?.includes('tdoc-data-src')
+            const tencentDocs=html&&/tdoc-data-src/i.test(html)
             void imports.enqueue(v.state.selection.main,'正在保存粘贴的图片…',async(signal,progress)=>{
               const {source,missing,linked,unloadedYuque}=await paste(signal,(done,total)=>progress('正在保存粘贴的图片 '+done+'/'+total))
               signal.throwIfAborted()
@@ -412,6 +438,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
         {name:'上传音频',icon:Music2,run:()=>pick('audio')},{name:'上传附件',icon:Paperclip,run:()=>pick('file')},
         {name:'网络图片',icon:ImagePlus,run:()=>insert('url-image')},{name:'管理文件',icon:FolderOpen,run:()=>setManaging(true)},
         {name:'导出 Markdown',icon:Download,run:()=>void download()},
+        {name:'导出离线图文包',icon:Download,run:()=>void download(true,true)},
         ...(draft.excerpt?.trim()?[{name:'连同简介导出',icon:Download,run:()=>void download(true)}]:[])
       ]}/>
     </div>}
@@ -441,7 +468,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
       {modes.map(([name,Icon])=><button key={name} aria-label={name} aria-pressed={mode===name} onClick={()=>{if(name==='预览')setPanels(p=>({...p,find:undefined}));setMode(name)}}><Icon/></button>)}</div></div>
     {tool&&<BlockDialog initial={tool.block} close={closeBlock} save={saveBlock}/>}
     {managing&&<Resources images={initial.images} source={cm.current?.state.doc.toString()??initial.source} close={closeFiles} localize={localize}
-      repair={repair} progress={uploadStatus} message={fileMessage}
+      repair={repair} progress={uploadStatus} message={fileMessage} batch={batch}
       locate={item=>{if(mode==='预览')setMode('编辑');locationRequest.current=item;closeFiles()}}
       remove={item=>changeResource(item,'')} replace={(item,group)=>pick(item.kind,item,group)} rename={(item,name)=>changeResource(item,renameResource(item,name))}/>}
   </div>

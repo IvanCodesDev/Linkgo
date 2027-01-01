@@ -155,12 +155,13 @@ test('Notion resumes only fresh image references after upload failure and clears
   const draft={...message,blocks:blocks('<p><img src="a"><img src="b"></p>'),
     images:[{marker:'a',source:'data:image/png;base64,QUJD'},{marker:'b',source:'data:image/png;base64,REVG'}]}
   const stored={type:'file',file:{url:'https://example.org/img'}}
-  let attempts=0
+  let attempts=0,started=0
   const calls=setup(t,(path,data)=>{
-    if(path==='file_uploads')return {id}
-    if(path==='file_uploads/'+compact+'/send'){
+    const next='d'.repeat(32)
+    if(path==='file_uploads')return {id:started++?next:id}
+    if(path==='file_uploads/'+compact+'/send'||path==='file_uploads/'+next+'/send'){
       if(++attempts===2)return new Response(null,{status:504})
-      return {id,status:'uploaded',expiry_time:new Date(Date.now()+3600000).toISOString()}
+      return {id:attempts===1?id:next,status:'uploaded',expiry_time:new Date(Date.now()+3600000).toISOString()}
     }
     if(path==='pages')return {id}
     if(path==='pages/'+compact)return {id,parent:{type:'workspace'},properties:{title:{title:[{plain_text:'校对'}]}}}
@@ -178,6 +179,85 @@ test('Notion resumes only fresh image references after upload failure and clears
   assert.ok(progress.includes('复用第 1/2 张图片'))
   assert.equal(attempts,3)
   assert.ok(!Object.keys(chrome.storage.local.data).some(k=>k.startsWith('linkgo:uploads:')))
+})
+
+test('Notion refuses ambiguous destinations before looking up a parent',()=>{
+  for(const link of ['https://user@www.notion.so/'+compact,'https://notion.so:8443/'+compact,
+    url+'?p='+compact+'&p='+'a'.repeat(32)])assert.throws(()=>parentId(link),/Notion/)
+  assert.equal(parentId(url+'?p='+'a'.repeat(32)),'a'.repeat(32))
+})
+
+for(const problem of ['parent as child','wrong parent','partial receipt','trashed page','other page title','missing page after creation']){
+  test('Notion never appends a second batch after a bad create receipt: '+problem,async t=>{
+    const child='c'.repeat(32)
+    const calls=setup(t,(path,data)=>{
+      if(path==='pages/'+compact)return {id,properties:{}}
+      if(path==='pages/'+child&&problem==='missing page after creation')return new Response(null,{status:404})
+      if(path==='pages'){
+        if(problem==='missing page after creation')return {id:child}
+        const response={id:child,parent:{type:'page_id',page_id:id},properties:data.properties}
+        if(problem==='parent as child')response.id=id
+        if(problem==='wrong parent')response.parent.page_id='a'.repeat(32)
+        if(problem==='trashed page')response.in_trash=true
+        if(problem==='other page title')response.properties.title.title[0].text.content='原有笔记'
+        return Response.json(response,{status:problem==='partial receipt'?206:200})
+      }
+      throw Error('unexpected request')
+    })
+    const destination=await saveConnection('private-test-token',url)
+    const draft={...message,destination,blocks:blocks('<p>正文</p>'.repeat(101))}
+    const receipts=[]
+    await assert.rejects(notionDraft(draft,()=>{},async page=>receipts.push(page)),/未确认保存/)
+    assert.equal(calls.filter(([method])=>method==='PATCH').length,0)
+    assert.deepEqual(receipts,[])
+    if(problem==='missing page after creation')assert.ok(calls.some(([m,p])=>m==='GET'&&p==='pages/'+child))
+    assert.equal(calls.filter(([m,p])=>m==='POST'&&p==='pages').length,1)
+  })
+}
+
+const twoPictures=()=>({...message,blocks:blocks('<p><img src="a"><img src="b"></p>'),
+  images:[{marker:'a',source:'data:image/png;base64,QUJD'},{marker:'b',source:'data:image/png;base64,REVG'}]})
+
+for(const resume of [false,true]){
+  test('Notion reserves upload destinations before sending a different image, resumed: '+resume,async t=>{
+    const draft=twoPictures()
+    let issued=0
+    const calls=setup(t,path=>{
+      if(path==='file_uploads'){
+        if(++issued===2&&resume)return new Response(null,{status:502})
+        return {id:issued===1?id:compact.toUpperCase()}
+      }
+      if(path==='file_uploads/'+compact+'/send')return {id,status:'uploaded',expiry_time:new Date(Date.now()+3600000).toISOString()}
+      throw Error('unexpected write')
+    })
+    await saveConnection('private-test-token','')
+    const run=()=>notionDraft(draft,()=>{},async()=>{})
+    if(resume){
+      await assert.rejects(run(),/第 2\/2 张图片上传失败/)
+      draft.images.reverse()
+    }
+    await assert.rejects(run(),/图片.*编号重复/)
+    assert.equal(calls.filter(([,path])=>path.endsWith('/send')).length,1)
+    assert.ok(!calls.some(([,path])=>path==='pages'))
+  })
+}
+
+test('Notion shares repeated image bytes within one task even when a reference has no cache lifetime',async t=>{
+  const draft=twoPictures()
+  draft.images[1].source=draft.images[0].source
+  const calls=setup(t,(path,data)=>{
+    if(path==='file_uploads')return {id}
+    if(path.endsWith('/send'))return {id,status:'uploaded'}
+    if(path==='pages'){
+      assert.deepEqual(data.children.map(b=>b.image.file_upload.id),[id,id])
+      return {id}
+    }
+    if(path==='pages/'+compact)return {id,parent:{type:'workspace'},properties:{title:{title:[{plain_text:'校对'}]}}}
+    return {results:draft.blocks.map(b=>({type:'image',image:{type:'file',file:{url:'https://example.org/img'},caption:b.image.caption}}))}
+  })
+  await saveConnection('private-test-token','')
+  assert.deepEqual(await notionDraft(draft,()=>{},async()=>{}),{url})
+  assert.equal(calls.filter(([,path])=>path.endsWith('/send')).length,1)
 })
 
 test('Notion lost append response verifies a complete prefix before continuing without replay',async t=>{

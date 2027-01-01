@@ -15,8 +15,11 @@ export async function mediaPage(action,input){
   const titles=all('input[placeholder*="标题"],textarea[placeholder*="标题"],textarea.netease-textarea,input[name=title],input#title,[contenteditable=true][data-placeholder*="标题"],.article-title [contenteditable=true]').filter(el=>visible(el)&&!/副标题|搜索|小标题|图片标题|关键字|关键词|摘要|简介/.test([el.placeholder,el.getAttribute('aria-label')].join(' ')))
   const title=titles[0]
   const actualTitle=()=>String(title?.value??title?.textContent??'').trim()
-  const root=all('.public-DraftEditor-content[contenteditable=true],.ProseMirror[contenteditable=true],.ql-editor[contenteditable=true],.ck-editor__editable[contenteditable=true],[role=textbox][contenteditable=true],[contenteditable=true]').find(el=>visible(el)&&!titles.includes(el)&&!el.closest('[class*="title"],[class*="summary"],[class*="abstract"]'))||
-    all('iframe[id*="ueditor"],.edui-editor-iframeholder iframe,iframe[id$="_ifr"]').find(visible)?.contentDocument?.body
+  const editors=all('[contenteditable=true]').filter(el=>visible(el)&&!titles.includes(el)&&
+    !el.parentElement?.closest('[contenteditable=true]')&&
+    !el.closest('[inert],[class*="title"],[class*="summary"],[class*="abstract"],[role=toolbar]'))
+  const frames=all('iframe[id*="ueditor"],.edui-editor-iframeholder iframe,iframe[id$="_ifr"]').filter(visible)
+  const root=editors[0]||frames[0]?.contentDocument?.body
   // Sohu can redirect to its public feed and render login as plain text.
   const guestFeed=()=>sohu&&location.pathname==='/'&&
     all('span,div,a,button').some(el=>visible(el)&&/^登录[\/／]注册$/.test(label(el)))
@@ -53,7 +56,7 @@ export async function mediaPage(action,input){
     const route=location.hash.split('?')[0]
     if(location.pathname!=='/subscribe_v4/index.html'||route.replace(/\/$/,'')!=='#/article-publish')
       return {waiting:true,detail:'未进入新建图文页'}
-    if(['ready','prepare','import'].includes(action)&&documentSelected())
+    if(documentSelected())
       return {error:'网易号已打开其他稿件，已停止导入'}
   }
   if(action==='find'){
@@ -101,6 +104,33 @@ export async function mediaPage(action,input){
     walk(node)
     return norm(tokens.join(''))
   }
+  function photoId(url){
+    // The same CDN file may gain a new signature or a new resizing host.
+    // Keep object IDs even on services that serve everything at /view.
+    const cdn=sohu?/(?:^|\.)(?:itc\.cn|sohu\.com)$/i:/(?:^|\.)(?:126\.net|163\.com)$/i
+    if(cdn.test(url.hostname)){
+      const ids=new URLSearchParams()
+      for(const [key,value] of url.searchParams)
+        if(/^(?:(?:file|img|image|object|resource)_?id|id|file|key|url|src|uri|path|object|filename)$/i.test(key))ids.append(key,value)
+      ids.sort()
+      if(url.pathname!=='/'||ids.size)return url.pathname+(ids.size?'?'+ids:'')
+    }
+    url.hash=''
+    for(const key of [...url.searchParams.keys()])if(/^(?:x-(?:oss|amz)-.+|signature|expires|sign|token|auth_key)$/i.test(key))url.searchParams.delete(key)
+    return url.href
+  }
+  function references(node){
+    const links=[...node.querySelectorAll('a[href]')].map(a=>a.getAttribute('href'))
+      .filter(href=>/^https?:\/\//i.test(href)).map(href=>{try{return new URL(href).href}catch{return ''}})
+    const photos=[...node.querySelectorAll('img')].map(img=>{
+      try{
+        const url=new URL(img.getAttribute('src'),location.href)
+        if(!/^https?:$/.test(url.protocol)||url.username||url.password)return ''
+        return photoId(url)
+      }catch{return ''}
+    })
+    return {photos,links}
+  }
   if(action==='prepare'){
     const fragment=document.createElement('template')
     fragment.innerHTML=input.html
@@ -125,20 +155,29 @@ export async function mediaPage(action,input){
       let n=Number(list.getAttribute('start')||1)
       for(const li of list.children)if(li.tagName==='LI')li.prepend(String(n++)+'. ')
     }
-    return {body:signature(fragment.content),html:sohu?fragment.innerHTML:undefined}
+    return {body:signature(fragment.content),html:sohu?fragment.innerHTML:undefined,references:references(fragment.content)}
   }
   if(sohu&&['account','upload','save'].includes(action)){
     if(location.pathname.replace(/\/$/,'')!=='/mpfe/v4/contentManagement/news/addarticle')return {waiting:true,detail:'未进入新建图文页'}
-    if([...new URLSearchParams(location.search).keys()].some(key=>/^(?:id|draftId|articleId|newsId|contentStatus)$/i.test(key)))
+    if(!input.read&&[...new URLSearchParams(location.search).keys()].some(key=>/^(?:id|draftId|articleId|newsId|contentStatus)$/i.test(key)))
       return {error:'搜狐号已打开其他稿件，已停止导入'}
     async function request(path,body){
       const headers={Accept:'application/json','X-Requested-With':'XMLHttpRequest'}
       if(typeof body==='string')headers['Content-Type']='application/json'
-      const response=await fetch(path,{method:body?'POST':'GET',headers,body,credentials:'same-origin',
+      const send=()=>fetch(path,{method:body?'POST':'GET',headers,body,credentials:'same-origin',
         redirect:'error',cache:'no-store',signal:AbortSignal.timeout(body?45000:15000)})
+      let response=await send()
+      if(!body&&[502,503,504].includes(response.status)&&!response.headers.has('retry-after')&&!response.headers.has('content-range')){
+        await new Promise(resolve=>setTimeout(resolve,450))
+        response=await send()
+      }
       if(response.status===401)throw Error(login)
-      if(!response.ok)throw Error('搜狐号请求失败（HTTP '+response.status+'）')
+      if(response.headers.has('retry-after'))throw Error('搜狐号暂时拒绝请求，请稍后重试')
+      if(response.redirected||response.headers.has('content-range'))throw Error('搜狐号返回内容不完整')
+      if(!response.ok||response.status===206)throw Error('搜狐号请求失败（HTTP '+response.status+'）')
       const result=await response.json()
+      if(result?.error||result?.data?.success===false||/^[45]\d\d$/.test(String(result?.code)))
+        throw Error('搜狐号未确认请求结果，请稍后重试')
       if(guestFeed()||/请.*登录|登录失效|重新登录|未登录|登录过期/.test([result?.msg,result?.message,result?.data?.message].join(' ')))throw Error(login)
       return result
     }
@@ -146,39 +185,48 @@ export async function mediaPage(action,input){
       const accounts=async()=>{
         const result=await request('/mpbp/bp/account/list?_='+Date.now())
         const groups=result?.data?.data
-        if(!Array.isArray(groups)){
+        if(result?.success===false||!Array.isArray(groups)){
           throw Error('搜狐号未返回可用的账号信息')
         }
-        const ids=[...new Set(groups.flatMap(group=>group.accounts||[]).map(a=>String(a.id)).filter(id=>/^[1-9]\d*$/.test(id)&&Number.isSafeInteger(Number(id))))]
+        if(input.href&&location.href!==input.href)throw Error('搜狐号写作页已切换，请核对当前稿件')
+        const ids=[...new Set(groups.flatMap(group=>group?.accounts||[]).map(a=>String(a?.id)))]
         if(!ids.length)throw Error(login)
+        if(ids.some(id=>!/^[1-9]\d*$/.test(id)||!Number.isSafeInteger(Number(id))))
+          throw Error('搜狐号账号编号无法确认，请在创作后台检查当前账号')
+        const selected=new URL(location.href).searchParams.getAll('accountId')
+        if(selected.length){
+          if(selected.length!==1||!ids.includes(selected[0]))throw Error('搜狐号账号已变化，已停止写入')
+          return selected[0]
+        }
         if(ids.length===1)return ids[0]
-        const current=new URL(location.href).searchParams.get('accountId')
-        if(current&&ids.includes(current))return current
         throw Error('检测到多个搜狐号，无法确定当前写作账号，已停止分发')
       }
       if(action==='account')return {account:await accounts()}
       if(input.read||!input.account||await accounts()!==input.account)return {error:'搜狐号账号已变化，已停止写入'}
       if(action==='upload'){
         const blob=await (await fetch(input.source)).blob()
+        if(input.href&&location.href!==input.href)return {error:'搜狐号写作页已切换，已停止写入'}
         const form=new FormData()
         form.append('accountId',input.account)
         form.append('file',blob,'figure-'+input.index+'.'+blob.type.split('/')[1])
         const image=await request('/commons/front/outerUpload/image/file?accountId='+input.account,form)
+        if(image?.success===false)return {error:'搜狐号未接受配图，请检查图片大小和格式'}
         const url=new URL(image.url||image.data?.url||'',location.href)
         if(!/^https?:$/.test(url.protocol)||!/\.(itc\.cn|sohu\.com)$/i.test(url.hostname)||url.origin===origin||url.username||url.password||url.port)return {error:'搜狐号没有返回有效配图'}
         url.protocol='https:'
-        return {url:url.href}
+        return {url:url.href,fileId:photoId(url)}
       }
       const payload={id:0,accountId:Number(input.account),title:input.title,content:input.html,brief:input.excerpt||'',
         auto:true,categoryId:-1,channelId:24,userColumnId:0,topicIds:[],attrIds:[],columnNewsIds:[],
         cover:'',userLabels:'[]',customTags:'',declareOriginal:false,reprint:false,isAd:0,businessCode:0,infoResource:0,sourceUrl:'',visibleToLoginedUsers:0}
       const result=await request('/mpbp/bp/news/v4/news/draft/v2?accountId='+input.account,JSON.stringify(payload))
-      if(result.success===false)return {error:'搜狐号未接受草稿，请检查文章和账号写作权限'}
       const id=result.data?.id??result.data
-      if(result.success!==true||typeof id==='number'&&!Number.isSafeInteger(id)||!/^[1-9]\d{0,24}$/.test(String(id)))return {error:'搜狐号未返回草稿编号，请核对草稿箱'}
+      if(result.success===false)return {error:/^[1-9]\d{0,24}$/.test(String(id))?'搜狐号返回的保存结果不一致，请核对草稿箱':'搜狐号未接受草稿，请检查文章和账号写作权限'}
+      if(result.success!==true||typeof id!=='string'&&!Number.isSafeInteger(id)||!/^[1-9]\d{0,24}$/.test(String(id)))return {error:'搜狐号未返回草稿编号，请核对草稿箱'}
       return {id:String(id)}
     }catch(error){return {error:/^(请登录|搜狐号|检测到多个)/.test(error.message)?error.message:'搜狐号请求未完成'}}
   }
+  if(titles.length>1||editors.length+frames.length>1)return {error:name+'检测到多个标题或正文编辑区，已停止操作'}
   if(!title||!root)return {waiting:true}
   const images=()=>[...root.querySelectorAll('img')].filter(img=>!img.closest('[contenteditable=false] button,.toolbar'))
   const nonempty=()=>!!(actualTitle()||signature(root)||root.querySelector('video,iframe,table,figure'))
@@ -190,7 +238,7 @@ export async function mediaPage(action,input){
       img.loading='eager'
       if(!/^https?:\/\//i.test(img.src)||!img.complete||!img.naturalWidth)return {waiting:true,detail:'配图尚未加载完成'}
     }
-    return {body:signature(root)}
+    return {body:signature(root),references:references(root)}
   }
   if(sohu||input.read)return {error:'只读核对不能写入'}
   const fileTitle=input.title.replace(/[\\/:*?"<>|]/g,'_')
@@ -210,6 +258,9 @@ export async function mediaPage(action,input){
   if(action==='finish'){
     if(signature(root)!==input.body)return {waiting:true,detail:'导入正文或图片位置不符'}
     if(images().some(img=>!/^https?:/.test(img.src)||!img.complete||!img.naturalWidth))return {waiting:true,detail:'图片仍在上传'}
+    const refs=references(root)
+    if(refs.photos.some(path=>!path))return {waiting:true,detail:'图片地址仍在转换'}
+    if(input.links&&JSON.stringify(input.links)!==JSON.stringify(refs.links))return {waiting:true,detail:'导入后正文链接不符'}
     const set=(el,value)=>{
       if(el.matches('textarea,input')){
         const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype
@@ -236,10 +287,15 @@ export async function mediaPage(action,input){
       }
       if(value)set(summary,value)
     }
-    return {filled:true}
+    return {filled:true,references:refs}
   }
   if(action==='store'){
     if(actualTitle()!==input.title||signature(root)!==input.body)return {error:'网易号导入后内容发生变化，请核对草稿箱'}
+    // chrome.scripting can return keys in a different order. Compare each
+    // ordered list rather than the serialized containing object.
+    const refs=references(root)
+    if(!input.references||['photos','links'].some(key=>JSON.stringify(refs[key])!==JSON.stringify(input.references[key]))||
+      images().some(img=>!img.complete||!img.naturalWidth))return {error:'网易号配图或链接发生变化，请核对草稿箱'}
     const save=controls().filter(el=>/^(保存草稿|存草稿|存为草稿|保存为草稿|保存至草稿箱|存入草稿箱)$/.test(label(el)))
     if(save.length!==1)return {waiting:true,detail:'未找到唯一的存草稿按钮'}
     save[0].click()

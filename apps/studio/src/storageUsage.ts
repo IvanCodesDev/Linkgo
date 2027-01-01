@@ -1,7 +1,7 @@
 import {canRestoreFile,canRestoreImage,completeCachedFile,digest,existingFileCache,filePath,matchesAsset,originalName,validCacheHeaders} from './articleFiles'
 import type {Draft} from './data'
 import {renderDraftBody} from './markdown'
-import {openTasks} from './tasks'
+import {openTasks,type TaskArticle} from './tasks'
 import {openWorkspaceDatabase} from './workspace'
 
 type Problem={href:string,title:string,count:number}
@@ -15,8 +15,10 @@ function add(total:Group,bytes:number|undefined){
 
 // Only count local files served by the article worker. Never follow a link,
 // load an external image or treat a code sample as a file reference.
-export function references(article:Draft){
+export function references(article:TaskArticle){
   const paths=new Set<string>()
+  if(article.savedPictures instanceof Map)
+    for(const path of article.savedPictures.values())if(canRestoreImage(path))paths.add(path)
   const cover=filePath(article.cover)
   if(cover)paths.add(cover)
   for(const variant of Object.values(article.variants??{})){

@@ -1,5 +1,5 @@
 import {insertMarkdownImage,readUploadImage} from './imageData.js'
-import {imageXLink,imageXObject,mediaRequest,uploadImageX} from './imageX.js'
+import {imageXBatch,imageXLink,imageXObject,mediaRequest,uploadImageX} from './imageX.js'
 import {AwsClient} from './vendor/aws4fetch.js'
 import {checkJuejin,recoverJuejin,saveJuejin} from './juejinDraft.js'
 import {bindDraftAccount,mediaLinkReady} from './uploadCache.js'
@@ -12,12 +12,20 @@ async function json(response){
 }
 async function juejin(stage,path){
   const result=await mediaRequest('掘金'+stage,signal=>fetch('https://api.juejin.cn'+path,{credentials:'include',signal,cache:'no-store'}),json)
-  if(Number(result.err_no)!==0||!result.data){
-    const detail=String(result.err_msg||'未返回数据').slice(0,100)
+  if(![0,'0'].includes(result?.err_no)||result.success===false||!result.data){
+    const detail=String(result?.err_msg||'未返回数据').slice(0,100)
     if(/not logged in|login required|未登[录陆]|请先登[录陆]/i.test(detail))throw new Error('请登录掘金后继续分发')
+    if(!Number.isInteger(result?.err_no)||result.err_no===0)throw new Error('掘金'+stage+'失败，未收到有效回执')
     throw new Error('掘金'+stage+'失败（'+result.err_no+'）：'+detail)
   }
   return result.data
+}
+
+async function readAccount(stage){
+  const user=await juejin(stage,'/user_api/v1/user/get')
+  if(!user.user_id||user.user_id==='0')throw new Error('请先在当前浏览器登录掘金')
+  if(typeof user.user_id!=='string'||!/^[1-9]\d{0,24}$/.test(user.user_id))throw new Error('未能确认掘金账号，请稍后重试')
+  return user.user_id
 }
 
 // A committed object can be visible to ImageX before the CDN URL is ready.
@@ -42,17 +50,16 @@ async function uploader(uuid){
   return new AwsClient({accessKeyId:keys.AccessKeyId,secretAccessKey:keys.SecretAccessKey,sessionToken:keys.SessionToken,service:'imagex',region:'cn-north-1'})
 }
 
-async function upload(source,session,refreshing){
+async function upload(source,session,reserved,refreshing){
   const file=await readUploadImage(source,25000)
-  return uploadImageX(file,{serviceId:'73owjymdk6',platform:'掘金',session,getClient:()=>uploader(session.uuid),refreshing})
+  return uploadImageX(file,{serviceId:'73owjymdk6',platform:'掘金',session,reserved,getClient:()=>uploader(session.uuid),refreshing})
 }
 
 export async function distributeJuejin({taskId,title,markdown,images,cover,coverFirst,excerpt,verifyOnly,confirmedNoDraft,receiptId,requireDraftId},report,recordId,onFirstImage,onMismatch){
   const review={excerpt,onMismatch}
-  const user=await juejin('检查登录状态','/user_api/v1/user/get')
-  if(!user.user_id||user.user_id==='0')throw new Error('请先在当前浏览器登录掘金')
-  await bindDraftAccount('juejin',taskId,user.user_id,verifyOnly)
-  const key='juejin-draft:'+user.user_id+':'+taskId
+  const account=await readAccount('检查登录状态')
+  await bindDraftAccount('juejin',taskId,account,verifyOnly)
+  const key='juejin-draft:'+account+':'+taskId
   const saved=(await chrome.storage.local.get(key))[key]
   if(saved?.firstImage)onFirstImage?.()
   if(receiptId&&saved?.id&&receiptId!==saved.id)throw Error('掘金草稿编号不一致，已停止核对')
@@ -83,7 +90,7 @@ export async function distributeJuejin({taskId,title,markdown,images,cover,cover
     // account and task. Cache only committed object keys, never credentials.
     const age=Date.now()-saved?.startedAt
     const resume=age>=0&&age<30*60*1000
-    const uploaded=resume?saved.uploaded||{}:{}
+    const {uploaded,reserved}=imageXBatch(resume?saved.uploaded:null,'73owjymdk6')
     const startedAt=resume?saved.startedAt:Date.now()
     checkpoint={uploaded,startedAt}
     // Signed URLs are only reusable within this dispatch, unlike object IDs.
@@ -95,7 +102,7 @@ export async function distributeJuejin({taskId,title,markdown,images,cover,cover
         const digest=Array.from(new Uint8Array(hash)).join(',')
         if(!imageXObject(uploaded[digest],'73owjymdk6')){
           report(progress,'上传图片 '+position)
-          uploaded[digest]=await upload(source,session,(label='重新申请图片地址')=>report(progress,label+' '+position))
+          uploaded[digest]=await upload(source,session,reserved,(label='重新申请图片地址')=>report(progress,label+' '+position))
           await chrome.storage.local.set({[key]:checkpoint})
         }else report(progress,'复用已上传图片 '+position)
         const uri=uploaded[digest]
@@ -119,8 +126,7 @@ export async function distributeJuejin({taskId,title,markdown,images,cover,cover
       resolved.set(uri,await pictureUrl(uuid,uri,()=>report(80,'等待更新图片链接')))
     }
   }
-  const current=await juejin('核对账号','/user_api/v1/user/get')
-  if(String(current.user_id)!==String(user.user_id))throw new Error('掘金账号已切换，请确认后重试')
+  if(await readAccount('核对账号')!==account)throw new Error('掘金账号已切换，请确认后重试')
   for(const [marker,uri] of objects){
     const url=resolved.get(uri)
     if(!mediaLinkReady(new URL(url)))throw Error('掘金图片链接已过期，请重试此平台')

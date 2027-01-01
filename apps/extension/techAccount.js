@@ -4,8 +4,16 @@ export function techAccount(platform,body){
   if(!body||typeof body!=='object')return {state:'unknown'}
   // A server may return a JSON error and a cached identity together.
   // Do not infer a signed-in account from that stale identity.
-  const codes=[body.Code,body.errorCode,body.code,body.statusCode].map(String)
+  const codes=[body.Code,body.errorCode,body.code,body.statusCode,body.status_code,body.err_no,body.errno].map(value=>String(value).trim())
   if(codes.some(code=>['403','429','451'].includes(code)))return {state:'blocked'}
+  // These APIs use a business code inside HTTP 200. A precise account
+  // error is meaningful there, unlike a 5xx gateway or generic login hint.
+  if(codes.includes('500')&&!codes.some(code=>/^5\d\d$/.test(code)&&code!=='500')){
+    if(platform==='aistudio'&&String(body.errorCode)==='500'&&body.errorMsg==='用户不存在')return {state:'out'}
+    if([body.Message,body.errorMsg,body.message,body.msg].some(v=>typeof v==='string'&&
+      /^(?:登录|会话|授权)(?:状态|信息)?已?(?:过期|失效)[。.]?$/.test(v.trim())))return {state:'expired'}
+  }
+  if(codes.some(code=>/^5\d\d$/.test(code)))return {state:'unknown'}
   if(codes.includes('401')||codes.includes('10010101003')||[body.Message,body.errorMsg,body.message].some(value=>
     typeof value==='string'&&/^(?:用户不存在|未登录|请先登录|user not logged in|unauthorized)$/i.test(value)))return {state:'out'}
   if(body.success===false||body.error||body.errors?.length||codes.some(code=>/^[45]\d\d$/.test(code)))return {state:'unknown'}
@@ -23,7 +31,7 @@ export function techAccount(platform,body){
   }
   function valid(value){
     return typeof value==='number'?Number.isSafeInteger(value)&&value>0:
-      typeof value==='string'&&/^[\w.-]{1,128}$/.test(value)&&!/^(?:0+|-1|null|undefined|false)$/i.test(value)
+      typeof value==='string'&&/^[\w.-]{1,128}$/.test(value)&&!/^(?:0+|-\d+|null|undefined|true|false|guest|anonymous|nan|infinity)$/i.test(value)
   }
   const id=ids.find(valid)
   return id?{state:'in',owner:String(id)}:{state:'unknown'}
@@ -50,10 +58,21 @@ export async function readTechAccount(site){
           (/^[1-9]\d{0,23}$/.test(context.source)?context.source:null):value):
       await res.json()
     const hint=[body.Message,body.message,body.errorMsg,body.msg].filter(v=>typeof v==='string').join(' ')
-    const codes=[body.Code,body.errorCode,body.code,body.statusCode].map(String)
+    const codes=[body.Code,body.errorCode,body.code,body.statusCode,body.status_code,body.err_no,body.errno].map(value=>String(value).trim())
     if(codes.includes('429')||/请求过于频繁|操作频繁|too many requests/i.test(hint))return {failed:true,status:429}
     if(codes.includes('403')||codes.includes('451')||/访问受限|人机验证|安全验证|captcha|access denied/i.test(hint))
       return {failed:true,status:403}
+    // Same HTTP-200 account errors as techAccount. No profile details or
+    // server error text need to be sent back from this isolated page.
+    const unavailable=codes.find(code=>/^5\d\d$/.test(code)&&code!=='500')
+    if(unavailable)return {failed:true,status:Number(unavailable)}
+    if(codes.includes('500')){
+      if(site.origin==='https://aistudio.baidu.com'&&String(body.errorCode)==='500'&&body.errorMsg==='用户不存在')
+        return {failed:true,status:401}
+      if([body.Message,body.errorMsg,body.message,body.msg].some(v=>typeof v==='string'&&
+        /^(?:登录|会话|授权)(?:状态|信息)?已?(?:过期|失效)[。.]?$/.test(v.trim())))return {failed:true,status:401,expired:true}
+      return {failed:true,status:500}
+    }
     if(/(?:登录|会话|授权).{0,5}(?:过期|失效)|请重新登录|(?:session|login) (?:has )?expired/i.test(hint))
       return {failed:true,status:401,expired:true}
     if(codes.includes('401')||codes.includes('10010101003')||/未登[录陆]|请先登[录陆]|not logged in|login required|unauthorized|用户不存在/i.test(hint))

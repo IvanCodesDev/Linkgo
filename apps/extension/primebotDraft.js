@@ -1,6 +1,6 @@
-import {withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
-import {uploadCache} from './uploadCache.js'
+import {checkedArticleUploads,uploadCache} from './uploadCache.js'
 
 const origin='https://dev.primebot.com'
 const writer=origin+'/submit/article?source=learn'
@@ -10,59 +10,112 @@ const uncertain='启元未确认保存结果，请先核对平台草稿箱'
 // member requests in that page and return only media and draft receipts.
 export async function primebotEditor(action, payload) {
   const login='请登录启元机器人开发者社区后继续分发'
+  const switched='启元账号已切换，请确认后重试'
+  const identifier=value=>{
+    if(Number.isSafeInteger(value)&&value>0)return String(value)
+    return typeof value==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(value)&&!/^(?:0+|undefined|null|false|true)$/i.test(value)?value:''
+  }
+  const account=()=>identifier(window.__QIYUAN_USER__?.userId)
+  const template=html=>{
+    const el=document.createElement('template')
+    el.innerHTML=html
+    return el.content
+  }
+  function assetUrl(value){
+    if(typeof value!=='string'||!/^(?:https:\/\/|\/)/i.test(value.trim()))return
+    let url
+    try{url=new URL(value,location.origin)}catch{return}
+    if(url.protocol!=='https:'||url.username||url.password||url.pathname==='/')return
+    return url
+  }
+  // Retain a single digest, never a signed CDN URL or article body. A
+  // refreshed signature must not invalidate the same ordered objects.
+  async function mediaProof(root,cover){
+    const key=(raw,label)=>{
+      const url=assetUrl(raw)
+      if(!url)throw Error(label+'地址未确认')
+      url.hash=''
+      for(const name of [...url.searchParams.keys()]){
+        if(/^(?:x-(?:oss|amz)-.+|signature|expires|sign|token|auth_key)$/i.test(name))url.searchParams.delete(name)
+      }
+      return url.href
+    }
+    const keys=Array.from(root?.querySelectorAll('img')??[],(img,i)=>key(img.getAttribute('src'),'正文第 '+(i+1)+' 张图片'))
+    if(!keys.length&&!cover)return
+    const ordered=JSON.stringify([keys,cover?key(cover,'封面'):''])
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(ordered))
+    return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')
+  }
   let writing=false
   try {
     if (location.origin!=='https://dev.primebot.com' || location.pathname!=='/submit/article' || new URLSearchParams(location.search).has('edit'))
       throw new Error('启元投稿页未就绪')
     const api=window.__QIYUAN_API__
     if (typeof api!=='function') throw new Error('启元投稿页未就绪')
-    if (!window.__QIYUAN_USER__?.userId) throw new Error(login)
+    const owner=account()
+    if(!owner){
+      if(window.__QIYUAN_USER__?.userId)throw Error('启元未能确认账号编号')
+      throw new Error(login)
+    }
+    const sameAccount=()=>{
+      if(account()!==owner||payload?.account&&owner!==payload.account)throw Error(switched)
+    }
     async function request(path,options) {
+      sameAccount()
       const result=await api(path,{...options,retry:0,timeout:45000})
-      if (Number(result?.code)===401) throw new Error(login)
-      if (result?.code!==200) throw new Error('启元社区：'+String(result?.msg||'请求未成功').slice(0,120))
+      if(!writing)sameAccount()
+      if ([401,'401'].includes(result?.code)&&!result?.data?.contentId) throw new Error(login)
+      if (![200,'200'].includes(result?.code)||result.success===false||result.error) throw new Error('启元社区：'+String(result?.msg||'请求未成功').slice(0,120))
       return result
     }
     const collection='/api/member/learn/contents'
-    if (action==='session') return {ready:true,account:String(window.__QIYUAN_USER__.userId)}
+    if (action==='session') return {ready:true,account:owner}
     if (action==='verify') {
-      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(payload.id)) throw new Error('草稿编号无效')
+      if (!identifier(payload.id)||typeof payload.id!=='string') throw new Error('草稿编号无效')
       const {data}=await request(collection+'/'+payload.id)
-      if (String(data?.contentId)!==payload.id || data.title!==payload.title) throw new Error('稿件编号或标题不匹配')
-      if (![data.auditStatus,data.publishStatus].includes('draft'))
-        throw new Error('平台未确认草稿状态（'+String(data.auditStatus??data.publishStatus??'无状态')+'）')
-      const template=html=>{
-        const el=document.createElement('template')
-        el.innerHTML=html
-        return el.content
-      }
+      if (identifier(data?.contentId)!==payload.id || data.title!==payload.title) throw new Error('稿件编号或标题不匹配')
+      if ((data.publishStatus??data.auditStatus)!=='draft')
+        throw new Error('平台未确认草稿状态（'+String(data.publishStatus??data.auditStatus??'无状态')+'）')
+      if (typeof data.body!=='string'||!data.body.trim())throw Error('未读到草稿正文')
       const expected=template(payload.html),actual=template(data.body||'')
       // Community sanitization can change HTML serialization and remove
       // highlighting spans. Check text, block structure, links and media in order.
-      const shape=root=>Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,ul,ol,li,pre,blockquote,table,tr,th,td,img,br,hr,a,strong,em'),el=>
-        [el.tagName,el.tagName==='A'?el.getAttribute('href'):el.tagName==='IMG'?el.getAttribute('alt')||'':''])
+      const shape=root=>{
+        let offset=0
+        const list=[],walk=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT)
+        for(let el=walk.nextNode();el;el=walk.nextNode()){
+          if(el.nodeType===3){offset+=el.data.replace(/\r\n?/g,'\n').length;continue}
+          if(!el.matches('h1,h2,h3,h4,h5,h6,p,ul,ol,li,pre,blockquote,table,tr,th,td,img,br,hr,a,strong,em'))continue
+          list.push([el.tagName,el.tagName==='A'?el.getAttribute('href'):el.tagName==='IMG'?el.getAttribute('alt')||'':'',
+            el.tagName==='IMG'||el.tagName==='A'?offset:null])
+        }
+        return list
+      }
       const text=root=>root.textContent.replace(/\r\n?/g,'\n').trim()
       if (text(expected)!==text(actual)) throw new Error('正文文字未完整保存')
       const before=shape(expected),after=shape(actual)
       if (JSON.stringify(before)!==JSON.stringify(after)) {
-        const ix=before.findIndex((tag,i)=>JSON.stringify(tag)!==JSON.stringify(after[i]))
+        const diff=before.findIndex((tag,i)=>JSON.stringify(tag)!==JSON.stringify(after[i]))
+        const ix=diff<0?before.length:diff
         throw new Error('正文排版未完整保存（'+before.slice(ix,ix+6).map(t=>t[0]).join('、')+' → '+after.slice(ix,ix+6).map(t=>t[0]).join('、')+'）')
       }
-      const originals=Array.from(expected.querySelectorAll('img'))
-      for (const [i,img] of Array.from(actual.querySelectorAll('img')).entries()) {
-        const src=img.getAttribute('src')||'',before=originals[i]?.getAttribute('src')
-        if (!src || !/^https:\/\//.test(new URL(src,location.origin).href) || src.startsWith('linkgoasset') ||
-            (!payload.recovery && new URL(src,location.origin).href!==new URL(before,location.origin).href)) throw new Error('正文图片地址未确认')
-      }
-      if (!!data.coverUrl!==!!payload.cover || (!payload.recovery && payload.cover && new URL(data.coverUrl,location.origin).href!==payload.cover))
-        throw new Error('封面未完整保存')
+      if (!!data.coverUrl!==!!payload.cover) throw new Error('封面未完整保存')
+      const observed=await mediaProof(actual,data.coverUrl)
+      const submitted=payload.recovery?payload.mediaDigest:await mediaProof(expected,payload.cover)
+      if((submitted||!payload.recovery)&&submitted!==observed)throw Error('正文配图或封面与原稿不符')
+      sameAccount()
       const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
       const mismatch=payload.excerpt&&compact(data.summary)!==compact(payload.excerpt)
       return {verified:true,...(mismatch?{excerptMismatch:true}:{})}
     }
     if (action==='upload') {
-      if (!payload.data.startsWith('data:image/')) throw new Error('启元图片格式无效')
-      const blob=await (await fetch(payload.data)).blob()
+      // A strict connect-src policy may prevent even a local data: fetch.
+      const header=/^data:(image\/(?:jpeg|png|gif|webp));base64,/i.exec(payload.data)
+      if (!header) throw new Error('启元图片格式无效')
+      const encoded=payload.data.slice(header[0].length)
+      const bytes=typeof Uint8Array.fromBase64==='function'?Uint8Array.fromBase64(encoded):
+        Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0))
+      const blob=new Blob([bytes],{type:header[1]})
       if (!blob.size) throw new Error('启元图片为空')
       if (payload.cover && blob.size>3*1024*1024) throw new Error('启元学堂的封面不能超过 3 MB')
       const form=new FormData()
@@ -71,8 +124,8 @@ export async function primebotEditor(action, payload) {
       const result=await request('/api/member/learn/upload/'+kind,{method:'POST',body:form})
       const asset=result.data||result
       if (typeof asset.url!=='string' || !asset.url.trim()) throw new Error('启元未返回上传图片的地址')
-      const url=new URL(asset.url,location.origin)
-      if (url.protocol!=='https:' || url.username || url.password) throw new Error('启元返回的图片地址无效')
+      const url=assetUrl(asset.url)
+      if (!url) throw new Error('启元返回的图片地址无效')
       let {width,height}=asset
       if (payload.cover && !(width>0 && height>0)) {
         const bitmap=await createImageBitmap(blob)
@@ -84,15 +137,17 @@ export async function primebotEditor(action, payload) {
     }
     if (action!=='save') throw new Error('不支持的启元草稿操作')
     const cover=payload.cover
+    const mediaDigest=await mediaProof(/<img\b/i.test(payload.html)?template(payload.html):null,cover?.url)
+    sameAccount()
     writing=true
     const created=await request(collection,{method:'POST',body:{
       type:'article',publishStatus:'draft',title:payload.title,body:payload.html,
       ...(payload.excerpt?{summary:payload.excerpt}:{}),coverUrl:cover?.url||'',coverWidth:cover?.width,coverHeight:cover?.height,
       tagSlugs:[],robotModel:'通用'
     }})
-    const id=String(created.data?.contentId??'')
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('缺少草稿编号')
-    return {id}
+    const id=identifier(created.data?.contentId)
+    if (!id) throw new Error('缺少草稿编号')
+    return {id,...(mediaDigest?{mediaDigest}:{})}
   } catch (error) {
     if (error.message===login || error.statusCode===401 || error.response?.status===401) return {error:login}
     const message=error instanceof Error && !error.response ? error.message : '社区请求未完成'
@@ -103,49 +158,79 @@ export async function primebotEditor(action, payload) {
 export async function primebotDraft(message,report,checkpoint) {
   const title=message.title.trim()
   if (!title || Array.from(title).length>80) throw new Error('启元学堂标题需为 1 至 80 个字')
-  return withDraftTab(writer,async tab=>{
+  let pinned,owner
+  const work=async tab=>{
     async function run(action,payload=null) {
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:primebotEditor,args:[action,payload]})
-        .catch(()=>{throw new Error(action==='save'?uncertain:'启元投稿页连接已中断')})
+      const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',func:primebotEditor,args:[action,payload]},
+        action==='session'?10000:65000,'启元投稿页未响应').catch(error=>{
+          if(action==='save')throw new Error(uncertain)
+          if(error.pageTimeout)throw error
+          throw new Error('启元投稿页连接已中断')
+        })
       if (!frame?.result) throw new Error(action==='save'?uncertain:'启元投稿页未响应')
       if (frame.result.error) throw new Error(frame.result.error)
       return frame.result
     }
     report(34,'检查启元学堂登录状态')
-    let ready
+    let ready,guests=0
     for (let i=0;i<100;i++) {
       await new Promise(resolve=>setTimeout(resolve,300))
       const page=await chrome.tabs.get(tab.id)
-      if (page.status!=='complete' || page.url!==writer) continue
+      if (page.url!==writer||!await draftDocumentReady(tab.id,page,origin)){guests=0;continue}
       try {ready=await run('session');break} catch(error) {
+        if(error.message.startsWith('请登录启元')&&++guests<9)continue
         if (error.message!=='启元投稿页未就绪') throw error
+        guests=0
       }
     }
-    if (!ready) throw new Error('启元投稿页未就绪')
+    if (!ready?.ready||!ready.account) throw new Error('启元投稿页未就绪')
+    if(owner&&owner!==ready.account)throw Error('启元账号已切换，请切回原账号后重试')
+    owner=ready.account
+    if(pinned)return check(pinned)
     let html=message.html,cover
     const images=message.verifyOnly?[]:message.images||[]
     const cache=await uploadCache('primebot',message.taskId,ready.account,message.verifyOnly)
+    const upload=checkedArticleUploads(cache,'启元',images.length)
     for (const [i,{marker,source}] of images.entries()) {
       const isCover=marker===message.cover
       if (!isCover && !html.includes(marker)) throw new Error('启元稿件缺少图片位置')
       report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       const data=await imageData(source,{portable:true,maxBytes:isCover?3*1024*1024:undefined})
-      const image=await cache.use(data,()=>run('upload',{marker,data,cover:isCover}),isCover?'cover':'body')
+      const image=await upload(data,i+1,()=>run('upload',{marker,data,cover:isCover,account:ready.account}),isCover?'cover':'body')
       html=html.replaceAll('src="'+marker+'"',()=> 'src="'+image.url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"')
       if (isCover) cover=image
     }
+    if (!message.verifyOnly&&/linkgoasset[0-9a-f]{32}/.test(html))throw Error('启元稿件还有未上传的图片，请检查原图')
     if (message.cover && !cover && !message.verifyOnly) throw new Error('启元未收到文章封面')
     if(!message.verifyOnly&&ready.account&&(await run('session')).account!==ready.account)throw new Error('启元账号已切换，请确认后重试')
     report(92,message.verifyOnly?'核对启元学堂草稿':'保存启元学堂草稿')
-    const id=message.verifyOnly?message.receiptId:(await run('save',{title,html,excerpt:message.excerpt,cover:cover||null})).id
-    if(!message.verifyOnly)await checkpoint?.(id)
+    const {id,mediaDigest}=message.verifyOnly?{id:message.receiptId,mediaDigest:message.mediaDigest}:
+      await run('save',{title,html,excerpt:message.excerpt,cover:cover||null,account:ready.account})
+    if(!message.verifyOnly)await checkpoint?.(id,undefined,mediaDigest)
     await cache.clear().catch(()=>{})
-    let check
-    try {
-      check=await run('verify',{title,html,id,excerpt:message.excerpt,cover:cover?.url||message.cover||'',recovery:!!message.verifyOnly})
-    } catch(error) {
-      throw Object.assign(new Error(uncertain+'。草稿编号 '+id+'。'+error.message),{receiptId:id})
+    pinned={title,html,id,mediaDigest,account:ready.account,excerpt:message.excerpt,
+      cover:cover?.url||message.cover||'',recovery:!!message.verifyOnly}
+    return check(pinned)
+
+    async function check(proof){
+      try{
+        const checked=await run('verify',proof)
+        if(checked.verified!==true)throw Error('未读到完整的草稿内容')
+        return {url:writer+'&edit='+proof.id,...(checked.excerptMismatch?{excerptMismatch:true}:{}),...(message.cover?{coverPlacement:'native'}:{})}
+      }catch(error){
+        if(error.pageTimeout)throw error
+        throw Object.assign(Error(uncertain+'。草稿编号 '+proof.id+'。'+error.message),{receiptId:proof.id})
+      }
     }
-    return {url:writer+'&edit='+id,...(check?.excerptMismatch?{excerptMismatch:true}:{}),...(message.cover?{coverPlacement:'native'}:{})}
-  })
+  }
+  try{return await withDraftTab(writer,work)}
+  catch(error){
+    if(!pinned||!error.pageTimeout)throw error
+    report(95,'重新载入启元学堂并核对原稿')
+    try{return await withDraftTab(writer,work)}
+    catch(retry){
+      if(!retry.pageTimeout)throw retry
+      throw Object.assign(Error(uncertain+'。草稿编号 '+pinned.id+'，核对页面未响应'),{receiptId:pinned.id})
+    }
+  }
 }

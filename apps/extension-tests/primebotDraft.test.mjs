@@ -28,7 +28,10 @@ test('creates a new article draft with its native cover and no tags',async t=>{
     assert.deepEqual(body.tagSlugs,[])
     return {code:200,data:{contentId:'a123'}}
   })
-  assert.deepEqual(await primebotEditor('save',{title:'验收',html,excerpt:'独立简介',cover:{url:'https://example.com/cover.png',width:320,height:160}}),{id:'a123'})
+  const receipt=await primebotEditor('save',{title:'验收',html,excerpt:'独立简介',cover:{url:'https://example.com/cover.png',width:320,height:160}})
+  assert.equal(receipt.id,'a123')
+  assert.match(receipt.mediaDigest,/^[0-9a-f]{64}$/)
+  assert.doesNotMatch(JSON.stringify(receipt),/example\.com|cover\.png/)
   assert.equal(requests,1)
 })
 test('missing draft receipt is uncertain and does not trigger another post',async t=>{

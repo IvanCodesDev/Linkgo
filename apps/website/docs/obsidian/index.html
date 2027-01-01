@@ -12,7 +12,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
     <h1>Obsidian 使用指南</h1>
-    <p>LinkGo <span data-extension-version>1.1.1 Beta</span> · 要在 Obsidian 桌面版里直接发送当前笔记，请先为使用的仓库安装插件。只想<a href="#obsidian-import">导入本地笔记</a>或<a href="#obsidian-delivery">把文章保存到仓库</a>，可以跳过安装。</p>
+    <p>LinkGo <span data-extension-version>1.2.0 Beta</span> · 要在 Obsidian 桌面版里直接发送当前笔记，请先为使用的仓库安装插件。只想<a href="#obsidian-import">导入本地笔记</a>或<a href="#obsidian-delivery">把文章保存到仓库</a>，可以跳过安装。</p>
     <h2 id="obsidian-plugin">安装 Obsidian 桌面插件</h2>
     <ol>
       <li><strong>找到插件文件夹</strong><span>按<a href="../../install/#studio">安装说明</a>解压 LinkGo 内测包，打开 <code>apps/obsidian/</code>，复制整个 <code>linkgo</code> 文件夹。单独下载的浏览器扩展包不含这个插件。</span></li>
@@ -186,7 +186,8 @@
     </ol>
     <p>笔记保存在 <code>LinkGo/</code> 目录中，配图和附件在 <code>LinkGo/assets/</code> 下按任务分开存放。标题、简介和封面路径保存在笔记属性中，封面不会自动显示为正文首图。迁移时请保留笔记与附件的相对位置。</p>
     <p><strong>导回编辑器</strong>　点「导入」里的「选择文件夹」，选中整个 <code>LinkGo</code> 目录，也可以直接导入保留这个目录的 ZIP。有多篇笔记时选择其中一篇。保留原有笔记属性和素材路径，编辑器会还原标题、简介、封面、正文图片和文中引用的附件。导入前可在预览里核对图片和附件数量。</p>
-    <p><strong>下次保存时</strong>　浏览器会记住上次选择的仓库。权限失效时，点「允许写入」重新授权。要换位置，点「更换仓库」。点「忘记仓库」只清除 LinkGo 记住的保存位置，已写入的文件会保留。</p>
+    <p><strong>更换仓库</strong>　浏览器会记住上次选择的仓库。权限失效时，点「允许写入」重新授权。如果新目录缺少 <code>.obsidian</code>，请重新选择仓库根目录。想继续写到原来的位置，核对目录名后点「使用原仓库」。点「忘记仓库」会清除保存位置，已写入的文件会保留。</p>
+    <p><strong>写入中断</strong>　检查仓库权限和磁盘空间，等同步完成后，在原任务中点「重试此平台」。LinkGo 会沿用原文件名，只补写缺失的文件。若笔记或附件已被改动，请保留你的修改，核对后从编辑器重新分发为新笔记。同名笔记会自动编号。</p>
   </main>
 </body>
 </html>

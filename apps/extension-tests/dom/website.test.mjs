@@ -195,9 +195,17 @@ test('public platform list, home links and studio match actual extension capabil
   const doc=catalog(t)
   const home=new JSDOM(site('index.html'),{url:'https://example.org/'})
   t.after(()=>home.window.close())
-  assert.deepEqual(capabilities.loginChecks.sort(),['aliyun','juejin','xiaohongshu'])
+  // The Aliyun and Xiaohongshu writers check the first-party session.
+  // No extension-origin guest response should interrupt these deliveries.
+  assert.deepEqual(capabilities.loginChecks,['juejin'])
+  for(const id of ['aliyun','xiaohongshu','volcengine'])assert.ok(capabilities.reviewPlatforms.includes(id))
   const sender={origin:'http://127.0.0.1:5176',frameId:0}
-  const responses=[new Response(null,{status:401}),new Response(null,{status:403}),Response.json({code:'40001'})]
+  assert.equal(capabilities.cachedPictures,undefined)
+  for(const type of ['deliveryStart','wechatStart']){
+    const result=await new Promise(resolve=>receive({type,images:[{cachedHash:'a'.repeat(64),source:''}]},sender,resolve))
+    assert.match(result.error,/内置编辑器/)
+  }
+  const responses=[new Response(null,{status:401}),new Response(null,{status:403}),Response.json({err_no:503,err_msg:'请重新登录'})]
   const reads=[]
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     reads.push(url)
@@ -205,13 +213,15 @@ test('public platform list, home links and studio match actual extension capabil
     return responses.shift()
   })
   const check=platform=>new Promise(resolve=>receive({type:'checkLogin',platform},sender,resolve))
-  for(const [id,required] of [['juejin',true],['xiaohongshu',false],['aliyun',true],['volcengine',false],['unknown',false]]){
+  for(const [id,required] of [['juejin',true],['xiaohongshu',false],['aliyun',false],['volcengine',false],['unknown',false],
+    ['juejin',false],['juejin',false]]){
     assert.deepEqual(await check(id),{loginRequired:required})
   }
   for(const other of [{...sender,frameId:1},{...sender,origin:'http://127.0.0.1:5173'}]){
     assert.equal(receive({type:'checkLogin',platform:'juejin'},other,()=>assert.fail('wrong origin')),undefined)
   }
   assert.equal(reads.length,3)
+  assert.ok(reads.every(url=>url==='https://api.juejin.cn/user_api/v1/user/get'))
   assert.deepEqual(capabilities.accountPlatforms.slice().sort(),Object.keys(targets).filter(id=>id!=='obsidian').sort())
   responses.push(Response.json({data:{user_id:'889988',name:'private'}}))
   const probe={type:'accountStatus',platform:'juejin'}
@@ -254,7 +264,7 @@ test('beta version matches the editor, dependency lock, release badge and upgrad
   assert.equal(extensionLabel('1.0'),'1.0')
 })
 
-test('release pages share one display name and group earlier releases without patch numbers',t=>{
+test('release pages share the current version and link to archived builds separately',t=>{
   const manifest=JSON.parse(file('extension/manifest.json'))
   const history=guidePage(t,'changelog/')
   const home=new JSDOM(site('index.html'))
@@ -264,14 +274,33 @@ test('release pages share one display name and group earlier releases without pa
     assert.deepEqual([...doc.querySelectorAll('[data-extension-version]')].map(el=>el.textContent),[manifest.version_name??manifest.version])
     assert.doesNotMatch(doc.body.textContent,/\b0\.\d+\.\d+\b/)
   }
-  assert.equal(history.querySelectorAll('main > h2').length,2)
-  assert.equal(history.querySelectorAll('main > ul:last-of-type > li').length,3)
+  assert.ok(history.getElementById('history'))
+  for(const path of ['','install/','docs/']){
+    const page=path?guidePage(t,path):home.window.document
+    assert.ok(page.querySelector('a[href$="changelog/#history"]'),path)
+  }
+  const versions=[...history.querySelectorAll('main > .release-entry')]
+  assert.deepEqual(versions.map(h=>h.id),['v1.1.1-beta','v1.1-beta','v1.0-beta'])
+  for(const heading of versions){
+    const version=heading.id.slice(1,-5)
+    assert.equal(heading.textContent,version+' Beta')
+    const [notes,zip]=heading.nextElementSibling.querySelectorAll('a')
+    assert.ok(history.querySelector('.guide-toc a[href="#'+heading.id+'"]'))
+    const base='https://github.com/IvanCodesDev/Linkgo/'
+    if(version==='1.1'){
+      assert.match(notes.pathname,/\/commit\/[a-f0-9]{40}$/)
+      assert.equal(zip.href,base+'raw/'+notes.pathname.split('/').at(-1)+'/apps/website/downloads/linkgo-extension.zip')
+    }else{
+      assert.equal(notes.href,base+'releases/tag/'+heading.id)
+      assert.equal(zip.href,base+'releases/download/'+heading.id+'/linkgo-extension.zip')
+    }
+  }
 })
 
 test('beta feature navigation covers the six topics and separates import sources from destinations',t=>{
   const history=guidePage(t,'changelog/')
   const topics=['import','editor','settings','destinations','delivery','library']
-  assert.deepEqual([...history.querySelectorAll('.guide-toc .subchapter')].map(a=>a.hash),topics.map(id=>'#'+id))
+  assert.deepEqual([...history.querySelectorAll('.guide-toc .subchapter')].map(a=>a.hash).filter(hash=>!hash.startsWith('#v')),topics.map(id=>'#'+id))
   for(const id of topics)assert.equal(history.getElementById(id)?.tagName,'H3')
   const platforms=catalog(t)
   const list=history.querySelector('#destinations + ul').textContent
@@ -313,7 +342,8 @@ test('beta guide search links to startup, export and release notes by section',a
     ['仓库根目录','docs/obsidian/','obsidian-delivery'],
     ['FIGCAPTION','docs/distribution/','zhihu'],
     ['分发、核对与重试','changelog/','delivery'],
-    ['稿件管理','changelog/','早期版本回顾']
+    ['稿件管理','changelog/','v1.0-beta'],
+    ['1.1.1 Beta','changelog/','v1.1.1-beta']
   ]){
     input.value=query
     input.dispatchEvent(new win.Event('input'))

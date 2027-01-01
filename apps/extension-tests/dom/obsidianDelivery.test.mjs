@@ -16,7 +16,7 @@ after(()=>{hooks.deregister();dom.window.close()})
 for(const key of ['window','document','location','CustomEvent','Node','NodeFilter','HTMLElement','Element','DOMParser'])globalThis[key]=dom.window[key]
 globalThis.IDBKeyRange=IDBKeyRange
 const {chooseVault,vaultLocation,forgetVault,lastVault,vaultRecord}=await import('../../studio/src/obsidianVault.ts')
-const {saveObsidian}=await import('../../studio/src/obsidianDraft.ts')
+const {releaseObsidianPlan,saveObsidian}=await import('../../studio/src/obsidianDraft.ts')
 const {checkedObsidianLink}=await import('../../studio/src/obsidianLink.ts')
 const {inspectFolderMarkdown}=await import('../../studio/src/obsidianImport.ts')
 const {saveTask,readTasks,preparingDelivery}=await import('../../studio/src/tasks.ts')
@@ -49,11 +49,13 @@ async function setup(t){
       const file=join(this.path,name)
       if(create)await writeFile(file,'',{flag:'wx'})
       else if(!await stat(file).catch(()=>false))throw new DOMException('missing','NotFoundError')
+      let staged
       return {path:file,isSameEntry:async other=>other.path===file,getFile:async()=>new File([await readFile(file)],name),createWritable:async()=>({
         write:async blob=>{
           if(permission.writeFailure)throw Error('磁盘空间不足')
-          await writeFile(file,new Uint8Array(await blob.arrayBuffer()))
-        },close:async()=>{},abort:async()=>{}
+          staged=new Uint8Array(await blob.arrayBuffer())
+          await permission.staged?.(file)
+        },close:async()=>{await writeFile(file,staged);await permission.closed?.(file)},abort:async()=>{staged=undefined}
       })}
     }
   }
@@ -131,6 +133,141 @@ test('Obsidian writes editable pipe tables before localizing pictures, preservin
   assert.equal(await readFile(join(dir,'assets/compact/file-1.png'),'utf8'),'ABC')
   assert.ok(article.markdown.startsWith(grid))
 })
+for(const change of ['note','second image']){
+  test('Obsidian checks an existing '+change+' before restoring any missing attachments',async t=>{
+    const {article,dir}=await setup(t)
+    article.markdown+='\n\n![原图](data:image/png;base64,QUJD)'
+    article.cover='data:image/png;base64,REVG'
+    const save=()=>saveObsidian(article,'prior-draft',()=>{})
+    const link=await save()
+    const note=join(dir,'路况 _1.md')
+    const folder=join(dir,'assets/prior-draft')
+    const media=await readdir(folder)
+    assert.equal(media.length,2)
+    const first=join(folder,'file-1.png'),other=change==='note'?note:join(folder,'cover.png')
+    const original=await readFile(other)
+    await rm(first)
+    await writeFile(other,'人工编辑')
+    await assert.rejects(save(),/目标文件已变化/)
+    await assert.rejects(stat(first),{code:'ENOENT'})
+    assert.equal(await readFile(other,'utf8'),'人工编辑')
+    await writeFile(other,original)
+    assert.equal(await save(),link)
+    assert.equal(await readFile(first,'utf8'),'ABC')
+  })
+}
+
+for(const change of ['vault','permission','image tampering','image deletion']){
+  test('Obsidian prevents publishing a broken note when detecting '+change+' after attachment write',async t=>{
+    const {article,dir,permission}=await setup(t)
+    article.markdown+='\n\n![原图](data:image/png;base64,QUJD)'
+    article.cover='data:image/png;base64,REVG'
+    const save=()=>saveObsidian(article,'midway',()=>{})
+    const original=await lastVault()
+    let first,n=0
+    permission.closed=async file=>{
+      if(++n===1){
+        first=file
+        if(change==='vault')await forgetVault()
+        if(change==='permission')permission.value='denied'
+      }
+      if(n===2&&change==='image tampering')await writeFile(first,'GHI')
+      if(n===2&&change==='image deletion')await rm(first)
+    }
+    await assert.rejects(save(),/已更改|已切换|权限|已变化|附件/)
+    assert.deepEqual(await readdir(dir),['assets'])
+    if(['vault','permission'].includes(change))assert.equal(n,1)
+    if(change==='image tampering'){
+      assert.equal(await readFile(first,'utf8'),'GHI')
+      await writeFile(first,'ABC')
+    }
+    permission.closed=undefined
+    permission.value='granted'
+    await vaultRecord('current',original)
+    assert.ok((await save()).startsWith('obsidian://open?'))
+    assert.equal(await readFile(first,'utf8'),'ABC')
+    assert.equal(await readFile(join(dir,'assets/midway/cover.png'),'utf8'),'DEF')
+    assert.equal((await readdir(dir)).filter(file=>file.endsWith('.md')).length,1)
+  })
+}
+
+for(const at of ['staged','closed']){
+  test('Obsidian checks attachment availability when the note is '+at+' and reuses it on retry',async t=>{
+    const {article,dir,permission}=await setup(t)
+    article.cover='data:image/png;base64,QUJD'
+    const save=()=>saveObsidian(article,'moved',()=>{})
+    const cover=join(dir,'assets/moved/cover.png')
+    let writes=0
+    permission[at]=async file=>{
+      if(file.endsWith('.md'))await rm(cover)
+    }
+    await assert.rejects(save(),/附件/)
+    const notes=()=>readdir(dir).then(names=>names.filter(n=>n.endsWith('.md')))
+    assert.deepEqual(await notes(),at==='closed'?['路况 _1.md']:[])
+    permission.staged=undefined
+    permission.closed=file=>{if(file.endsWith('.md'))writes++}
+    await save()
+    assert.equal(writes,at==='closed'?0:1)
+    assert.deepEqual(await notes(),['路况 _1.md'])
+    assert.equal(await readFile(cover,'utf8'),'ABC')
+  })
+}
+
+test('Obsidian does not leave a partial attachment set on a new task with a conflicting file',async t=>{
+  const {article,dir}=await setup(t)
+  article.markdown+='\n\n![原图](data:image/png;base64,QUJD)'
+  article.cover='data:image/png;base64,REVG'
+  const folder=join(dir,'assets/occupied')
+  await mkdir(folder,{recursive:true})
+  await writeFile(join(folder,'cover.png'),'原文件')
+  await assert.rejects(saveObsidian(article,'occupied',()=>{}),/目标文件已变化/)
+  assert.deepEqual(await readdir(folder),['cover.png'])
+  assert.equal(await readFile(join(folder,'cover.png'),'utf8'),'原文件')
+  assert.deepEqual(await readdir(dir),['assets'])
+})
+
+test('a second task cannot occupy the name reserved by an interrupted Obsidian write',async t=>{
+  const {article,dir,permission}=await setup(t)
+  permission.writeFailure=true
+  await assert.rejects(saveObsidian(article,'earlier',()=>{}),/磁盘空间不足/)
+  permission.writeFailure=false
+  await saveObsidian({...article,markdown:'第二篇'},'later',()=>{})
+  assert.deepEqual(await readdir(dir),['路况 _1 (2).md'])
+  await saveObsidian(article,'earlier',()=>{})
+  assert.match(await readFile(join(dir,'路况 _1.md'),'utf8'),/路口/)
+  assert.match(await readFile(join(dir,'路况 _1 (2).md'),'utf8'),/第二篇/)
+})
+
+test('Obsidian reservations follow normalized filenames and stay scoped to one vault',async t=>{
+  const {article,dir}=await setup(t)
+  article.title='CAFÉ'
+  const account=article.destinations.obsidian.account
+  await vaultRecord('note:'+account+':pending',{name:'cafe\u0301.md'})
+  await vaultRecord('note:other:pending',{name:'CAFÉ (2).md'})
+  await saveObsidian(article,'active',()=>{})
+  assert.deepEqual(await readdir(dir),['CAFÉ (2).md'])
+  await releaseObsidianPlan(article,'pending')
+  await saveObsidian(article,'next',()=>{})
+  assert.match(await readFile(join(dir,'CAFÉ.md'),'utf8'),/路口/)
+})
+
+for(const during of ['note','attachment','permission']){
+  test('Obsidian rechecks the '+during+' before committing the staged bytes',async t=>{
+    const {article,dir,permission}=await setup(t)
+    if(during==='attachment')article.cover='data:image/png;base64,QUJD'
+    const path=join(dir,during==='attachment'?'assets/edit/cover.png':'路况 _1.md')
+    permission.staged=async file=>{
+      assert.equal(file,path)
+      if(during==='permission')permission.value='denied'
+      else await writeFile(file,'仓库内新修改')
+    }
+    await assert.rejects(saveObsidian(article,'edit',()=>{}),during==='permission'?/权限/:/目标文件已变化/)
+    if(during==='permission')assert.deepEqual(await readdir(dir),[])
+    else assert.equal(await readFile(path,'utf8'),'仓库内新修改')
+    if(during==='attachment')assert.deepEqual(await readdir(dir),['assets'])
+  })
+}
+
 test('Obsidian retries after an interrupted write without leaving a blank note',async t=>{
   const {article,dir,permission}=await setup(t)
   permission.writeFailure=true

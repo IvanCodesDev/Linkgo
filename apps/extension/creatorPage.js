@@ -7,28 +7,80 @@ export async function creatorPage(platform,mode,data){
     const list=x?'/compose/articles':'/creator-micro/content/upload'
     const editorPath=()=>x?/^\/compose\/articles\/edit\/[1-9]\d*$/.test(location.pathname):location.pathname==='/creator-micro/content/post/article'
     const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
-    const visible=el=>el&&el.isConnected&&el.getClientRects().length&&!el.hidden
+    const visible=el=>el&&el.isConnected&&el.getClientRects().length&&!el.closest('[hidden],[aria-hidden=true],[inert]')&&
+      getComputedStyle(el).visibility!=='hidden'
     const all=(root,q)=>[...root.querySelectorAll(q)]
     const label=el=>(el.getAttribute('aria-label')||el.innerText||el.textContent||'').trim()
     const button=(re,scope=document)=>all(scope,'button,[role=button]').find(el=>visible(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&re.test(label(el)))
     const fail=message=>{throw new Error(message)}
     const login='请登录'+(x?' X ':'抖音创作者中心')+'后继续分发'
     const denied='当前 X 账号未开通 Articles 长文权限'
+    const accountUI=el=>visible(el)&&!el.closest('article,[role=article],[contenteditable],[data-testid=tweet],[role=listitem]')
+    // Only the site's own profile control can identify the writer. Names
+    // in feed cards, a draft, hidden navigation copies and account lists
+    // must never be interpreted as the active profile.
+    function profile(){
+      const selector=x?'a[data-testid="AppTabBar_Profile_Link"][href]':
+        ':is(header,[role=banner],nav,[role=navigation]) a[href*="/user/"]'
+      const ids=new Set()
+      for(const a of all(document,selector)){
+        if(!accountUI(a)||a.closest('[role=dialog],[role=menu],.semi-modal,li')||a.protocol!=='https:'||a.username||a.password)continue
+        let hidden=false
+        for(let el=a;el;el=el.parentElement){
+          const style=getComputedStyle(el)
+          if(style.opacity==='0'||style.display==='none'||style.visibility==='hidden'){hidden=true;break}
+        }
+        if(hidden)continue
+        if(x&&a.origin===origin){
+          const handle=a.pathname.match(/^\/(\w{1,15})\/?$/)?.[1].toLowerCase()
+          if(handle&&!/^(home|login|settings|notifications|i|compose|messages|explore|search)$/.test(handle))ids.add(handle)
+        }else if(!x&&a.origin==='https://www.douyin.com'&&
+          (/^(个人主页|我的主页|查看主页|头像)$/.test(label(a))||a.querySelector('img[alt*="头像"]'))){
+          const id=a.pathname.match(/^\/user\/([a-zA-Z0-9_-]{5,128})\/?$/)?.[1]
+          if(id&&!/^(undefined|false|guest|0+)$/i.test(id))ids.add(id)
+        }
+      }
+      if(ids.size>1)fail(name+' 检测到多个账号，请确认原账号后重试')
+      return ids.values().next().value
+    }
+    const switched=name+' 账号已切换，请切回原账号后重试'
+    const missing=name+' 暂时无法核对原账号，请在原账号下打开长文编辑器'
+    let observed,locked
+    let entering=mode==='new'||mode==='locate'
+    let guestSince
     function guard(){
       if(location.origin!==origin)fail('编辑页站点已改变')
+      const dialog=all(document,'[role=dialog],.semi-modal').filter(accountUI).map(label).join('\n')
+      const notices=dialog+'\n'+all(document,'[role=alert]').filter(accountUI).map(label).join('\n')
+      if(/安全验证|人机验证|确认您是真人|verify (?:that )?you(?: are|'re) (?:a )?human|captcha/i.test(notices)||
+        all(document,'iframe[src*="/captcha"],.verify-captcha-container,#challenge-running').some(accountUI))fail(name+' 需要安全验证，请先在平台完成验证')
       if(/\/(?:login|signin|passport)(\/|$)/.test(location.pathname)||
-        document.querySelector('input[autocomplete="current-password"],[data-testid="loginButton"]')||
-        !x&&button(/^登录后使用丰富的作品体裁|^登录并使用AI/))fail(login)
-      const dialog=all(document,'[role=dialog],.semi-modal').filter(visible).map(label).join('\n')
+        /(?:登录|会话)(?:状态|信息)?已?(?:过期|失效)|请重新登录|session (?:has )?expired|please (?:log|sign) in again/i.test(notices))fail(login)
       if(x&&(/premium|订阅|subscribe/i.test(dialog)&&/article|文章|upgrade|升级|premium/i.test(dialog)||location.pathname.startsWith('/i/premium')))fail(denied)
+      const guest=all(document,'input[autocomplete=current-password],[data-testid=loginButton]').some(accountUI)||
+        all(document,'button,[role=button],a[href*="/login"]').some(el=>accountUI(el)&&(x?
+          /^(?:sign in|log in|登录)$/i:/^登录后使用丰富的作品体裁|^登录并使用AI/).test(label(el)))
+      if(guest){
+        // A list may briefly paint the guest shell even for an active
+        // account. Never wait through a logout once an action was taken.
+        guestSince??=Date.now()
+        if(entering&&location.pathname===list&&Date.now()-guestSince<3000)return false
+        fail(login)
+      }
+      guestSince=undefined
+      const current=profile()
+      if(current&&observed&&current!==observed)fail(switched)
+      if(current)observed=current
+      if(locked&&!current&&editorPath())fail(missing)
       // Douyin shows a non-blocking "继续编辑" banner next to "我要发文".
       // Only a blocking confirmation dialog prevents a separate new article.
       if(!x&&mode==='new'&&/上次未发布|继续编辑上次|上次编辑的内容|放弃草稿/.test(dialog))fail('抖音已有未完成的编辑，已保留原稿')
+      return true
     }
     async function until(fn,timeout=55000,finalRead=false){
       const end=Date.now()+timeout
       do{
-        guard()
+        if(!guard()){await pause(250);continue}
         const v=await fn()
         if(v)return v
         await pause(250)
@@ -38,7 +90,7 @@ export async function creatorPage(platform,mode,data){
       if(finalRead){guard();return fn(true)}
     }
     if(!['x','douyin'].includes(platform))fail('不支持此编辑器')
-    guard()
+    while(!guard())await pause(250)
     if(mode==='new'||mode==='locate'){
       if(location.pathname!==list)fail(name+' 未进入文章管理页')
       if(mode==='new'){
@@ -85,6 +137,7 @@ export async function creatorPage(platform,mode,data){
           fail(name+' 未找到长文创建入口')
         }
         if(x&&create.closest('a[href]'))create.closest('a[href]').target='_self'
+        entering=false
         create.click()
       }else{
         const find=()=>{
@@ -101,7 +154,7 @@ export async function creatorPage(platform,mode,data){
         let row=await until(find,22000)
         if(!row&&!x){
           const box=button(/^(?:本地)?草稿箱(?:[（(]\d+[）)])?$/)
-          box?.click()
+          if(box){entering=false;box.click()}
           row=await until(find,7500)
         }
         if(!row)fail(name+' 未找到本次长文，请核对草稿箱')
@@ -111,6 +164,7 @@ export async function creatorPage(platform,mode,data){
           if(dest.origin!==origin||!(x?/^\/compose\/articles\/edit\/[1-9]\d+$/.test(dest.pathname):dest.pathname==='/creator-micro/content/post/article'))fail('草稿地址异常')
           action.target='_self'
         }
+        entering=false
         action.click()
       }
       if(!await until(editorPath,30000)){
@@ -145,11 +199,19 @@ export async function creatorPage(platform,mode,data){
     const {input,editor}=form
     const canonical=()=>location.origin+location.pathname+location.search
     const correctId=()=>{
+      const current=new URL(location.href)
+      if(!x){
+        const params=current.searchParams
+        if(params.getAll('type').length>1||data.url&&params.get('type')==='new')return false
+        for(const keys of [['creation_id'],['draft_id','draftId','draftID'],['local_id','localId']]){
+          const values=keys.flatMap(key=>params.getAll(key))
+          if(values.length>1)return false
+        }
+      }
       if(!data.url)return true
       const prior=new URL(data.url)
       if(prior.origin!==origin||prior.pathname!==location.pathname)return false
       if(x)return true
-      const current=new URL(location.href)
       return ['creation_id','draft_id','draftId','local_id','localId','draftID'].every(k=>
         !prior.searchParams.has(k)||prior.searchParams.get(k)===current.searchParams.get(k))
     }
@@ -162,7 +224,13 @@ export async function creatorPage(platform,mode,data){
     const imageSelector='img:not(.ProseMirror-separator):not([aria-hidden=true]):not([role=presentation]):not(button img):not([role=status] img)'
     const images=root=>all(root,imageSelector).filter(img=>!img.closest('[data-emoji]')&&!img.src.includes('/emoji/')&&
       (x||root!==editor||!img.closest('div[contenteditable=false]')||img.alt==='图片描述'||img.naturalWidth>=100))
-    const loaded=img=>img.complete&&img.naturalWidth>0&&img.naturalHeight>0&&/^(https:\/\/|blob:|data:image\/)/.test(img.currentSrc||img.src)
+    const loaded=img=>{
+      const src=img.currentSrc||img.src
+      if(!img.complete||!img.naturalWidth||!img.naturalHeight||!/^(https:\/\/|blob:|data:image\/)/.test(src))return false
+      // A one-pixel lazy placeholder is not proof of the source image.
+      return img.naturalWidth!==1||img.naturalHeight!==1||
+        ![img.dataset.src,img.dataset.original].some(value=>value&&value!==src)
+    }
     const controls='button,[role=button],[role=status],[aria-hidden=true],.ProseMirror-trailingBreak,[contenteditable=false]:has(img),[data-block=true]:has([aria-label="Remove media"])'
     const cleaned=node=>{
       const copy=node.cloneNode(true)
@@ -185,6 +253,20 @@ export async function creatorPage(platform,mode,data){
       return {text,offsets}
     }
     const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,'0')).join('')
+    async function confirmProfile(){
+      // Some full-screen composers never render a profile. Retain support
+      // for these and older receipts, but never drop an existing binding.
+      const current=data.owner?await until(profile,3500,true):profile()
+      if(!current){
+        if(data.owner)fail(missing)
+        return
+      }
+      const owner=await digest([platform,current])
+      if(data.owner&&owner!==data.owner||current!==profile()||observed&&current!==observed)fail(switched)
+      locked=observed=current
+      return owner
+    }
+    if(mode!=='plan'&&mode!=='resume')await confirmProfile()
     // Compare the converted document, independent of Draft.js / ProseMirror's
     // wrappers. Image offsets alone deliberately ignore whitespace, but code
     // indentation, line boundaries, headings and link targets must survive.
@@ -658,6 +740,8 @@ export async function creatorPage(platform,mode,data){
         }
       }
       const resuming=mode==='resume'||data.resume
+      const owner=await confirmProfile()
+      guard()
       if(!correctId())fail(name+' 草稿编号不符')
       if(!resuming&&!blank()||!input.isConnected||!editor.isConnected||!editorPath())fail(name+' 编辑器已有内容或页面已变化，未覆盖原稿')
       let {root,placement}=prepare()
@@ -681,6 +765,7 @@ export async function creatorPage(platform,mode,data){
       if(input.maxLength>0&&data.title.length>input.maxLength)fail(name+' 标题超过编辑器长度限制')
       if(!x&&Array.from(root.textContent).length>20000)fail('抖音正文超过 20000 字')
       const plan={hash,url:canonical(),offsets:expected.offsets,pictures:images(root).map(img=>img.getAttribute('src')),coverPlacement:placement}
+      if(owner)plan.owner=owner
       if(mode==='plan')return plan
       if(mode==='resume'&&data.hash&&!data.hash.startsWith('v2:'))plan.legacyHash=await digest(expected)
       if(!x&&mode==='resume'&&data.hash?.startsWith('v2:')&&hash!==data.hash&&data.url&&input.value===data.title){
@@ -738,6 +823,7 @@ export async function creatorPage(platform,mode,data){
         el.dispatchEvent(new Event('input',{bubbles:true}))
         el.dispatchEvent(new Event('change',{bubbles:true}))
       }
+      guard()
       set(input,data.title)
       await pause(300)
       check()
@@ -770,7 +856,7 @@ export async function creatorPage(platform,mode,data){
         }
       }
       check()
-      return {ok:true}
+      return {ok:true,url:canonical()}
     }
     if(mode==='cover'||mode==='picture'){
       check()
@@ -996,7 +1082,9 @@ export async function creatorPage(platform,mode,data){
       if(firstOffset!==data.offset)fail(name+' 第 '+(data.index+1)+' 处图片位置不符（'+firstOffset+'/'+data.offset+'）')
       if(after.text!==before.text||before.offsets.some((n,i)=>after.offsets[i+1]!==n)||
         nextPhoto&&images(editor)[0]===nextPhoto)fail(name+' 正文或配图顺序发生变化，已停止插图')
-      return {ok:true}
+      const photoProof=data.index===0?await photoOrder(images(editor)):undefined
+      check()
+      return {ok:true,url:canonical(),...(photoProof?{photoOrder:photoProof}:{})}
     }
     if(mode!=='save'&&mode!=='verify')fail('未知的长文操作')
     async function decode(img){
@@ -1009,8 +1097,23 @@ export async function creatorPage(platform,mode,data){
       }
       if(typeof img.decode==='function')await img.decode()
     }
-    let reason='标题未载入'
-    const ready=await until(async()=>{
+    // Text offsets cannot detect a swap between two valid photo blocks.
+    // Use a set and an order digest only when stable CDN paths are available.
+    // URL signatures, decoded images and temporary blob URLs stay in this tab.
+    async function photoOrder(pics){
+      if(pics.length<2)return
+      const sources=pics.map(img=>img.currentSrc||img.src)
+      if(!sources.every(src=>src.startsWith('https://')))return
+      const keys=sources.map(src=>{
+        const url=new URL(src)
+        return url.origin+url.pathname
+      })
+      if(new Set(keys).size<2)return
+      const sign=paths=>digest([data.hash,paths])
+      return (await Promise.all([sign([...keys].sort()),sign(keys)])).join('.')
+    }
+    let reason='标题未载入',order
+    const readyCheck=async()=>{
       if(input.value!==data.title)return false
       const pics=loadMedia()
       const count=pics.filter(loaded).length
@@ -1027,21 +1130,28 @@ export async function creatorPage(platform,mode,data){
         return false
       }
       if(pics.length){
-        const urls=pics.map(img=>img.currentSrc||img.src)
+        const urls=pics.map(img=>[img.src,img.currentSrc])
         let timer
         try{
           await Promise.race([Promise.all(pics.map(decode)),new Promise((_,reject)=>{timer=setTimeout(reject,4000)})])
         }catch{reason='图片解码失败';return false}
         finally{clearTimeout(timer)}
+        const observed=await photoOrder(pics)
+        const unchanged=await signature(editor,description(editor),!data.hash?.startsWith('v2:'))===hash
         const current=images(editor)
-        if(current.length!==pics.length||current.some((img,i)=>img!==pics[i]||!loaded(img)||(img.currentSrc||img.src)!==urls[i])||
-          await signature(editor,description(editor),!data.hash?.startsWith('v2:'))!==hash){
+        if(!unchanged||current.length!==pics.length||current.some((img,i)=>img!==pics[i]||!loaded(img)||
+          img.src!==urls[i][0]||img.currentSrc!==urls[i][1])){
           reason='核对配图时正文发生变化'
           return false
         }
+        const expected=order||data.photoOrder
+        if(expected&&observed&&observed!==expected&&observed.split('.')[0]===expected.split('.')[0])
+          fail(name+' 配图顺序与原稿不符，请核对草稿箱')
+        order=observed
       }
       return true
-    },45000,true)
+    }
+    const ready=await until(readyCheck,45000,true)
     if(!ready&&data.html&&reason==='标题层级、换行、缩进或链接不符'){
       const original=layout(prepare().root)
       const actual=layout(editor)
@@ -1067,21 +1177,32 @@ export async function creatorPage(platform,mode,data){
       }
       return {ok:true,url:canonical()}
     }
-    const url=canonical()
+    // Autosave may remount the editor or restore an older body while the
+    // controls settle. Do not click a stale button or accept that snapshot.
+    const recheck=async()=>{
+      check()
+      if(!await readyCheck())fail(name+' 保存前'+reason+'，请核对草稿箱')
+      check()
+      return canonical()
+    }
+    let url
     if(x){
       // X Articles autosaves. Never click Publish or the post composer.
       await pause(3200)
       check()
       if(!await until(()=>!all(document,'[role=status],[role=progressbar]').some(el=>visible(el)&&/saving|正在保存|上传中/i.test(label(el))),15000))fail('X 仍在保存长文')
+      url=await recheck()
     }else{
       await pause(6000)
       const save=await until(()=>button(/^(暂存离开|存草稿|保存草稿)$/),12000)
       if(!save)fail('抖音暂存按钮不可用')
-      check()
+      url=await recheck()
+      if(!visible(save)||save.disabled||save.getAttribute('aria-disabled')==='true'||!/^(暂存离开|存草稿|保存草稿)$/.test(label(save)))
+        fail('抖音暂存按钮已改变，请核对草稿箱')
       save.click()
       if(!await until(()=>!editor.isConnected||!editorPath()||all(document,'[role=alert],[class*=toast i]').some(el=>/暂存成功|已保存至草稿箱/.test(label(el))),18000))fail('抖音未确认暂存')
       await pause(1800)
     }
-    return {ok:true,url}
+    return {ok:true,url,...(order?{photoOrder:order}:{})}
   }catch(error){return {error:error.message||'长文编辑器没有确认操作'}}
 }

@@ -6,7 +6,7 @@ function receiptKey(origin,id){
   if(typeof id!=='string'||!/^[-\w]{1,80}$/.test(id))throw new Error('公众号任务编号无效')
   return 'wechat:'+origin+':'+id
 }
-export function startWechatJob(message,origin){
+export function startWechatJob(message,origin,expand){
   const key=receiptKey(origin,message.taskId)
   const existing=active.get(key)
   if(existing&&!(existing.error&&message.confirmedNoDraft===true))return
@@ -20,7 +20,7 @@ export function startWechatJob(message,origin){
     let submitting=false
     try{
       const report=(percent,label)=>{job.progress={percent,label}}
-      await enqueueDelivery('wechat',report,()=>wechatDraft(message,report,async()=>{
+      await enqueueDelivery('wechat',report,async()=>wechatDraft(expand?await expand(message):message,report,async()=>{
         await chrome.storage.local.set({[key]:{...attempt,uncertain:true,error:uncertain}})
         submitting=true
       },async()=>{submitting=false},async result=>{

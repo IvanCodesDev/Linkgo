@@ -121,6 +121,19 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
 #guide-nav .guide-toc .subchapter { padding-left:1em; font-size:13px }
 .release-notes h3 { margin:1.8em 0 .4em; font-size:1.13em; line-height:1.45; scroll-margin-top:32px }
 .release-notes h3 + :is(p,ul,ol) { margin-top:.55em }
+.version-link { display:inline-block; margin-left:1em; padding-block:8px; font-size:.9em }
+.release-actions,.release-meta { display:flex; flex-wrap:wrap; align-items:center; gap:6px 1.25em }
+.release-actions .guide-action { margin:0; color:#242421 }
+.release-notes .release-entry { border-top:1px solid #d4dce0; padding-top:1em; margin-top:1.25em }
+.release-notes .release-meta { font-size:.9em; margin-bottom:0 }
+.release-meta time { color:#58616b }
+.release-changes { padding-left:1.2em }
+.release-changes li { padding-block:.35em }
+@media(max-width:480px) {
+  .release-actions,.release-meta { font-size:14px; column-gap:1em }
+  .release-actions .guide-action { padding-inline:14px }
+  .version-link { font-size:14px; margin-left:.65em }
+}
 #guide-nav .guide-toc a[aria-current] { font-weight:700 }
 .guide-tools > a:hover, #guide-nav > a:not([aria-current=page]):hover { color:#146eac }
 #guide-results { max-height:calc(100dvh - 152px); overflow:auto; scrollbar-width:thin; margin-top:12px; overscroll-behavior:contain }

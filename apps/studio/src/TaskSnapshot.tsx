@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNode} from 'react'
 import type {Draft} from './data'
+import type {TaskArticle} from './tasks'
 import {articleExcerpt,excerptGroup} from './articleExcerpt'
 import {forTarget} from './variants'
 import {isTarget,targets} from './deliveryTargets'
@@ -10,7 +11,7 @@ import {ImageRepair} from './ArticleOptions'
 import {canRestoreImage,filePath} from './articleFiles'
 import {createTaskPictureCheck,pictureReport,type TaskPictureResult} from './taskPictures'
 
-export function useTaskPictures(article?:Draft){
+export function useTaskPictures(article?:TaskArticle){
   const scan=useMemo(()=>article&&createTaskPictureCheck(article),[article])
   const controller=useRef<AbortController|null>(null)
   const [result,setResult]=useState<TaskPictureResult>()
@@ -99,10 +100,15 @@ function PlannedExcerpts({article}:{article:Draft}){
   </details>
 }
 
-export function TaskSnapshot({article,children,footer,pictures,editCopy}:{article:Draft,children:ReactNode,footer:ReactNode,pictures:ReturnType<typeof useTaskPictures>,editCopy:(article:Draft)=>void}){
+export function TaskSnapshot({article,children,footer,pictures,editCopy}:{article:TaskArticle,children:ReactNode,footer:ReactNode,pictures:ReturnType<typeof useTaskPictures>,editCopy:(article:Draft)=>void}){
   const [open,setOpen]=useState(false)
   const source=useMemo(()=>open?renderDraftBody(article):'',[open,article.body,article.markdown])
-  const {body,headings,markup}=useOutlinedBody(source,'snapshot')
+  const {body,headings,markup}=useOutlinedBody(source,'snapshot',article.savedPictures)
+  const preview=(src:string)=>article.savedPictures?.get(src)??src
+  function copy(){
+    const {savedPictures,...draft}=article
+    editCopy(draft)
+  }
   const hasOutline=open&&headings.length>0
   const generalCover=article.cover&&article.targets.some(id=>id!=='baijiahao'&&article.variants?.[id]?.cover===undefined)
   return <div className={'task-layout'+(hasOutline?' with-outline':'')}>
@@ -113,8 +119,8 @@ export function TaskSnapshot({article,children,footer,pictures,editCopy}:{articl
         if(e.currentTarget.open)void pictures.check()
       }}><summary>查看本次稿件</summary>
         {open&&<div key={pictures.version} className="snapshot">
-          <button className="text-action snapshot-copy" onClick={()=>editCopy(article)}>另存为副本并编辑</button>
-          {generalCover&&<img className="cover-swatch" src={article.cover} alt="稿件封面"/>}
+          <button className="text-action snapshot-copy" onClick={copy}>另存为副本并编辑</button>
+          {generalCover&&<img className="cover-swatch" src={preview(article.cover!)} alt="稿件封面"/>}
           {article.excerpt&&<p className="snapshot-excerpt">{article.excerpt}</p>}
           <PlannedExcerpts article={article}/>
           {article.targets.filter(isTarget).map(id=>{
@@ -123,7 +129,7 @@ export function TaskSnapshot({article,children,footer,pictures,editCopy}:{articl
             return <details key={id} className="snapshot-excerpt">
               <summary>{targets[id].name} · 单独设置</summary>
               {variant.title&&<p>标题　{variant.title}</p>}
-              {id!=='baijiahao'&&variant.cover!==undefined&&(variant.cover?<img className="cover-swatch" src={variant.cover} alt={targets[id].name+'封面'}/>:<p>不使用封面</p>)}
+              {id!=='baijiahao'&&variant.cover!==undefined&&(variant.cover?<img className="cover-swatch" src={preview(variant.cover)} alt={targets[id].name+'封面'}/>:<p>不使用封面</p>)}
             </details>
           })}
           <div className="article-body" ref={body} onClick={followArticleLink} dangerouslySetInnerHTML={markup}/>

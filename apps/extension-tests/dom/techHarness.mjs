@@ -97,9 +97,10 @@ function simulate(t,target){
         if(pathname==='/llm/blogs/user/permission'&&method==='GET')return ok(ai({userCreateBlog:state.permission}),state.permissionStatus)
         if(pathname==='/api/v1/rm/uploadUrl'&&method==='POST'){
           state.imageRequest=JSON.parse(body)
-          return ok(model({UploadUrl:state.badUpload||'https://unit.oss-cn-hangzhou.aliyuncs.com/upload/1?signature=never-persist'}))
+          const slot=state.repeatGrant?1:state.uploads+1
+          return ok(model({UploadUrl:state.badUpload||'https://unit.oss-cn-hangzhou.aliyuncs.com/upload/'+slot+'?signature=never-persist-'+state.uploads}))
         }
-        if(pathname==='/upload/1'&&method==='PUT'){
+        if(/^\/upload\/\d+$/.test(pathname)&&method==='PUT'){
           state.uploads++
           if(state.failImage===state.uploads)return ok({},503)
           return ok({})

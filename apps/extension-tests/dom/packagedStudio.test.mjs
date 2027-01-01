@@ -43,7 +43,15 @@ test('the shipped editor opens compact preflight, inspects archives and reopens 
   w.HTMLDialogElement.prototype.showModal=function(){this.open=true}
   w.HTMLDialogElement.prototype.close=function(){this.open=false}
   const requests=[]
-  globalThis.fetch=w.fetch=async url=>{requests.push(String(url));throw Error('Unexpected network request')}
+  let originalReads=0
+  globalThis.createImageBitmap=async()=>({close(){}})
+  globalThis.fetch=w.fetch=async (url,options)=>{
+    if(String(url)==='https://example.org/photo?token=HIDDEN'&&options.credentials==='omit'&&options.referrerPolicy==='no-referrer'){
+      originalReads++
+      return new Response('fixture',{headers:{'Content-Type':'image/png'}})
+    }
+    requests.push(String(url));throw Error('Unexpected network request')
+  }
   globalThis.Image=w.Image=class{
     naturalWidth=800
     naturalHeight=600
@@ -115,6 +123,8 @@ test('the shipped editor opens compact preflight, inspects archives and reopens 
   view.querySelector('[aria-label="关闭"]').click()
   await t.waitFor(()=>assert.ok(!dialog()))
   assert.equal(location.hash,'#targets/preflight')
+  assert.equal(originalReads,1)
+  delete globalThis.createImageBitmap
   assert.deepEqual(requests,[])
 
   // Follow the normal transition from preflight to the article editor.
@@ -153,11 +163,15 @@ test('the shipped editor opens compact preflight, inspects archives and reopens 
   const edit=()=>document.querySelector('footer a[href^="#editor/"]')
   await t.waitFor(()=>assert.ok(edit(),document.body.textContent.slice(-220)),{timeout:5000})
   assert.match(location.hash,/^#content\//)
-  const preview=document.querySelector('.article-body')
-  assert.match(preview.textContent,/正文.*末段/s)
-  const formula=preview.querySelector('.article-formula img.math-inline')
-  assert.equal(formula?.alt,'\\alpha{}')
-  assert.match(formula.src,/^data:image\/svg\+xml/)
+  // The content footer mounts before the formula renderer and its glyphs
+  // finish loading. Wait for the actual ZIP-backed preview, not the link.
+  await t.waitFor(()=>{
+    const preview=document.querySelector('.article-body')
+    assert.match(preview?.textContent||'',/正文.*末段/s)
+    const formula=preview.querySelector('.article-formula img.math-inline')
+    assert.equal(formula?.alt,'\\alpha{}')
+    assert.match(formula.src,/^data:image\/svg\+xml/)
+  },{timeout:5000})
   edit().click()
   await t.waitFor(()=>assert.equal(document.querySelector('input.title')?.value,'公式笔记'),{timeout:5000})
   await t.waitFor(()=>assert.match(document.querySelector('.cm-content')?.textContent||'',/正文.*\\alpha.*末段/s),{timeout:5000})

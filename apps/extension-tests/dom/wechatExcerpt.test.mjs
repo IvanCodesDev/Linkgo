@@ -21,7 +21,7 @@ function browser(t){
   w.fetch=async(url,{body})=>{
     assert.equal(new URL(url,home).searchParams.get('sub'),'create')
     state.posts.push(body)
-    return Response.json(state.data)
+    return Response.json(state.data,state.options)
   }
   globalThis.chrome={
     tabs:{
@@ -53,6 +53,59 @@ function browser(t){
   return {dom,w,field,state}
 }
 
+test('WeChat permits a short guest shell before a signed-in redirect and ignores a hidden login template',async t=>{
+  const {w,dom,state}=browser(t)
+  let now=5000
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>timer(()=>{now+=ms;fn()},0))
+  t.mock.method(performance,'now',()=>now)
+  const open=chrome.tabs.create
+  chrome.tabs.create=async options=>{
+    const tab=await open(options)
+    dom.reconfigure({url:'https://mp.weixin.qq.com/'})
+    w.document.body.insertAdjacentHTML('beforeend','<section class="login__panel">扫码登录</section>')
+    return tab
+  }
+  const current=chrome.tabs.get
+  let reads=0
+  chrome.tabs.get=async id=>{
+    if(++reads===5){
+      dom.reconfigure({url:home})
+      w.document.querySelector('.login__panel').remove()
+      w.document.body.insertAdjacentHTML('beforeend','<div hidden><form id="loginForm"><input type="password"></form></div>')
+    }
+    return current(id)
+  }
+  assert.deepEqual(await wechatDraft({title,html:'<p>正文</p>',images:[]},()=>{}),{mediaId})
+  assert.equal(state.posts.length,1)
+  assert.equal(state.opens,1)
+  assert.equal(state.closed,1)
+})
+
+test('WeChat differentiates stable QR login, a challenge and a blank shell before sending a draft',async t=>{
+  const {w,dom,state}=browser(t)
+  let now=5000
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>timer(()=>{now+=ms;fn()},0))
+  t.mock.method(performance,'now',()=>now)
+  const open=chrome.tabs.create
+  chrome.tabs.create=async options=>{
+    const tab=await open(options)
+    dom.reconfigure({url:'https://mp.weixin.qq.com/'})
+    return tab
+  }
+  for(const [html,re] of [['<section class="login__qrcode"></section>',/请在当前浏览器登录/],
+    ['<div role="dialog">请完成安全验证</div>',/安全验证/],
+    ['<main><article>扫码登录</article></main>',/加载超时/]]){
+    w.document.body.innerHTML=html
+    const start=now
+    await assert.rejects(wechatDraft({title,html:'<p>正文</p>',images:[]},()=>{}),re)
+    if(html.includes('qrcode'))assert.ok(now-start>=2400&&now-start<5500)
+  }
+  assert.equal(state.posts.length,0)
+  assert.equal(state.closed,3)
+})
+
 test('WeChat returns only a confirmed ID and a mismatch flag, preserving the actual digest form and automatic default',async t=>{
   const {state}=browser(t)
   const save=value=>wechatDraft({title,html:'<p>正文</p>',images:[],excerpt:value},()=>{})
@@ -73,6 +126,55 @@ test('WeChat returns only a confirmed ID and a mismatch flag, preserving the act
   assert.equal(state.posts.length,5)
   assert.equal(state.reveals,0)
   assert.equal(state.closed,5)
+})
+
+for(const change of ['token','duplicate','draft','operation','user','path'])test('WeChat revalidates a same-document '+change+' change after persisting the pending mark',async t=>{
+  const {w,state}=browser(t)
+  const config=w.document.createElement('script')
+  config.textContent='window.profile={user_name:"first"}'
+  w.document.head.append(config)
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  let released=0
+  await assert.rejects(wechatDraft({taskId:'swap',title,html:'<p>正文</p>',images:[]},()=>{},async()=>{
+    const url=new URL(w.location.href)
+    if(change==='token')url.searchParams.set('token','252')
+    if(change==='duplicate')url.searchParams.append('token','88')
+    if(change==='draft')url.searchParams.append('appmsgid','18')
+    if(change==='operation')url.searchParams.set('action','other')
+    if(change==='user')config.textContent='window.profile={user_name:"other"}'
+    if(change==='path')url.pathname='/cgi-bin/home'
+    w.history.pushState({},'',url.href)
+  },async()=>{released++}),/已切换|页面已变化/)
+  assert.equal(released,1)
+  assert.equal(state.posts.length,0)
+  assert.equal(state.closed,1)
+})
+
+test('WeChat leaves the write pending on a partial response or a conflicting ID and releases only clear rejections',async t=>{
+  const {state}=browser(t)
+  const native=setTimeout
+  t.mock.method(globalThis,'setTimeout',fn=>native(fn,0))
+  const calls=[]
+  const run=()=>wechatDraft({title,html:'<p>正文</p>',images:[]},()=>{},
+    ()=>calls.push('sent'),()=>calls.push('rejected'),()=>calls.push('confirmed'))
+  const good=state.data,denial={base_resp:{ret:200003}}
+  for(const [data,options] of [
+    [good,{status:206}],[good,{headers:{'Content-Range':'bytes 10-15/100'}}],
+    [good,{headers:{'Retry-After':'5'}}],[{...good,appmsgid:'224466'}],[{...good,success:false}],
+    [{...denial,appMsgId:mediaId}],[denial,{status:502}],[{base_resp:{ret:[200003]}}]
+  ]){
+    Object.assign(state,{data,options})
+    await assert.rejects(run(),/核对/)
+    assert.deepEqual(calls.splice(0),['sent'])
+  }
+  Object.assign(state,{data:denial,options:undefined})
+  await assert.rejects(run(),/重新登录/)
+  assert.deepEqual(calls.splice(0),['sent','rejected'])
+  state.data={...good,appmsgid:mediaId}
+  assert.deepEqual(await run(),{mediaId})
+  assert.deepEqual(calls,['sent','confirmed'])
+  assert.equal(state.posts.length,10)
+  assert.equal(state.closed,10)
 })
 
 test('a blocked tab close cannot hide a WeChat receipt or allow a second submission after restart',async t=>{

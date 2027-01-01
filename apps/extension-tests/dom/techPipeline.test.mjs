@@ -179,6 +179,10 @@ test('native identity checks require actual account evidence, not just a public 
   }
   assert.equal(identityStatus('modelscope',{Code:10010101003,Success:false}),'out')
   assert.equal(identityStatus('aistudio',{errorCode:500,errorMsg:'用户不存在'}),'out')
+  assert.equal(identityStatus('aistudio',{errorCode:500,errorMsg:'用户不存在',statusCode:503}),'unknown')
+  assert.equal(identityStatus('aistudio',{errorCode:500,errorMsg:'用户不存在',status_code:429},true),'blocked')
+  assert.equal(identityStatus('cnblogs',{code:500,message:'会话已过期',err_no:503}),'unknown')
+  assert.equal(identityStatus('modelscope',{Code:500,Message:'服务开小差，可能会话已过期'}),'unknown')
 })
 
 // All faults are injected below the page boundary. Exercise the real save

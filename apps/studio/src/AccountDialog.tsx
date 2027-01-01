@@ -15,7 +15,8 @@ const empty={all:'没有可检测的账号',signedIn:'没有已登录的账号',
 const personal='https://my.feishu.cn/drive/home/'
 const home:Partial<Record<Target,string>>={cnblogs:'https://i.cnblogs.com/posts',modelscope:'https://www.modelscope.cn/',aistudio:'https://aistudio.baidu.com/blog',
   reddit:'https://www.reddit.com/',stackoverflow:'https://stackoverflow.com/',csdn:'https://mp.csdn.net/',tencent:'https://cloud.tencent.com/developer',
-  zhihu:'https://www.zhihu.com/',weibo:'https://weibo.com/',
+  zhihu:'https://www.zhihu.com/',weibo:'https://weibo.com/',x:'https://x.com/home',
+  douyin:'https://creator.douyin.com/creator-micro/home',
   infoq:'https://xie.infoq.cn/draftbox',bilibili:'https://member.bilibili.com/platform/home',
   netease:'https://mp.163.com/subscribe_v4/index.html',yuque:'https://www.yuque.com/dashboard'}
 
@@ -33,12 +34,12 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
   const [reviewing,setReviewing]=useState<Target[]>([])
   const [filter,setFilter]=useState<Filter>('all')
   const [time,setTime]=useState('')
-  const scan=useCallback(async(ids:Target[],mode:'quick'|'return'|'review'='quick')=>{
+  const scan=useCallback(async(ids:Target[],mode:'quick'|'return'|'review'|'resume'='quick')=>{
     active.current?.abort()
     const request=new AbortController()
     active.current=request
     setBusy(true)
-    setReviewing(mode==='review'?ids:[])
+    setReviewing(mode==='review'||mode==='resume'?ids:[])
     setError('')
     setResults(previous=>{
       const next={...previous}
@@ -84,7 +85,16 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
         left=false
         const ids=[...pending]
         pending.clear()
-        if(ids.length){void scan(ids,'return');return}
+        const deferred=all.filter(id=>latest.current[id]?.deferred&&!ids.includes(id))
+        // A hidden workbench does not open tabs. Resume only checks that
+        // were actually skipped, not a fresh scan of the entire list.
+        if(ids.length||deferred.length){
+          if(ids.length)void scan(ids,'return').then(()=>{
+            if(!document.hidden&&!active.current&&dialog.current?.open&&deferred.length)void scan(deferred,'resume')
+          })
+          else void scan(deferred,'resume')
+          return
+        }
         const unresolved=all.filter(id=>latest.current[id]&&latest.current[id]?.status!=='in'&&
           (id!=='feishu'||latest.current[id]?.personal))
         if(!unresolved.length)return

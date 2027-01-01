@@ -1,12 +1,23 @@
 // Serialized into the writer tab. Change only temporary image references in
 // the editor document. Changing an IMG element would only fix its preview.
-export async function saveLongArticle(title,html,repair,insertedNow=0){
+export async function saveLongArticle(title,html,repair,insertedNow=0,expectedUid){
   try{
     if(location.origin!=='https://creator.xiaohongshu.com'||location.pathname!=='/publish/publish')
       throw new Error('小红书已离开长文编辑页')
-    const visible=el=>el.getClientRects().length&&!el.disabled
-    const input=[...document.querySelectorAll('textarea[aria-label="长文标题"],input[aria-label="长文标题"],textarea[placeholder*="标题"],input[placeholder*="标题"],.title-input input,input.article-title')].find(visible)
-    const editor=[...document.querySelectorAll('[aria-label="长文正文"][contenteditable=true],.ProseMirror[contenteditable=true],.tiptap[contenteditable=true]')].find(visible)
+    const visible=el=>el.getClientRects().length&&!el.disabled&&!el.closest('[hidden],[inert],[aria-hidden=true]')&&
+      (!el.checkVisibility||el.checkVisibility({visibilityProperty:true,checkVisibilityCSS:true,opacityProperty:true,checkOpacity:true}))&&
+      getComputedStyle(el).visibility!=='hidden'
+    function unique(selector,accept){
+      const list=[...document.querySelectorAll(selector)].filter(accept)
+      if(list.length>1)throw Error('小红书存在多个长文编辑区或暂存按钮，已停止暂存，请核对草稿箱')
+      return list[0]
+    }
+    const enabled=el=>visible(el)&&!el.matches(':disabled')&&!el.closest('[aria-disabled=true],[aria-readonly=true],dialog,[role=dialog],[aria-modal=true]')
+    const heading=()=>unique('textarea[aria-label="长文标题"],input[aria-label="长文标题"],textarea[placeholder*="标题"],input[placeholder*="标题"],.title-input input,input.article-title',
+      el=>enabled(el)&&!el.readOnly&&!/副标题|查找|搜索|摘要|简介/.test([el.placeholder,el.dataset.placeholder,el.getAttribute('aria-label')].join(' ')))
+    const bodyField=()=>unique('[aria-label="长文正文"][contenteditable=true],.ProseMirror[contenteditable=true],.tiptap[contenteditable=true]',
+      el=>enabled(el)&&!el.parentElement?.closest('[contenteditable=true]'))
+    const input=heading(),editor=bodyField()
     const source=new DOMParser().parseFromString(html,'text/html').body
     const normalize=text=>text.replace(/[\s\u200b\ufeff]+/g,'')
     const clean=el=>{
@@ -20,7 +31,7 @@ export async function saveLongArticle(title,html,repair,insertedNow=0){
       n.tagName==='PRE'?n.textContent.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' ').replace(/[\u200b\ufeff]/g,'').replace(/\n$/,''):normalize(n.textContent)]))
     const sourceText=normalize(source.textContent),sourceOutline=outline(source)
     const matches=()=>{
-      if(!input?.isConnected||input.value!==title||!editor?.isConnected)return false
+      if(!input?.isConnected||input.value!==title||!editor?.isConnected||input!==heading()||editor!==bodyField())return false
       const body=clean(editor)
       return normalize(body.textContent)===sourceText&&outline(body)===sourceOutline
     }
@@ -102,19 +113,49 @@ export async function saveLongArticle(title,html,repair,insertedNow=0){
       }
       return false
     }
+    const busy=()=>[...editor.querySelectorAll('[role=status],[aria-label*="图片加载失败"]')].some(el=>
+      visible(el)&&/上传中|正在上传|正在处理|图片加载失败/.test(el.innerText||el.getAttribute('aria-label')||'')&&
+      !hiddenStatus(el))
+    // Desktop layouts use a button or a dedicated draft action. Ignore
+    // plain labels, popovers and nested children of the same action.
+    const actions='button,[role=button],.save-btn,.btn,[data-action="save-draft"],[data-action="saveDraft"],.save-draft,.draft-save'
+    const saveButton=()=>unique(actions,el=>{
+      if(!/^(暂存离开|保存草稿)$/.test(el.textContent.trim())||!enabled(el)||
+        el.closest('[contenteditable=true],a[href]')||el.parentElement?.closest(actions))return false
+      if(el.hasAttribute('formaction')||el.hasAttribute('formtarget')||el.form&&el.type==='submit'||
+        /发布|删除|提交审核|publish/i.test([el.getAttribute('aria-label'),el.title,el.dataset.action].join(' ')))
+        throw Error('小红书暂存按钮用途不明确，已停止暂存，请核对草稿箱')
+      return true
+    })
     let stable=0
     for(let i=0;i<120;i++){
       await pause()
       if(!matches())throw new Error('小红书正文已改变，已停止暂存，请核对草稿箱')
-      const save=[...document.querySelectorAll('button,[role=button],.save-btn,.btn,span,div')].find(el=>
-        visible(el)&&el.getAttribute('aria-disabled')!=='true'&&!el.closest('button:disabled,[aria-disabled=true]')&&
-        (el.matches('button,[role=button]')||!el.children.length)&&/^(暂存离开|保存草稿)$/.test(el.textContent.trim()))
-      const busy=[...editor.querySelectorAll('[role=status],[aria-label*="图片加载失败"]')].some(el=>
-        visible(el)&&!el.closest('[hidden],[aria-hidden=true]')&&/上传中|正在上传|正在处理|图片加载失败/.test(el.innerText||el.getAttribute('aria-label')||'')&&
-        !hiddenStatus(el))
+      const save=saveButton()
       const nodes=cleanImages()
-      stable=save&&!busy&&nodes.length===images.length&&nodes.every(isLoaded)?stable+1:0
+      stable=save&&!busy()&&nodes.length===images.length&&nodes.every(isLoaded)?stable+1:0
       if(stable<4)continue
+      if(expectedUid){
+        // Uploading the last long-form picture can take minutes. The
+        // authenticated writer may have changed while this tab was hidden.
+        const before=nodes.map(img=>img.src)
+        let user
+        try{
+          const response=await fetch('/api/galaxy/user/info',{credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)})
+          if(response.ok&&response.status!==206&&!response.headers?.has('content-range')&&!response.headers?.has('retry-after'))
+            user=await response.json()
+        }catch{/* No account proof, no save click. */}
+        if(!user?.data?.userId||user.success===false||user.error||user.errors?.length||
+          [user.code,user.errno,user.err_no,user.status_code].some(code=>code!=null&&![0,'0'].includes(code))||
+          /请.*登录|未登录|登录失效|登录已过期|访问受限|安全验证|人机验证|操作频繁|请求过于频繁|captcha|too many requests/i.test(
+            [user.msg,user.message,user.err_msg].join(' ')))
+          throw Error('小红书未确认当前账号，已停止暂存，请核对草稿箱')
+        if(user.data.userId!==expectedUid)throw Error('小红书账号已切换，已停止暂存，请核对草稿箱')
+        const live=cleanImages()
+        if(!matches()||busy()||!save.isConnected||saveButton()!==save||location.pathname!=='/publish/publish'||
+          live.length!==before.length||live.some((img,i)=>img.src!==before[i]||!isLoaded(img)))
+          throw Error('小红书核对账号时稿件已变化，已停止暂存，请核对草稿箱')
+      }
       // Upload completion can remount a node at a different paragraph.
       // Recheck the live order immediately before the only save click.
       const current=positions(clean(editor))

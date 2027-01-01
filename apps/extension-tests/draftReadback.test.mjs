@@ -32,6 +32,38 @@ test('CSDN preserves an existing article and saves and verifies a distinct draft
   assert.equal(calls.filter(c=>c.method==='POST').length,1)
 })
 
+test('CSDN requires a complete reply and a single precise ID, even when the text matches',async t=>{
+  globalThis.location=new URL('https://editor.csdn.net/md/')
+  let reply
+  const load=Object.assign(()=>({A:{request:async()=>reply}}),{m:{58230:true}})
+  globalThis.window={webpackChunkcsdnEdit:{push:entry=>entry[2](load)}}
+  t.after(()=>{delete globalThis.location;delete globalThis.window})
+  const article={title:'新稿',markdown:'## 第一节',html:'<h2>第一节</h2>'}
+  const id='112345',data={id,title:article.title,markdowncontent:article.markdown}
+  const success={code:200,data}
+  for(reply of [
+    {status:502,body:success},{status:206,body:success},{ok:false,body:success},
+    {headers:{'Content-Range':'bytes 0-12/13'},body:success},
+    {headers:new Headers({'Retry-After':'15'}),body:success},
+    {body:{...success,code:401}},{body:{...success,success:false}},{body:{...success,code:[200]}},
+    {body:{...success,data:{...data,id:[id]}}},{body:{...success,data:{...data,article_id:'22222'}}},
+    {body:{...success,data:{...data,id:Number.MAX_SAFE_INTEGER+1}}}
+  ]){
+    const check=await csdnEditor('verify',{...article,id})
+    assert.notEqual(check.verified,true,JSON.stringify(reply))
+    assert.match((await csdnEditor('save',article)).error,/核对草稿箱/)
+  }
+  for(const code of [0,'0',200,'200',undefined]){
+    reply={status:200,body:{code,data:{...data,article_id:Number(id)}}}
+    assert.deepEqual(await csdnEditor('verify',{...article,id}),{verified:true})
+    assert.deepEqual(await csdnEditor('save',article),{id})
+  }
+  reply={status:401,body:{code:401}}
+  assert.match((await csdnEditor('save',article)).error,/请登录/)
+  reply={body:{code:400,message:'标题不合规'}}
+  assert.match((await csdnEditor('save',article)).error,/拒绝保存草稿/)
+})
+
 test('Juejin uses a draft endpoint and preserves its 64-bit ID',async t=>{
   const prior=globalThis.fetch
   globalThis.location=new URL('https://juejin.cn/creator/content/article/drafts')
@@ -45,6 +77,30 @@ test('Juejin uses a draft endpoint and preserves its 64-bit ID',async t=>{
   assert.deepEqual(await createJuejinDraft('{}'),{id})
   assert.equal(request.url,'https://api.juejin.cn/content_api/v1/article_draft/create')
   assert.equal(request.opts.credentials,'include')
+})
+
+test('Juejin cannot switch writers or clear the pending write on incomplete or conflicting save replies',async t=>{
+  let response
+  t.mock.method(globalThis,'fetch',async()=>response)
+  const data={id:'7717873434252722210'},success={err_no:0,data}
+  for(response of [
+    Response.json(success,{status:206}),Response.json(success,{headers:{'Content-Range':'bytes 0-12/13'}}),
+    Response.json(success,{status:403}),Response.json({...success,err_no:403},{status:403}),
+    new Response('',{status:403,headers:{'Retry-After':'15'}}),
+    Response.json({...success,err_no:403}),Response.json({...success,success:false}),
+    Response.json({...success,data:{...data,draft_id:'111111'}}),
+    Response.json({...success,data:{id:[data.id]}}),Response.json({...success,data:{id:'0'}})
+  ]){
+    const result=await createJuejinDraft('{}')
+    assert.equal(result.useEditor,undefined)
+    assert.equal(result.rejected,undefined)
+    assert.equal(result.id,undefined)
+    assert.match(result.error,/核对草稿箱/)
+  }
+  response=new Response('',{status:403})
+  assert.deepEqual(await createJuejinDraft('{}'),{useEditor:true})
+  response=Response.json({...success,data:{draft_id:data.id}})
+  assert.deepEqual(await createJuejinDraft('{}'),data)
 })
 
 test('Juejin matches renewed signatures but rejects changed image keys and headings',()=>{

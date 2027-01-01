@@ -12,13 +12,32 @@
   <main class="release-notes">
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>更新记录</h1>
-    <h2 id="beta">LinkGo <span data-extension-version>1.1.1 Beta</span> · 内测版</h2>
-    <p><strong>2026 年 12 月 29 日 · 知乎草稿核对</strong>　修复空图注提示被计入正文、导致图文草稿误报「保存待确认」的问题。旧任务有草稿地址时，点「核对分发结果」即可重新检查原稿，无需再次发送。<a href="../docs/distribution/#zhihu">查看处理步骤</a></p>
-    <p>相比 1.0 Beta，新增 <a href="../docs/distribution/#tech-blogs">博客园、魔搭社区、飞桨 AI Studio</a>、<a href="../docs/distribution/#drives">钉钉文档、腾讯文档</a>、<a href="../docs/distribution/#posts">Reddit 和 Stack Overflow</a>。现支持 <strong>35 个分发目标</strong>，包括 29 个草稿平台、5 个云文档平台和 1 个本地笔记应用。公开发布仍由你在目标平台完成。</p>
-    <p><strong>导入与编辑</strong>　<a href="../docs/quick-start/#import">导入 ZIP</a> 时按相对路径匹配配图。导入 Word 时保留书签、常见公式和图片链接。改进从 Notion 和网页粘贴图文时的图片顺序。现在可以<a href="../docs/editor/#edit-blocks">整块粘贴或撤销表格、调整多行代码缩进</a>。行内公式和代码中的竖线不再导致表格错列。</p>
-    <p><strong>配图与重试</strong>　改进稀土掘金和火山引擎的图片链接核对。博客园、魔搭社区和飞桨 AI Studio 在上传前检查图片，重试同一任务时可复用原账号已上传且仍有效的配图。<a href="../docs/distribution/#recovery">查看中断后的处理方法</a></p>
-    <p><a href="../install/#download">下载浏览器扩展</a> · <a href="../install/#update">更新已有版本</a> · <a href="../privacy/#feedback">反馈问题</a></p>
+    <h2 id="beta">LinkGo <span data-extension-version>1.2.0 Beta</span></h2>
+    <p class="release-actions"><a class="guide-action" href="../install/#download">下载扩展</a><a href="../install/#update">更新已有版本</a><a href="#history">历史版本 ↓</a></p>
+    <p>本版重点改进多图文章的首次分发和草稿核对。仍支持 <a href="../platforms/">35 个分发目标</a>，公开发布由你在目标平台完成。</p>
+    <ul class="release-changes">
+      <li><strong>图片与迁移</strong>　分发前先读取需要上传的外链原图。同一轮分发可复用已读取的图片，缺图时可<a href="../docs/editor/#check-images">批量补图</a>。换电脑时，用<a href="../docs/editor/#export">离线图文包</a>带走正文、封面和配图。</li>
+      <li><strong>首次分发</strong>　<a href="../docs/distribution/#infoq">InfoQ</a> 会等待长文中的图片加载，核对原稿后可按提示补齐缺图。<a href="../docs/distribution/#huawei">华为云</a>写作页重新加载时，先等上传入口就绪。开源中国按完整的 Markdown 正文核对长文。</li>
+      <li><strong>草稿与重试</strong>　51CTO 保存回执延迟时，会尝试查找并核对原稿。若仍显示「保存待确认」，请先<a href="../docs/distribution/#recovery">核对分发结果</a>，避免重复建稿。</li>
+      <li><strong>导入与账号</strong>　导入前重新读取网页内容，改进钉钉文档和腾讯文档的粘贴识别。抖音、X 等平台登录状态暂时不明确时，可在<a href="../docs/distribution/#accounts">账号窗口</a>等待复查。</li>
+      <li><strong>文档与笔记</strong>　加强飞书、语雀和 Notion 的保存核对。Obsidian 写入中断后，重试时沿用原文件名，遇到已改动的文件会停止覆盖。</li>
+    </ul>
 
+    <h2 id="history">历史版本</h2>
+    <h3 class="release-entry" id="v1.1.1-beta">1.1.1 Beta</h3>
+    <p class="release-meta"><time datetime="2026-12-29">2026 年 12 月 29 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.1.1-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.1.1-beta/linkgo-extension.zip">下载 1.1.1</a></p>
+    <p>修复知乎图片下方的空图注被计入正文，导致草稿误报「保存待确认」的问题。旧任务有草稿地址时，可直接<a href="../docs/distribution/#zhihu">核对知乎原稿</a>。</p>
+
+    <h3 class="release-entry" id="v1.1-beta">1.1 Beta</h3>
+    <p class="release-meta"><time datetime="2026-12-29">2026 年 12 月 29 日</time><a href="https://github.com/IvanCodesDev/Linkgo/commit/1a963e688221062890fda3d9d761c6a313194bb4">构建记录</a><a href="https://github.com/IvanCodesDev/Linkgo/raw/1a963e688221062890fda3d9d761c6a313194bb4/apps/website/downloads/linkgo-extension.zip">下载 1.1</a></p>
+    <p>新增博客园、魔搭社区、飞桨 AI Studio、钉钉文档、腾讯文档、Reddit 和 Stack Overflow，分发目标从 28 个增至 35 个。改进 ZIP 配图匹配、Word 导入、表格粘贴和多行代码缩进。</p>
+
+    <h3 class="release-entry" id="v1.0-beta">1.0 Beta</h3>
+    <p class="release-meta"><time datetime="2026-12-25">2026 年 12 月 25 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.0-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.0-beta/linkgo-extension.zip">下载 1.0</a></p>
+    <p id="早期版本回顾">内置 Markdown 编辑器，支持 28 个分发目标。提供多平台草稿保存、稿件管理、任务历史和本地备份。</p>
+    <p class="guide-tip"><span>切换版本前，请先<a href="../docs/editor/#backup">备份文章库</a>。旧版可能无法读取新版保存的部分数据。</span></p>
+
+    <h2 id="features">功能与用法</h2>
     <h3 id="import">从已有文章开始</h3>
     <ul>
       <li><strong>网页文章</strong>　打开 CSDN 或微信公众号的已发表文章，点扩展图标，核对标题和图片数量后导入。从 CSDN 作者主页点进文章也可以识别。</li>
@@ -65,12 +84,6 @@
     </ul>
     <p>原稿保存在当前浏览器中。更换电脑、切换浏览器或清除站点数据前，请先<a href="../docs/editor/#backup">备份文章库</a>。</p>
 
-    <h2>早期版本回顾</h2>
-    <ul>
-      <li><strong>文章编辑</strong>　支持 Markdown 编辑与预览、图片、表格、代码块和数学公式。</li>
-      <li><strong>多平台分发</strong>　一次选择多个目标，按平台支持情况同步正文、简介和封面。</li>
-      <li><strong>稿件管理</strong>　可查找历史任务、恢复文章版本，也能导出本地备份。</li>
-    </ul>
   </main>
 </body>
 </html>

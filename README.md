@@ -8,16 +8,17 @@
 <p align="center">内置 Markdown 编辑器的浏览器扩展，无需启动本地服务。<br>直接写稿或导入文章，按平台微调标题、简介与封面，一键同步至 35 个平台的草稿箱、云文档或本地笔记。</p>
 
 <p align="center">
-  <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.1.1-beta"><img src="https://img.shields.io/badge/LinkGo-1.1.1%20Beta-FF6146?style=flat-square" alt="LinkGo 1.1.1 Beta"></a>
+  <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.0-beta"><img src="https://img.shields.io/badge/LinkGo-1.2.0%20Beta-FF6146?style=flat-square" alt="LinkGo 1.2.0 Beta"></a>
   <a href="https://ivancodesdev.github.io/Linkgo/install/"><img src="https://img.shields.io/badge/Browser-Chrome%20%7C%20Edge-2684C7?style=flat-square" alt="Chrome 和 Edge"></a>
   <a href="https://ivancodesdev.github.io/Linkgo/docs/editor/"><img src="https://img.shields.io/badge/Editor-Markdown-287E72?style=flat-square&amp;logo=markdown&amp;logoColor=white" alt="Markdown 编辑器"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.1.1-beta/linkgo-extension.zip"><strong>下载浏览器扩展</strong></a> ·
+  <a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.0-beta/linkgo-extension.zip"><strong>下载浏览器扩展</strong></a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/">项目官网</a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/docs/"><strong>使用手册</strong></a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/platforms/">支持平台</a> ·
+  <a href="https://ivancodesdev.github.io/Linkgo/changelog/">更新记录与历史版本</a> ·
   <a href="https://github.com/IvanCodesDev/Linkgo/issues/new/choose">反馈问题</a>
 </p>
 
@@ -28,7 +29,7 @@
 
 ## 快速开始
 
-1. **安装扩展**　[下载扩展](https://github.com/IvanCodesDev/Linkgo/releases/download/v1.1.1-beta/linkgo-extension.zip)并解压，在 Chrome 或 Edge 中开启开发者模式，加载包含 `manifest.json` 的目录。已安装的用户请按[更新说明](https://ivancodesdev.github.io/Linkgo/install/#update)保留原稿。
+1. **安装扩展**　[下载扩展](https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.0-beta/linkgo-extension.zip)并解压，在 Chrome 或 Edge 中开启开发者模式，加载包含 `manifest.json` 的目录。已安装的用户请按[更新说明](https://ivancodesdev.github.io/Linkgo/install/#update)保留原稿。
 2. **导入文章**　点击工具栏的 LinkGo 打开编辑器，直接写稿，或点击「导入」后拖入上方示例 ZIP（无需解压）。也可以在 CSDN 原文页点击 LinkGo，选择「导入到文章编辑器」。
 3. **检查并分发**　核对配图、勾选目标平台，点击「分发前检查」预览各平台的标题与格式。仅试用示例时，点「返回编辑」即可。
 
@@ -81,6 +82,7 @@ npm start
 | `npm run test:clipboard -- --matrix` | 轮换 35 种剪贴板来源，检查混合图文两次 ZIP 导出、恢复后的内容与图片位置 |
 | `npm run test:tech -- 0 --packed` | 用下载包中的扩展模块模拟博客园、魔搭和飞桨的多图中断恢复与草稿核对 |
 | `npm run test:packaged` | 从下载包加载扩展模块，运行整套测试 |
+| `npm run setup:browser` 和 `npm run test:browser` | 用 Chromium 加载安装包，模拟平台响应，验证导入、分发与中断恢复。详见[浏览器回归说明](apps/extension-tests/browser/) |
 | `npm run pack:extension` | 生成 `dist/linkgo-extension.zip` 并更新站点下载包 |
 | `npm run pack:beta` | 完成校验，在 `dist/` 生成内测包和 SHA-256 校验文件 |
 | `npm run build:website` | 构建官网到 `apps/website/dist` |

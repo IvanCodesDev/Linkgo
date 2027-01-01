@@ -6,4 +6,5 @@ export function usesBodyDigest(platform:string):boolean
 export function mediaManagement(platform:string):string|undefined
 export function baijiahaoCandidate(value:string):string|undefined
 export function baijiahaoEditor(id:unknown):string|undefined
+export function aliyunConflictEditor(message:unknown):string|undefined
 export function draftLink(platform:string,address:string):{id:string,url:string,direct:boolean}

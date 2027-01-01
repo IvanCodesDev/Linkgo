@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {page,browser} from './draftHarness.mjs'
-import {drivePage,driveDocument,driveFilename,driveFolders,dingDocumentAddress} from '../../extension/driveDocument.js'
+import {drivePage,driveDocument,driveFilename,driveFolders,dingDocumentAddress,readPersonalFeishu} from '../../extension/driveDocument.js'
 import {communityPost,questionSource} from '../../extension/communityPost.js'
 import {postImageLink,redditBoard,redditDraftPage,draftLink} from '../../extension/draftLinks.mjs'
 import {checkedDocumentLink,documentLink} from '../../extension/documentLinks.mjs'
@@ -398,6 +398,55 @@ test('two images in one caption keep their order and both public addresses outsi
   assert.equal(proof.source,prefix+'[see 配图 1 and 配图 2]('+url+') [查看配图 1](<https://example.org/a.png>) [查看配图 2](<https://example.org/b.png>) end')
 })
 
+test('optional writer activation skips changed tabs, queues and a user switch during a browser drag',async t=>{
+  const old=globalThis.chrome
+  t.after(()=>{globalThis.chrome=old})
+  let active=1,attempts=0,paints=0
+  globalThis.chrome={tabs:{
+    query:async()=>[{id:active}],
+    get:async id=>({id,active:id===active,windowId:1}),
+    update:async()=>{
+      attempts++
+      active=3
+      throw Error('Tabs cannot be edited right now')
+    }
+  }}
+  const tab={id:2,windowId:1}
+  const paint=()=>{paints++}
+  await whileVisible(tab,paint,()=>false)
+  assert.equal(attempts,0)
+  await whileVisible(tab,paint,prior=>prior.id===1)
+  assert.equal(attempts,1)
+  await whileVisible(tab,paint,prior=>prior.id===1)
+  assert.equal(attempts,1)
+  assert.equal(active,3)
+  assert.equal(paints,0)
+})
+
+for(const change of ['switch','move'])test('restoring the editor after a refused tab change respects a user '+change,async t=>{
+  const old=globalThis.chrome
+  t.after(()=>{globalThis.chrome=old})
+  let active=1,originalWindow=1,paints=0
+  const requests=[]
+  globalThis.chrome={tabs:{
+    query:async()=>[{id:active}],
+    get:async id=>({id,active:id===active,windowId:id===1?originalWindow:1}),
+    update:async id=>{
+      requests.push(id)
+      if(id===1&&requests.length===2){
+        if(change==='switch')active=3
+        else originalWindow=2
+        throw Error('Tabs cannot be edited right now')
+      }
+      active=id
+    }
+  }}
+  await whileVisible({id:2,windowId:1},()=>{paints++},prior=>prior.id===1)
+  assert.deepEqual(requests,[2,1])
+  assert.equal(paints,1)
+  assert.equal(active,change==='switch'?3:2)
+})
+
 test('foreground activation restores only the original still-active tab, never replays the writer',async t=>{
   let active=1,runs=0
   const old=globalThis.chrome
@@ -533,6 +582,44 @@ test('DingTalk waits for a stable visible profile before binding the drive or co
   assert.ok(!seen.includes('import'))
 })
 
+for(const platform of ['dingtalk','tencentdocs','stackoverflow'])test(platform+' suspends during submission without blocking a second editor in the same window',async t=>{
+  const document=platform!=='stackoverflow'
+  const entered=Promise.withResolvers()
+  const arrived=Promise.withResolvers()
+  const {tabs,seen}=browser(t,({action,active})=>{
+    if(action==='ready'||action==='mode')return {ready:true,account:'mine'}
+    if(action==='find')return {mentioned:false}
+    assert.equal(action,document?'import':'fill')
+    assert.equal(active,platform!=='tencentdocs')
+    entered.resolve()
+    return arrived.promise
+  })
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    assert.ok(ms>=2000&&ms<=120000)
+    const controller=new AbortController()
+    setImmediate(()=>controller.abort())
+    return controller.signal
+  })
+  const target=await chrome.tabs.create({url:reddit})
+  let activations=0
+  const send=document?driveDocument({platform,destination:{account:'mine',id:'personal-drive'},taskId:uuid,title:docTitle,word:'UEsDBA=='},()=>{}):
+    communityPost({...submission,platform,destination:undefined},()=>{})
+  const failure=assert.rejects(send,e=>e.needsCheck&&/未响应/.test(e.message))
+  await entered.promise
+  const next=whileVisible(target,async()=>{
+    assert.ok((await chrome.tabs.get(target.id)).active)
+    activations++
+  })
+  await Promise.all([failure,next])
+  assert.equal(activations,1)
+  assert.ok((await chrome.tabs.get(0)).active)
+  assert.equal(tabs.size,document?2:3)
+  arrived.resolve({sent:true,filled:true})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(seen.filter(v=>v===(document?'import':'fill')).length,1)
+  assert.ok(!seen.includes('save'))
+})
+
 test('two concurrent foreground phases restore the studio even when the first one fails',async t=>{
   browser(t,()=>assert.fail('unexpected script'))
   const first=await chrome.tabs.create({url:ding}),second=await chrome.tabs.create({url:reddit})
@@ -635,6 +722,12 @@ test('a read-only same-title lookup never writes a receipt or imports anything',
   assert.deepEqual(storage,{})
 })
 
+test('a Feishu login redirect inside a personal-document read stays an actionable login error',async t=>{
+  const {seen}=browser(t,()=>({login:true}))
+  await assert.rejects(readPersonalFeishu({integrityVersion:1,title:docTitle,html:'<p>正文</p>'},
+    'https://my.feishu.cn/docx/Abcd1234567890',true),/请登录飞书/)
+  assert.deepEqual(seen,['read'])
+})
 test('drive interruptions after file selection are uncertain and only allow readback',async t=>{
   let uploaded=false
   const {seen}=browser(t,({action})=>{
@@ -646,12 +739,62 @@ test('drive interruptions after file selection are uncertain and only allow read
   })
   const message={platform:'tencentdocs',destination:{account:'mine',id:'personal-drive'},taskId:uuid,title:docTitle,word:'UEsDBA=='}
   await assert.rejects(driveDocument(message,()=>{}),error=>error.needsCheck&&/connection dropped/.test(error.message))
-  const expected=await driveDocument({...message,verifyOnly:true},()=>{},id=>assert.equal(id,tencentId))
-  assert.equal(expected.url,'https://docs.qq.com'+tencentId)
+  await assert.rejects(driveDocument({...message,verifyOnly:true},()=>{},()=>assert.fail('title only')),
+    error=>error.needsCheck&&/正文/.test(error.message))
   assert.equal(seen.filter(v=>v==='import').length,1)
 })
 
 const submission={platform:'reddit',taskId:uuid,title:text,markdown:'New draft',html:'<p>New draft</p>',images:[],destination:{id:'example'}}
+for(const platform of ['reddit','stackoverflow'])for(const type of ['late recovery','brief match']){
+  test(platform+' requires a stable restored draft on '+type,async t=>{
+    const question=platform==='stackoverflow'
+    const expected='New draft'
+    const hash=await imageDigest(JSON.stringify([platform,text,expected,[],[]]))
+    let inspected=0
+    const {seen}=browser(t,({action,input})=>{
+      if(action==='ready'||action==='mode')return {ready:true}
+      if(action!=='inspect')assert.fail(action)
+      let actual=expected
+      if(!question||input.source){
+        inspected++
+        if(type==='late recovery'?inspected<=2:inspected>(question?1:2))actual='An older version'
+      }
+      return {title:text,text:actual,links:[],code:[],...(question?{source:actual,markdown:true}:{address:reddit+'?draft='+uuid})}
+    })
+    const verify=()=>communityPost({...submission,platform,bodyDigest:hash,receiptId:hash,verifyOnly:true},()=>{})
+    if(type==='late recovery')assert.ok((await verify()).url)
+    else await assert.rejects(verify(),/不一致|变化/)
+    assert.ok(!seen.includes('fill')&&!seen.includes('save'))
+  })
+}
+test('Reddit avoids drawer selection when the writer has already restored a matching draft',async t=>{
+  const hash=await imageDigest(JSON.stringify(['reddit',text,'New draft',[],[]]))
+  let hydrated=false
+  const {seen}=browser(t,({action})=>{
+    if(action==='ready')return {ready:true}
+    if(action==='list'){hydrated=true;return {loaded:true}}
+    if(action==='inspect')return hydrated?{title:text,text:'New draft',links:[],code:[],address:reddit+'?draft='+uuid}:{waiting:true}
+    assert.fail(action)
+  })
+  const receipt=await communityPost({...submission,bodyDigest:hash,receiptId:hash,verifyOnly:true},()=>{})
+  assert.ok(receipt.url)
+  assert.ok(!seen.includes('select')&&!seen.includes('save'))
+})
+test('Reddit checks the signed-in author even for a post addressed to a community',async t=>{
+  const hash=await imageDigest(JSON.stringify(['reddit',text,'New draft',[],[]]))
+  let owner='other'
+  const {seen}=browser(t,({action})=>{
+    if(action==='ready')return {ready:true}
+    if(action==='inspect')return {title:text,text:'New draft',links:[],code:[],owner,address:reddit+'?draft='+uuid}
+    assert.fail(action)
+  })
+  await bindDraftAccount('reddit',uuid,'tester',false)
+  const verify=()=>communityPost({...submission,bodyDigest:hash,receiptId:hash,verifyOnly:true},()=>{})
+  await assert.rejects(verify(),/账号/)
+  owner='tester'
+  assert.ok((await verify()).url)
+  assert.ok(!seen.includes('fill')&&!seen.includes('save'))
+})
 test('Reddit writes only to the selected community and verifies the real draft before offering its link',async t=>{
   const result={title:text,text:'New draft',links:[],code:[]}
   const {seen,tabs}=browser(t,({action,current,active,input})=>{
@@ -850,6 +993,82 @@ test('Tencent ignores a file label that happens to have the login method as its 
   assert.equal(key.account,(await call('ready')).account)
 })
 
+for(const platform of ['reddit','stackoverflow']){
+  const isReddit=platform==='reddit'
+  const fields=isReddit?'<input name="title"><textarea name="body"></textarea>':
+    '<input id="post-title-input"><textarea id="wmd-input"></textarea>'
+  const source='Can the same form be reloaded safely while a draft is being edited? '.repeat(6)
+  const input={title:text,community:isReddit?'example':undefined,handle:isReddit?'tester':undefined,
+    markdown:source,html:'<p>'+source+'</p>',images:[]}
+  for(const change of ['disabled','readonly','hidden','second field','stale session','disabled on focus']){
+    test(platform+' checks the active editor again after the title on '+change,async t=>{
+      const {call,doc}=page(t,isReddit?reddit:stack,fields)
+      const subject=doc.querySelector('input'),body=doc.querySelector('textarea')
+      let writes=0
+      body.oninput=()=>writes++
+      if(change==='disabled on focus')body.onfocus=()=>{body.readOnly=true}
+      subject.oninput=()=>{
+        if(change==='hidden')body.setAttribute('aria-hidden','true')
+        if(change==='disabled')body.disabled=true
+        if(change==='readonly')body.readOnly=true
+        if(change==='stale session')doc.body.insertAdjacentHTML('afterbegin','<header><button>Log In</button></header>')
+        if(change==='second field')doc.body.insertAdjacentHTML('beforeend',fields)
+      }
+      const result=await call('fill',input)
+      assert.equal(writes,0)
+      assert.equal(body.value,'')
+      assert.ok(result.error&&result.started)
+    })
+  }
+  test(platform+' never touches a locked subject or body even on a blank form',async t=>{
+    const {call,doc}=page(t,isReddit?reddit:stack,fields)
+    doc.querySelector('textarea').setAttribute('aria-disabled','true')
+    const result=await call('fill',input)
+    assert.equal(doc.querySelector('input').value,'')
+    assert.equal(doc.querySelector('textarea').value,'')
+    assert.ok(result.error)
+    assert.ok(!result.started)
+  })
+  test(platform+' does not issue a proof from a detached textarea after a rerender',async t=>{
+    const {call,doc}=page(t,isReddit?reddit:stack,fields)
+    const area=doc.querySelector('textarea')
+    area.oninput=()=>area.replaceWith(area.cloneNode(false))
+    const result=await call('fill',input)
+    assert.ok(result.error&&result.started)
+    assert.ok(!result.filled)
+  })
+}
+
+test('Reddit stops before writing or saving with a different visible profile',async t=>{
+  const {doc,call}=page(t,reddit,'<header><a href="/user/someone/">View Profile</a></header><input name="title"><textarea name="body"></textarea><button>Save draft</button>')
+  const identity={handle:'tester',community:'example'}
+  const input={title:text,markdown:'Forum',html:'<p>Forum</p>',images:[],...identity}
+  const other=await call('fill',input)
+  assert.match(other.error||'',/账号|资料/)
+  assert.equal(doc.querySelector('input').value,'')
+  const link=doc.querySelector('a')
+  link.href='/user/tester/'
+  const filled=await call('fill',input)
+  assert.ok(filled.filled,filled.error)
+  let clicks=0
+  doc.querySelector('button').onclick=()=>clicks++
+  link.href='/user/another/'
+  const result=await call('save',{...filled,...identity})
+  assert.match(result.error||'',/账号|资料/)
+  assert.equal(clicks,0)
+})
+
+test('Reddit allows an automatically restored post to finish loading before opening the drawer',async t=>{
+  const {call,doc}=page(t,reddit,'<input name="title"><textarea name="body"></textarea><button>Drafts</button>')
+  let clicks=0
+  doc.querySelector('button').onclick=()=>clicks++
+  doc.querySelector('input').value=text
+  assert.equal((await call('list',{title:text,read:true})).waiting,true)
+  doc.querySelector('textarea').value='Hydrated'
+  assert.equal((await call('list',{title:text,read:true})).loaded,true)
+  assert.equal(clicks,0)
+})
+
 test('Stack Overflow stops before inserting text if an old tag or an attachment hydrates while setting the title',async t=>{
   for(const extra of ['<span class="s-tag">python</span>','<input id="tagnames" value="python">','<button>Restore draft</button>']){
     const {doc,call}=page(t,stack,'<section id="ask-question-container"><input id="post-title-input"><textarea id="wmd-input"></textarea></section>')
@@ -914,6 +1133,8 @@ test('a read-only personal Reddit post cannot be attributed to a different named
   await bindDraftAccount('reddit',uuid,'tester',false)
   const repeat=()=>communityPost({...submission,receiptId:hash,bodyDigest:hash,verifyOnly:true,destination:{id:'@me'}},()=>{})
   await assert.rejects(repeat(),/账号|个人资料/)
+  profile=undefined
+  await assert.rejects(repeat(),/个人资料/)
   profile='tester'
   assert.ok((await repeat()).url)
   assert.ok(!seen.includes('fill')&&!seen.includes('save'))
@@ -1453,6 +1674,47 @@ for(const [platform,id] of [['dingtalk',dingId],['tencentdocs',tencentId]]){
     assert.equal(pinned.url,found.url)
     assert.equal(pinned.integrity.body,undefined)
     assert.equal(seen.filter(a=>a==='import').length,1)
+  })
+
+  for(const mode of ['no hints','image only','different link','unloaded image','wrong image count']){
+    test(platform+' recovery cannot pin a title-only or conflicting document: '+mode,async t=>{
+      const saved=[]
+      const {seen}=browser(t,({action,input})=>{
+        if(action==='ready')return {account:'mine'}
+        if(action==='find')return {mentioned:true,url:documentLink(platform,id)}
+        if(action==='read'){
+          if(input.probe)return {opened:true,bodyLength:4,loadedImages:1}
+          if(mode==='different link')return {opened:true,checks:{body:'text',images:'loaded',links:'changed',changedLink:1}}
+          if(mode==='unloaded image')return {opened:true,checks:{body:'text',images:'count'}}
+          if(mode==='wrong image count')return {opened:true,checks:{body:'text'}}
+          return {opened:true}
+        }
+        assert.fail(action)
+      })
+      const request={platform,destination:{account:'mine',id:'personal-drive'},taskId:uuid,title:docTitle,verifyOnly:true,
+        html:mode==='image only'?'<img>':'<p>核对原稿</p><img>',integrityVersion:1,
+        driveHint:mode==='no hints'?undefined:{characters:mode==='image only'?0:4,pictures:1}}
+      await assert.rejects(driveDocument(request,()=>{},value=>saved.push(value)),error=>error.needsCheck&&/核对/.test(error.message))
+      assert.deepEqual(saved,[])
+      assert.ok(!seen.includes('import'))
+    })
+  }
+
+  test(platform+' a complete readback can confirm a matching candidate even without loading hints',async t=>{
+    const saved=[]
+    const {seen}=browser(t,({action,input})=>{
+      if(action==='ready')return {account:'mine'}
+      if(action==='find')return {mentioned:true,url:documentLink(platform,id)}
+      if(action==='read'&&input.probe)return {opened:true,bodyLength:4,loadedImages:1}
+      if(action==='read'&&input.html)return {opened:true,checks:{body:'text',images:'loaded',imagePositions:'match'}}
+      assert.fail(action)
+    })
+    const request={platform,destination:{account:'mine',id:'personal-drive'},taskId:uuid,title:docTitle,verifyOnly:true,
+      html:'<p>核对原稿</p><img>',integrityVersion:1}
+    const result=await driveDocument(request,()=>{},value=>saved.push(value))
+    assert.deepEqual(saved,[id])
+    assert.equal(result.integrity.images,'loaded')
+    assert.ok(!seen.includes('import'))
   })
 
   test(platform+' a slow cloud document keeps probing while text or pictures advance without repeatedly sending the article',async t=>{

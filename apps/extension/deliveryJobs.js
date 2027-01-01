@@ -1,13 +1,14 @@
 import {techSites,preparationInterrupted} from './techSites.mjs'
 import {browserErrorPage,numberedReceipt,readPicturePlan} from './deliveryIntegrity.mjs'
-import {ctoLookupBlocked} from './ctoAccess.mjs'
+import {ctoLookupBlocked,ctoReceiptKey} from './ctoAccess.mjs'
 import {queueCto,isCtoQueued,dequeueCto} from './ctoWait.js'
 import {attemptOf,readJobRecord,saveCheckpoint,saveConfirmed} from './deliveryQueue.js'
 import {columnLink} from './columnLinks.mjs'
 import {documentLink,checkedDocumentLink} from './documentLinks.mjs'
-import {redditBoard,validDigestId,baijiahaoEditor,draftLink,mediaManagement,tracksDraftId,usesBodyDigest} from './draftLinks.mjs'
+import {redditBoard,validDigestId,baijiahaoEditor,aliyunConflictEditor,draftLink,mediaManagement,tracksDraftId,usesBodyDigest} from './draftLinks.mjs'
 
 const active = new Map()
+const mediaProofNames={primebot:'启元',weibo:'微博',bilibili:'哔哩哔哩',toutiao:'头条号',baijiahao:'百家号',sohu:'搜狐号',netease:'网易号'}
 const interrupted = '分发已中断，尚未确认保存结果，请先核对平台草稿箱'
 
 function storedIdFor(platform,saved){
@@ -63,10 +64,11 @@ export async function startDelivery(message, origin, deliver, context={}) {
   const documentTarget=message.platform==='dingtalk'||message.platform==='tencentdocs'||message.platform==='yuque'||message.platform==='feishu'||message.platform==='notion'
   const column=documentTarget||message.platform==='weibo'||message.platform==='bilibili'
   const job = {...attempt,progress:{percent:30,label:message.verifyOnly?'准备核对原稿':'准备分发'}}
-  let savedDraft,uploadHash,bodyDigest,postBoard,picturePlan,tableDigest
+  let savedDraft,uploadHash,bodyDigest,postBoard,picturePlan,tableDigest,mediaDigest
   const redditDigest=value=>message.platform==='reddit'&&typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)?value:undefined
-  const draftProof=()=>({...(bodyDigest?{bodyDigest}:{}),...(picturePlan?{picturePlan}:{}),...(tableDigest?{tableDigest}:{})})
+  const draftProof=()=>({...(bodyDigest?{bodyDigest}:{}),...(picturePlan?{picturePlan}:{}),...(tableDigest?{tableDigest}:{}),...(mediaDigest?{mediaDigest}:{})})
   const digestOnly=usesBodyDigest(message.platform)
+  const retainBeforeId=message.platform==='baijiahao'||!!mediaManagement(message.platform)
   let preparing=false
   active.set(key, job)
   try {
@@ -96,6 +98,10 @@ export async function startDelivery(message, origin, deliver, context={}) {
       active.delete(key)
       return
     }
+    if(message.platform==='aliyun'&&aliyunConflictEditor(saved?.result?.error)){
+      active.delete(key)
+      return
+    }
     const prior=message.platform==='baijiahao'&&saved?.result?.url?saved.result:null
     const recheck=message.verifyOnly&&prior?.verificationWarning
     if(message.xBlankId!==undefined&&(message.platform!=='x'||message.repair||message.verifyOnly||message.openOnly||
@@ -104,6 +110,9 @@ export async function startDelivery(message, origin, deliver, context={}) {
     }
     // A repair is an explicit write to an existing draft. Read-only checks
     // and retries must never turn into repairs, or vice versa.
+    if(message.headingsOnly&&(message.platform!=='infoq'||!message.repair||message.imagesOnly||
+      !/标题数量不符|标题修复|六级标题/.test(saved?.result?.error||'')))
+      throw new Error('InfoQ 标题修复回执已变化，请重新核对草稿箱')
     if(message.imagesOnly){
       const missing=saved?.result?.error?.match(/图片数量不符（0\/([1-9]\d*)）/)
       const partial=saved?.result?.error?.match(/^重开草稿后已确认尾部配图（([1-9]\d*)\/([1-9]\d*)），请核对草稿箱$/)
@@ -111,6 +120,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
       const total=Number(partial?.[2]||missing?.[1])
       message={...message,suffix}
       if(!message.repair||message.platform!=='infoq'||suffix>=total||
+        message.expectedSuffix!==undefined&&message.expectedSuffix!==suffix||
         total!==message.html?.match(/<img\b/gi)?.length)
         throw new Error('InfoQ 配图回执已变化，请重新核对草稿箱')
     }
@@ -123,6 +133,16 @@ export async function startDelivery(message, origin, deliver, context={}) {
     // A retry may come from a stale window that never saw the issued ID.
     // Only the extension's own record can direct a lookup.
     const storedReceiptId=storedIdFor(message.platform,saved)
+    if(Object.hasOwn(mediaProofNames,message.platform)){
+      // Only the extension's original draft checkpoint can identify these
+      // media. Never accept a replacement digest from a verification request.
+      if((storedReceiptId||retainBeforeId)&&saved?.mediaDigest!=null){
+        if(typeof saved.mediaDigest!=='string'||!/^[a-f0-9]{64}$/.test(saved.mediaDigest))
+          throw Error(mediaProofNames[message.platform]+'配图校验记录不完整，请核对平台草稿箱')
+        mediaDigest=saved.mediaDigest
+      }
+      message={...message,mediaDigest}
+    }
     if(digestOnly){
       // The worker owns both the draft ID and the submitted Markdown hash.
       // A stale Studio tab may only request a check of this exact record.
@@ -237,6 +257,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
     if (!verifyReceipt&&!resumeYuque&&!resumeReddit) {
       preparing=Object.hasOwn(techSites,message.platform)
       await chrome.storage.local.set({[key]:{...attempt,pending:true,...(preparing?{stage:'preparing'}:{}),
+        ...(retainBeforeId?draftProof():{}),
         ...(message.candidateId?{candidateId:message.candidateId}:{})}})
     }
     if(context.resume)await dequeueCto(key)
@@ -264,6 +285,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
         const closing=yuque&&hash===null
         receiptId=id
         coverUri=uri
+        if(!digestOnly&&Object.hasOwn(mediaProofNames,message.platform)&&typeof hash==='string'&&/^[a-f0-9]{64}$/.test(hash))mediaDigest=hash
         if(digestOnly){
           if(!/^[a-f0-9]{64}$/.test(hash))throw Error('缺少草稿校验值，请核对平台草稿箱')
           bodyDigest=hash
@@ -285,8 +307,18 @@ export async function startDelivery(message, origin, deliver, context={}) {
         }
       }:message.platform==='baijiahao'?async(id,receipt)=>{
         receiptId=id
-        await saveConfirmed(key,{...attempt,receiptId:id,result:receipt})
+        await saveConfirmed(key,{...attempt,receiptId:id,result:receipt,...draftProof()})
       }:undefined
+      if(retainBeforeId&&!message.verifyOnly)checkpoint.beforeSave=async hash=>{
+        // A lost save reply may leave no number. Keep the ordered media
+        // digest before the POST so same-title lookups can still use it.
+        if(!hash&&!mediaDigest)return
+        const name=mediaProofNames[message.platform]
+        if(hash!==undefined&&!/^[a-f0-9]{64}$/.test(hash))throw Error('无法校验'+name+'配图，未提交草稿')
+        mediaDigest=hash
+        try{await chrome.storage.local.set({[key]:{...attempt,pending:true,...draftProof()}})}
+        catch{throw Error('无法保存'+name+'配图记录，未提交草稿，请释放存储空间后重试')}
+      }
       // These three APIs only create a draft on the final POST. The
       // pre-save marker must be closed on disk before that request. A
       // worker restart can lose both in-memory and session-only receipts.
@@ -296,6 +328,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
         catch{throw Error('无法更新本地分发记录，未提交草稿，请释放存储空间后重试')}
         preparing=false
       }
+      if(message.platform==='51cto')message={...message,[ctoReceiptKey]:key}
       result = await deliver(message, (percent,label) => { job.progress = {percent,label} },checkpoint)
       if(savedDraft&&result?.url!==savedDraft.url)throw new Error('未能核对原草稿，已保留原编辑地址')
       if(receiptId&&!sameDraft(message.platform,receiptId,result?.url))throw new Error('草稿编号与原记录不符，请核对平台草稿箱')
@@ -324,7 +357,8 @@ export async function startDelivery(message, origin, deliver, context={}) {
     const needsCheck=Boolean(!loginRequired&&result?.error && (unconfirmed || message.verifyOnly || message.repair || /核对.*草稿箱|尚未确认|未确认保存|未收到.*草稿编号/.test(result.error)))
     if(preparing&&attempt.attempt&&result?.error&&!needsCheck&&!receiptId)
       result={...result,beforeSaveAttempt:attempt.attempt}
-    const record={...attempt,result,needsCheck,...(postBoard&&result?.error?{postBoard}:{}),...(result?.error?draftProof():{}),...(uploadHash&&result?.error?{uploadHash}:{}),...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}
+    const keepProof=result?.error||result?.verificationWarning
+    const record={...attempt,result,needsCheck,...(postBoard&&result?.error?{postBoard}:{}),...(keepProof?draftProof():{}),...(uploadHash&&result?.error?{uploadHash}:{}),...(receiptId?{receiptId}:{}),...(coverUri?{coverUri}:{})}
     if(result?.url||result?.mediaId)await saveConfirmed(key,record)
     else if(receiptId)await saveCheckpoint(key,record)
     else await chrome.storage.local.set({[key]:record})
@@ -345,6 +379,18 @@ export async function deliveryStatus(message, origin) {
   if (job) return {...attemptOf(job),...(job.result ? {result:job.result} : {progress:job.progress})}
   const saved = readStored(message.platform,await readJobRecord(key))
   const attempt=attemptOf(saved)
+  // The writer records an accepted 51CTO ID before closing its tab. If
+  // the worker stopped there, recover only that exact origin's receipt.
+  if(message.platform==='51cto'&&(!saved||saved.pending===true&&!saved.result)){
+    const cacheKey='community:51cto:'+message.taskId
+    const copy=(await chrome.storage.local.get(cacheKey))[cacheKey]
+    if(copy?.accepted===true&&copy.jobKey===key&&attemptOf(copy).attempt&&
+      (!saved||copy.attempt===attempt.attempt)){
+      let link
+      try{link=draftLink('51cto',copy.url)}catch{/* No valid server ID. */}
+      if(link&&link.url===copy.url)return {attempt:copy.attempt,result:{url:link.url}}
+    }
+  }
   if (saved?.pending) return {...attempt,result:{error:interrupted,
     ...(message.platform==='baijiahao'&&baijiahaoEditor(saved.candidateId)?{candidateId:saved.candidateId}:{})}}
   if(saved?.result?.error&&storedIdFor(message.platform,saved))

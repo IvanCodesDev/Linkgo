@@ -6,7 +6,11 @@ import {createRequire,registerHooks} from 'node:module'
 import {createHash} from 'node:crypto'
 
 const root=new URL('../extension/',import.meta.url).href
-const release=new URL('../website/downloads/linkgo-extension.zip',import.meta.url)
+// A direct local test can exercise an isolated candidate while Chromium is
+// still reading the previous build. Package checks invoked via npm always
+// inspect the actual website download, even with a candidate in the shell.
+const candidate=!process.env.npm_lifecycle_event&&process.env.LINKGO_BROWSER_ARCHIVE
+const release=candidate||new URL('../website/downloads/linkgo-extension.zip',import.meta.url)
 const studio=createRequire(new URL('../studio/package.json',import.meta.url))
 export const loaded=new Set()
 export let sha256
@@ -16,6 +20,8 @@ function readArchive(){
   const {unzipSync}=studio('fflate')
   const bytes=readFileSync(release)
   sha256=createHash('sha256').update(bytes).digest('hex')
+  if(candidate&&sha256!==process.env.LINKGO_BROWSER_SHA256)
+    throw Error('Unexpected candidate archive. Set LINKGO_BROWSER_SHA256 to the expected lowercase SHA-256.')
   return unzipSync(bytes,{filter:({name})=>/\.m?js$/.test(name)&&!name.startsWith('assets/')})
 }
 

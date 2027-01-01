@@ -1,6 +1,6 @@
 import {checkedReceipt} from './deliveryIntegrity.mjs'
-import {documentLink} from './documentLinks.mjs'
-import {withDraftTab,draftDocumentReady,whileVisible} from './draftTabs.js'
+import {documentLink,checkedDocumentLink} from './documentLinks.mjs'
+import {withDraftTab,draftDocumentReady,draftScript,whileVisible} from './draftTabs.js'
 import {bindDraftAccount} from './uploadCache.js'
 
 const drives={
@@ -13,7 +13,9 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 // return a nickname, directory listing, avatar URL or sign-in credentials.
 export async function drivePage(platform,action,input={}){
   const ding=platform==='dingtalk'
-  const origin=ding?'https://alidocs.dingtalk.com':'https://docs.qq.com'
+  const feishu=platform==='feishu'
+  if(feishu&&action!=='read')return {error:'飞书云文档仅支持在此核对原稿'}
+  const origin=feishu?'https://my.feishu.cn':ding?'https://alidocs.dingtalk.com':'https://docs.qq.com'
   const path=ding?'/i/desktop/my-space':'/desktop/mydoc'
   if(location.origin!==origin)return {login:true}
   const all=(selector,root=document)=>Array.from(root.querySelectorAll(selector))
@@ -35,7 +37,8 @@ export async function drivePage(platform,action,input={}){
   const sameTitle=s=>[input.name,input.name+'.docx'].includes(compact(s))
   if(action==='read'){
     if(location.pathname!==input.id)return {waiting:true,stage:'原文档地址'}
-    const pageTitle=document.title.replace(/\s*[-·|_–—]\s*(?:腾讯文档|钉钉文档|钉钉在线文档)(?:\s*[-·|_–—].*)?$/,'')
+    const pageTitle=feishu?document.title.replace(/\s*[-·|_–—]\s*飞书(?:云文档|文档)?$/,''):
+      document.title.replace(/\s*[-·|_–—]\s*(?:腾讯文档|钉钉文档|钉钉在线文档)(?:\s*[-·|_–—].*)?$/,'')
     const titles=all('input[class*="title" i],input[placeholder*="标题"],[class*="file-name" i],[class*="fileName"],[class*="doc-title" i],[data-testid*="title"],h1')
     const writable='[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only],.ProseMirror,[data-slate-editor],[role=textbox][aria-multiline=true]'
     const inBody=el=>el.closest(writable+',article,[role=textbox]')
@@ -516,9 +519,13 @@ export async function drivePage(platform,action,input={}){
 }
 
 async function call(tab,platform,action,input){
-  const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:drivePage,args:[platform,action,input||{}]})
+  const name=platform==='feishu'?'飞书':drives[platform].name
+  // The importer waits for several menu transitions. Losing the reply
+  // after the file picker is armed cannot prove that nothing was sent.
+  const [frame]=await draftScript({target:{tabId:tab.id},func:drivePage,args:[platform,action,input||{}]},
+    action==='import'?55000:action==='read'?25000:8000,name+'页面未响应')
   const result=frame?.result
-  if(result?.login)throw Object.assign(Error('请登录'+drives[platform].name+'后继续分发'),{notSent:true})
+  if(result?.login)throw Object.assign(Error('请登录'+name+(action==='read'?'后继续核对':'后继续分发')),{notSent:true})
   if(result?.error)throw Object.assign(Error(result.error),{notSent:true})
   if(!result)throw Error('未收到文档页面响应')
   return result
@@ -630,7 +637,8 @@ export async function dingDocumentAddress(name){
 async function matchDocument(tab,platform,name,account,open){
   const row=await call(tab,platform,'find',{name,account})
   if(!row.found||!open||platform!=='dingtalk')return row
-  const [frame]=await whileVisible(tab,()=>chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:dingDocumentAddress,args:[name]}))
+  const [frame]=await whileVisible(tab,()=>draftScript({target:{tabId:tab.id},world:'MAIN',func:dingDocumentAddress,args:[name]},
+    10000,'钉钉文档目录未响应'))
   if(frame?.result?.ambiguous)throw Error('个人目录中有多条同名记录，请手动核对')
   return frame?.result||{}
 }
@@ -680,7 +688,7 @@ async function locate(tab,platform,name,readOnly,account){
 }
 
 async function reopen(platform,name,id,html,hint){
-  const url=documentLink(platform,id)
+  const url=platform==='feishu'?checkedDocumentLink(platform,'https://my.feishu.cn'+id):documentLink(platform,id)
   return withDraftTab(url,async tab=>{
     const origin=new URL(url).origin
     let stage='文档页面',previousLength,probes=0,lastProgress=0,longest=0,mostImages=0
@@ -689,7 +697,7 @@ async function reopen(platform,name,id,html,hint){
         await delay(450)
         const current=await chrome.tabs.get(tab.id)
         if(current.status==='complete'&&!current.pendingUrl&&!current.url?.startsWith(origin+'/'))
-          throw Error('请登录'+drives[platform].name+'后继续核对')
+          throw Error('请登录'+(platform==='feishu'?'飞书':drives[platform].name)+'后继续核对')
         if(!await draftDocumentReady(tab.id,current,origin))continue
         // Poll with just the file identity. Ship the article once, when
         // the exposed text has stopped growing. Never replay the import.
@@ -735,6 +743,25 @@ async function reopen(platform,name,id,html,hint){
   })
 }
 
+function matchCandidate(message,checks){
+  if(checks?.body!=='text')throw Error('只找到同名文档，未能核对正文')
+  if(Object.values(checks).includes('changed'))throw Error('同名文档内容已变化，请核对原稿')
+  if((message.driveHint?.pictures>0||/<img[\s/>]/i.test(message.html))&&checks.images!=='loaded')
+    throw Error('同名文档的配图未完整读回，请核对原稿')
+}
+
+// Personal Feishu imports DOCX through its own picker. Share only the
+// read-only comparison, never the other drives' upload commands.
+export async function readPersonalFeishu(article,url,requireBody){
+  const checked=checkedDocumentLink('feishu',url)
+  if(!checked.startsWith('https://my.feishu.cn/docx/'))throw Error('飞书个人文档地址不符')
+  if(article.integrityVersion!==1)return {url:checked}
+  if(!article.html?.trim())throw Error('缺少原稿正文，无法核对同名文档')
+  const {checks}=await reopen('feishu',article.title.trim(),new URL(checked).pathname,article.html,article.driveHint)
+  if(requireBody)matchCandidate(article,checks)
+  return checkedReceipt(article,{url:checked},{title:'match',...checks})
+}
+
 export async function driveDocument(message,report,checkpoint){
   const {platform,destination,title,verifyOnly,receiptId,word,taskId}=message
   const drive=drives[platform]
@@ -745,9 +772,13 @@ export async function driveDocument(message,report,checkpoint){
   // After a lost upload response, directory search supplies a candidate
   // only. Do not pin it as the permanent receipt until we have compared
   // the text. Previously recorded IDs remain usable in canvas-only views.
-  const candidate=verifyOnly&&!receiptId&&message.integrityVersion===1&&message.driveHint?.characters>0
+  // A missing size hint, including an old worker or image-only article,
+  // cannot turn a title-only search into a verified receipt.
+  const candidate=verifyOnly&&!receiptId
   let submitted=false
   try{
+    if(candidate&&(message.integrityVersion!==1||!message.html?.trim()))
+      throw Error('缺少原稿正文，无法核对同名文档')
     const id=await withDraftTab(drive.home,async tab=>{
       report(35,'确认'+drive.folder)
       const account=await ready(tab,platform,destination.account)
@@ -776,7 +807,7 @@ export async function driveDocument(message,report,checkpoint){
     report(90,'重开核对文档标题')
     const {url,checks}=await reopen(platform,name,id,message.integrityVersion===1?message.html:undefined,message.driveHint)
     if(candidate){
-      if(checks?.body!=='text')throw Error('只找到同名文档，未能核对正文')
+      matchCandidate(message,checks)
       await checkpoint(id)
     }
     return checkedReceipt(message,{url},{title:'match',...checks})

@@ -279,7 +279,7 @@ test('drive picture shifts are actionable after a saved receipt, without exposin
 test('drive checks retain only the differing text link number and local review does not change read-back',async()=>{
   const body='<p><a href="#part">本节</a><a href="https://a.example.org/a#one">私有</a>和<a href="tel:12345">电话</a></p>'
   const checks={title:'match',body:'text',links:'changed',changedLink:2,target:'private'}
-  for(const id of ['tencentdocs','dingtalk']){
+  for(const id of ['tencentdocs','dingtalk','feishu']){
     const result={...created(id,checks),url:'https://secret.example.org/'}
     const row=correctionFor(id,result,{body})
     assert.equal(needsAttention(result),true)
@@ -296,7 +296,11 @@ test('drive checks retain only the differing text link number and local review d
     assert.equal(readIntegrity({...result.integrity,body:undefined},id).links,undefined)
     assert.equal(readIntegrity(result.integrity,id).target,undefined)
   }
-  assert.equal(readIntegrity(created('feishu',checks).integrity,'feishu').links,undefined)
+  // Only the personal Word path proves links in the rendered text.
+  // A Feishu workspace block readback cannot attest to the same checks.
+  assert.equal(readIntegrity(created('feishu',{...checks,body:'blocks'}).integrity,'feishu').links,undefined)
+  assert.equal(readIntegrity(created('feishu',{...checks,body:undefined}).integrity,'feishu').links,undefined)
+  assert.equal(readIntegrity(created('yuque',checks).integrity,'yuque').links,undefined)
 })
 
 test('a changed document outline is localised in the body row without retaining headings or inventing a new verification',()=>{

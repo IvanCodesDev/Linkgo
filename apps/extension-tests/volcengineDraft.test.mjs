@@ -19,7 +19,8 @@ const article={
 function setup(t){
   const state={storage:{},puts:0,creates:0,reads:0,grants:0,closed:0}
   const ok=data=>Response.json({err_no:0,data})
-  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  const timer=globalThis.setTimeout
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>ms>=9000?timer(fn,40):queueMicrotask(fn))
   globalThis.location=new URL(editor)
   globalThis.FileReader=class{
     async readAsDataURL(blob){
@@ -76,7 +77,9 @@ function setup(t){
     if(u.pathname==='/api/fe/v1/image/get-token')return ok({access_key_id:'A',secret_access_key:'secret',session_token:'temporary'})
     if(u.searchParams.get('Action')==='ApplyImageUpload'){
       assert.equal(u.searchParams.get('ServiceId'),'tlddhu82om')
-      const n=++state.grants
+      state.grants++
+      const n=state.grants>1&&(state.repeat==='always'||state.repeat==='once'&&state.grants===2)?1:state.grants
+      state.object=n
       return Response.json({Result:{UploadAddress:{SessionKey:'key',StoreInfos:[{Auth:'auth',StoreUri:'tos-cn-i-tlddhu82om/'+n}],
         UploadHosts:[state.block&&n>1?'unknown.invalid':n===1?'a.bytedtos.com':'tlddhu82om.up.imagex-cn-north-1.volces.com']}}})
     }
@@ -86,7 +89,7 @@ function setup(t){
       return new Response()
     }
     if(u.searchParams.get('Action')==='CommitImageUpload'){
-      return Response.json({Result:{Results:[{Uri:'tos-cn-i-tlddhu82om/'+state.grants,UriStatus:2000}]}})
+      return Response.json({Result:{Results:[{Uri:'tos-cn-i-tlddhu82om/'+state.object,UriStatus:2000}]}})
     }
     if(u.pathname==='/api/fe/v1/image/get-url'){
       const key=u.searchParams.get('uri').split('/').pop()
@@ -110,6 +113,43 @@ function setup(t){
   state.run=(changes={})=>volcengineDraft({...article,...changes},()=>{})
   return state
 }
+
+for(const stage of ['get-token','get-url','publish','get'])test('Volcengine bounds a frozen '+stage+' and keeps the exact existing checkpoint',{timeout:2800},async t=>{
+  const s=setup(t)
+  const invoke=chrome.scripting.executeScript
+  const timeout=AbortSignal.timeout.bind(AbortSignal)
+  const delayed=Promise.withResolvers()
+  let trapped=0
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    if(ms<=24000)return timeout(ms)
+    const stop=new AbortController()
+    setImmediate(()=>stop.abort())
+    return stop.signal
+  })
+  chrome.scripting.executeScript=async options=>{
+    const [address]=options.args
+    if(address.split('?')[0].endsWith('/'+stage)&&!trapped++){
+      const result=await invoke(options)
+      await delayed.promise
+      return result
+    }
+    return invoke(options)
+  }
+  const saved=stage==='publish'||stage==='get'
+  await assert.rejects(s.run(),saved?/核对平台草稿箱/:/未响应|超时/)
+  delayed.resolve()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(s.creates,Number(saved))
+  assert.equal(s.closed,1)
+  assert.equal(trapped,1)
+  if(stage==='publish'){
+    await assert.rejects(s.run(),/核对平台草稿箱/)
+    assert.equal(s.creates,1)
+  }else{
+    assert.equal((await s.run()).url,url)
+    assert.equal(s.creates,1)
+  }
+})
 
 test('Volcengine accepts summary line wrapping without modifying the submitted text',async t=>{
   const s=setup(t)
@@ -149,6 +189,85 @@ test('Volcengine lets SSO return to the writer and retries only the initial gues
   assert.equal(s.checks,4)
   assert.equal(s.creates,1)
   assert.equal(s.puts,2)
+})
+
+const identity=user_id=>Response.json({err_no:0,data:{user_id}})
+for(const stall of ['writer','home'])test('Volcengine releases both tabs on a suspended '+stall+' account check',{timeout:1600},async t=>{
+  const s=setup(t)
+  s.sessions=[identity(0),identity(0),identity(0)]
+  const execute=chrome.scripting.executeScript
+  let stalled=0
+  chrome.scripting.executeScript=async request=>{
+    if(request.args[0]==='/api/fe/v1/user'&&request.target.tabId===(stall==='home'?18:17)){
+      stalled++
+      return new Promise(()=>{})
+    }
+    return execute(request)
+  }
+  await assert.rejects(s.run(),/稍后重试/)
+  assert.equal(stalled,1)
+  assert.equal(s.closed,stall==='home'?2:1)
+  assert.equal(s.grants,0)
+  assert.equal(s.creates,0)
+})
+
+test('Volcengine does not accept partial HTTP profiles or create receipts',async t=>{
+  const s=setup(t)
+  const profile={err_no:0,data:{user_id:'42'}}
+  for(const init of [{status:206},{headers:{'Content-Range':'bytes 0-39/90'}}]){
+    s.sessions=[Response.json(profile,init)]
+    await assert.rejects(s.run(),/不完整/)
+    assert.equal(s.grants,0)
+  }
+  const fetch=globalThis.fetch
+  globalThis.fetch=async(path,init)=>path==='/proxy_tech_api/v1/draft/publish'?
+    Response.json({err_no:0,data:{article_info:{draft_id:id}}},{status:206}):fetch(path,init)
+  try{await assert.rejects(s.run(),/未确认保存/)}
+  finally{globalThis.fetch=fetch}
+  assert.equal(s.reads,0)
+  assert.equal(s.creates,0)
+})
+
+test('Volcengine waits for both tabs to agree after three initial guest samples',async t=>{
+  const s=setup(t)
+  s.sessions=[identity('0'),identity(0),identity(0),identity('42')]
+  s.home=[identity('42')]
+  assert.deepEqual(await s.run(),{url})
+  assert.equal(s.checks,5)
+  assert.equal(s.dashboardChecks,1)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+})
+
+for(const condition of ['no dashboard','guest','stale writer','other author'])test('Volcengine handoff with '+condition+' never touches images or drafts',async t=>{
+  const s=setup(t)
+  s.sessions=[identity(0),identity(0),identity(0),identity(condition==='stale writer'?'0':'43')]
+  s.home=[condition==='no dashboard'?new Response(null,{status:503}):identity(condition==='guest'?0:'42')]
+  const reason={'no dashboard':/稍后重试/,guest:/请登录火山引擎/,'stale writer':/尚未同步/,'other author':/账号已切换/}
+  await assert.rejects(s.run(),reason[condition])
+  assert.equal(s.dashboardChecks,1)
+  assert.equal(s.puts,0)
+  assert.equal(s.grants,0)
+  assert.equal(s.creates,0)
+})
+
+test('Volcengine rejects stale profile data if the same reply asks for verification',async t=>{
+  const s=setup(t)
+  s.sessions=[Response.json({err_no:0,message:'需要安全验证',data:{user_id:'42'}})]
+  await assert.rejects(s.run(),/403|拒绝/)
+  assert.equal(s.checks,1)
+  assert.equal(s.grants,0)
+  assert.equal(s.creates,0)
+})
+
+test('Volcengine does not submit user data when login has explicitly expired',async t=>{
+  const s=setup(t)
+  s.sessions=Array.from({length:3},()=>Response.json({err_no:0,err_msg:'登录已过期，请重新登录',data:{user_id:'42'}}))
+  await assert.rejects(s.run(),/请登录火山引擎/)
+  assert.equal(s.checks,3)
+  assert.equal(s.dashboardChecks,undefined)
+  assert.equal(s.grants,0)
+  assert.equal(s.creates,0)
 })
 
 test('Volcengine does not turn missing identity into a login loop or retry the pre-save guard',async t=>{
@@ -228,6 +347,59 @@ test('Volcengine respects explicit backoff and the dashboard cannot write drafts
   assert.equal(s.creates,0)
 })
 
+for(const changed of [false,true])test('Volcengine replaces a suspended writer before upload and '+(changed?'rejects the new account':'keeps the same account'),async t=>{
+  const s=setup(t)
+  s.sessions=[identity(0),identity(0),identity(0)]
+  s.home=[identity('42')]
+  s.user=changed?'43':'42'
+  let writers=0,lost=0
+  const create=chrome.tabs.create
+  chrome.tabs.create=async options=>{
+    if(options.url===editor)writers++
+    return create(options)
+  }
+  const execute=chrome.scripting.executeScript
+  chrome.scripting.executeScript=async request=>{
+    if(s.dashboardChecks&&writers===1&&request.args[0]==='/api/fe/v1/user'&&request.target.tabId===17){
+      lost++
+      return new Promise(()=>{})
+    }
+    return execute(request)
+  }
+  if(changed)await assert.rejects(s.run(),/账号已切换/)
+  else assert.deepEqual(await s.run(),{url})
+  assert.equal(lost,1)
+  assert.equal(writers,2)
+  assert.equal(s.closed,3)
+  assert.equal(s.dashboardChecks,1)
+  assert.equal(s.puts,changed?0:2)
+  assert.equal(s.creates,changed?0:1)
+})
+
+test('Volcengine never reopens a third writer when the replacement is also suspended',async t=>{
+  const s=setup(t)
+  s.sessions=[identity(0),identity(0),identity(0)]
+  s.home=[identity('42')]
+  const execute=chrome.scripting.executeScript
+  chrome.scripting.executeScript=async request=>{
+    if(s.dashboardChecks&&request.args[0]==='/api/fe/v1/user'&&request.target.tabId===17)return new Promise(()=>{})
+    return execute(request)
+  }
+  await assert.rejects(s.run(),/账号页面未响应/)
+  assert.equal(s.closed,3)
+  assert.equal(s.dashboardChecks,1)
+  assert.equal(s.puts,0)
+  assert.equal(s.creates,0)
+})
+
+test('Volcengine compares the raw numeric owner across upload and save even above the JS safe range',async t=>{
+  const s=setup(t)
+  s.sessions=['7400219387058210401','7400219387058210402'].map(n=>new Response('{"err_no":0,"data":{"user_id":'+n+'}}'))
+  await assert.rejects(s.run(),/账号已切换/)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,0)
+})
+
 test('Volcengine never accepts a user ID embedded in an error or a rounded numeric ID',async t=>{
   const s=setup(t)
   const data={user_id:'42'}
@@ -296,6 +468,44 @@ test('Volcengine never targets another editor or a lookalike origin',async t=>{
   await assert.rejects(s.run(),/登录火山引擎/)
   assert.equal(s.grants,0)
   assert.equal(s.creates,0)
+})
+
+for(const repeat of ['once','always'])test('Volcengine refuses a repeated object grant before sending new bytes: '+repeat,async t=>{
+  const s=setup(t)
+  s.repeat=repeat
+  if(repeat==='once'){
+    assert.equal((await s.run()).url,url)
+    assert.equal(s.grants,3)
+    assert.match(s.saved.content,/tlddhu82om\/1~.*tlddhu82om\/3~/s)
+  }else{
+    await assert.rejects(s.run(),/第 2\/2 张图片.*重复/)
+    assert.equal(s.grants,4)
+    assert.equal(s.puts,1)
+    assert.equal(s.creates,0)
+    s.repeat=null
+    assert.equal((await s.run()).url,url)
+    assert.match(s.saved.content,/tlddhu82om\/1~.*tlddhu82om\/5~/s)
+  }
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+})
+
+test('Volcengine rebuilds conflicting entries in an old upload cache and preserves distinct files',async t=>{
+  const s=setup(t)
+  const key='volcengine-draft:42:test'
+  const uploaded={}
+  const third={marker:marker(2),source:'data:image/png;base64,'+btoa('third')}
+  const images=[...article.images,third]
+  for(const [i,image] of images.entries()){
+    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(image.source))
+    uploaded[Buffer.from(hash).toString('hex')]='tos-cn-i-tlddhu82om/'+(i<2?'old':'retained')
+  }
+  s.storage[key]={uploaded,startedAt:Date.now()}
+  const markdown=article.markdown+'\n![]('+marker(2)+')'
+  assert.equal((await s.run({images,markdown})).url,url)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+  assert.match(s.saved.content,/tlddhu82om\/1~.*tlddhu82om\/2~.*tlddhu82om\/retained~/s)
 })
 
 test('Volcengine resumes committed media only, never uploads to an unknown host',async t=>{

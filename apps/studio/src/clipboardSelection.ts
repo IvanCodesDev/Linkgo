@@ -22,6 +22,21 @@ export function clipboardSelection(html:string){
       if(marker==='endfragment'&&start){end=walker.currentNode;break}
     }
     if(start&&end){
+      // CF_HTML can put Tencent's operation stream immediately before
+      // StartFragment. Carry it across the cut only when the entire exported
+      // document is inside the selection, never for a selected paragraph.
+      const metadata=root.querySelectorAll('[tdoc-data-src]')
+      const meta=metadata.length===1?metadata[0]:null
+      const scope=meta?.nextElementSibling
+      let story:string|null=null
+      if(meta&&scope?.matches('.document')&&!meta.closest('pre,code,template')){
+        const complete=!scope.contains(start)&&!scope.contains(end)&&
+          !!(start.compareDocumentPosition(scope)&Node.DOCUMENT_POSITION_FOLLOWING)&&
+          !!(scope.compareDocumentPosition(end)&Node.DOCUMENT_POSITION_FOLLOWING)
+        if(complete&&(meta.compareDocumentPosition(start)&Node.DOCUMENT_POSITION_FOLLOWING)&&
+          !meta.contains(start)&&!meta.childElementCount&&!meta.textContent?.trim())story=meta.getAttribute('tdoc-data-src')
+        if(!complete)meta.removeAttribute('tdoc-data-src')
+      }
       // In a full HTML/BODY context the browser drops bare TR/TD tags
       // before the selection can be cut. Parse that exact run in template
       // context, which retains the cells for normalizeClipboardTables.
@@ -50,10 +65,15 @@ export function clipboardSelection(html:string){
       range.setEndAfter(start)
       range.deleteContents()
       if(bare)fragment.innerHTML=bare
+      else if(story&&scope&&root.contains(scope)&&!root.querySelector('[tdoc-data-src]')){
+        const marker=root.ownerDocument.createElement('div')
+        marker.setAttribute('tdoc-data-src',story)
+        scope.before(marker)
+      }
     }
   }
   if(dingTalk)normalizeDingTalk(root)
-  if(html.includes('tdoc-data-src'))normalizeTencentDocs(root)
+  if(/tdoc-data-src/i.test(html))normalizeTencentDocs(root)
   if(base&&!root.querySelector('base[href]')){
     try{
       const url=new URL(base)

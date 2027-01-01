@@ -12,7 +12,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
     <h1>文章编辑与管理</h1>
-    <p>LinkGo <span data-extension-version>1.1.1 Beta</span> · 在「我的文章」里打开已有稿件，或在文章编辑器中<a href="../quick-start/#import">新建或导入文章</a>。</p>
+    <p>LinkGo <span data-extension-version>1.2.0 Beta</span> · 在「我的文章」里打开已有稿件，或在文章编辑器中<a href="../quick-start/#import">新建或导入文章</a>。</p>
     <h2 id="preview">编辑与预览</h2>
     <p>「编辑」模式用于修改 Markdown 正文。「分栏」同时显示原文和排版效果，可以打开同步滚动来对照长文。「预览」只显示排版后的文章。</p>
     <h2 id="edit-blocks">编辑公式、表格和代码</h2>
@@ -51,8 +51,11 @@
       </a>
     </figure>
     <h2 id="check-images">管理图片与附件</h2>
+    <p>外链图片能预览，图床也可能限制下载。分发前，LinkGo 会为需要上传文件的平台读取原图。同一轮检查和确认共用已读取的图片。若提示无法读取，先核对图号和来源，点「重新检查原图」或「处理正文图片」。</p>
     <p>在正文中放好光标，使用工具栏的图片或视频按钮插入素材。点回形针图标展开「媒体与附件」，可以上传音频、添加附件或插入网络图片。</p>
     <p>打开「媒体与附件」里的「管理文件」，点「检查正文图片」。检查会访问外链图片。点「只看需处理」，按行号定位，选择「替换」或「补选原图」。换图后可重新检查。</p>
+    <p>多张外链图片无法读取时，点「批量补图」，一次选择原文件。核对文件名和正文行号后点「确认补图」。同一链接出现多次会一起替换，同名冲突或无法匹配的图片会保留原样。整批替换可一次撤销。</p>
+    <p>确认分发后，LinkGo 会尝试将本次上传所需的外链原图保存在当前浏览器中。重试同一任务时可复用已保存的原图，原稿中的链接保持不变。换电脑时请使用「导出离线图文包」。</p>
     <figure class="guide-shot">
       <a href="../../assets/guide/article-files.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
         <img src="../../assets/guide/article-files.png" width="2560" height="1600" alt="「文章文件」窗口显示图片均可读取，列出正文行号和定位、替换等操作" loading="lazy">
@@ -70,6 +73,7 @@
     </figure>
     <h2 id="export">导出和恢复单篇文章</h2>
     <ol>
+      <li><strong>换电脑或把稿件交给别人</strong><span>选择「媒体与附件 → 导出离线图文包」。LinkGo 会将正文、简介、封面、附件和可下载的网络配图一起打包。原图读取失败时会停止导出，请先替换对应图片。接收方在扩展内点「导入文章」，直接选择 ZIP，无需解压。分享前请检查简介、附件和正文中的链接。</span></li>
       <li><strong>导出单篇</strong><span>在「媒体与附件」菜单中选择「导出 Markdown」可导出不含简介的稿件。填过简介时，也可选择「连同简介导出」，简介会以明文保存在 Markdown 文件开头的 description 字段中，重新导入时自动还原。含本地图片、封面或附件时会下载 ZIP，网络图片保留原链接。单篇导出不含分发记录。</span>
         <figure class="guide-shot">
           <video controls playsinline preload="none" width="1920" height="912"

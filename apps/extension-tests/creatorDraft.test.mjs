@@ -16,7 +16,7 @@ function mockBrowser(t,step){
   globalThis.chrome={
     storage:{local:{async get(k){return {[k]:db[k]}},async set(o){Object.assign(db,structuredClone(o))},async remove(k){delete db[k]}}},
     tabs:{
-      async create(options){created.push(options);const tab={id:created.length,...options};tabs.set(tab.id,tab);return tab},
+      async create(options){created.push(options);const tab={id:created.length,status:'complete',...options};tabs.set(tab.id,tab);return tab},
       async query({windowId}){return [...tabs.values()].filter(tab=>tab.windowId===windowId)},
       async update(id,options){if(options.active)activated.push(id)},
       async get(id){return tabs.get(id)},async remove(id){tabs.delete(id)}
@@ -31,12 +31,112 @@ function mockBrowser(t,step){
   return {db,created,actions,activated}
 }
 
+test('an uncommitted writer URL is not a logout and never receives a script until committed',async t=>{
+  const {actions}=mockBrowser(t,()=>({error:'当前 X 账号未开通 Articles 长文权限'}))
+  let urls=['','about:blank','https://x.com/compose/articles']
+  chrome.tabs.get=async id=>({id,url:urls.shift()})
+  await assert.rejects(creatorDraft({...article,platform:'x'},noop),/长文权限/)
+  assert.deepEqual(actions,['new'])
+  urls=['https://example.org/login']
+  await assert.rejects(creatorDraft({...article,platform:'x'},noop),/站点已改变/)
+  assert.deepEqual(actions,['new'])
+  urls=['https://x.com/i/flow/login']
+  await assert.rejects(creatorDraft({...article,platform:'x'},noop),/^Error: 请登录/)
+  assert.deepEqual(actions,['new'])
+})
+
 test('Only stable editor IDs re-open. Never follow login pages, tracking params or a blank composer',()=>{
   assert.equal(creatorAddress('x',x+'?tracking=123#fragment'),x)
   assert.equal(creatorAddress('douyin',dy+'&next=other'),dy)
   for(const url of [x+'/other',x.replace('x.com','x.com.example.org'),x.replace('x.com','user@x.com'),x.replace('https','http'),dy])assert.equal(creatorAddress('x',url),undefined)
   for(const url of [dy+'&type=new',dy.replace('mock9','%2Fhello'),dy.replace('creation_id','other'),x])assert.equal(creatorAddress('douyin',url),undefined)
+  for(const url of [dy+'&creation_id=other',dy+'&type=edit&type=new',dy.replace('mock9','undefined'),
+    dy.replace('mock9','null'),dy.replace('mock9','0'),dy.replace('creation_id','draft_id')+'&draftId=other'])
+    assert.equal(creatorAddress('douyin',url),undefined,url)
 })
+
+for(const [platform,url] of [['douyin',dy],['x',x]]){
+  test(platform+' pins the account through a frozen save and rechecks only that draft after a switch',async t=>{
+    const owner='a'.repeat(64),key='creator:'+platform+':article-1'
+    let changed=true
+    t.mock.method(AbortSignal,'timeout',()=>{
+      const controller=new AbortController()
+      setImmediate(()=>controller.abort())
+      return controller.signal
+    })
+    const {actions,db,created}=mockBrowser(t,async(mode,tab,args)=>{
+      if(mode==='new'){tab.url=url;return {ok:true,url}}
+      if(mode==='plan')return {hash:'h',owner,pictures:[],url}
+      assert.equal(args[2].owner,owner)
+      if(mode==='save')return new Promise(()=>{})
+      if(mode==='verify'&&changed)return {error:'账号已切换，请切回原账号后重试'}
+      return {ok:true,url}
+    })
+    await assert.rejects(creatorDraft({...article,platform},noop),/账号已切换/)
+    assert.equal(db[key].owner,owner)
+    assert.equal(db[key].verified,undefined)
+    assert.deepEqual(actions,['new','plan','write','save','verify'])
+    changed=false
+    const result=await creatorDraft({...article,platform,verifyOnly:true},noop)
+    assert.equal(result.mediaId,platform+'-article-1')
+    assert.equal(db[key].verified,true)
+    assert.deepEqual(actions,['new','plan','write','save','verify','verify'])
+    assert.deepEqual(created.slice(1).map(tab=>tab.url),[url,url])
+  })
+  test(platform+' frozen readback retries once without repeating the writer',async t=>{
+    const owner='f'.repeat(64),key='creator:'+platform+':article-1'
+    t.mock.method(AbortSignal,'timeout',()=>{
+      const controller=new AbortController()
+      setImmediate(()=>controller.abort())
+      return controller.signal
+    })
+    const {actions,db,created}=mockBrowser(t,async(mode,tab,args)=>{
+      assert.equal(mode,'verify')
+      assert.equal(args[2].owner,owner)
+      if(actions.length===1)return new Promise(()=>{})
+      return {ok:true,url:tab.url}
+    })
+    db[key]={title:article.title,hash:'h',owner,url}
+    await creatorDraft({...article,platform,verifyOnly:true},noop)
+    assert.deepEqual(actions,['verify','verify'])
+    assert.deepEqual(created.map(tab=>tab.url),[url,url])
+    assert.equal(db[key].verified,true)
+  })
+  test(platform+' invalid account markers never get accepted or silently dropped on a repair',async t=>{
+    const key='creator:'+platform+':article-1',owner='a'.repeat(64)
+    const {actions,db}=mockBrowser(t,async mode=>mode==='new'?{ok:true,url}:
+      {hash:'h',owner:[owner],pictures:[],url})
+    await assert.rejects(creatorDraft({...article,platform},noop),/原账号/)
+    assert.deepEqual(actions,['new','plan'])
+    db[key]={title:article.title,hash:'h',url,owner:[owner]}
+    await assert.rejects(creatorDraft({...article,platform,repair:true},noop),/原账号/)
+    assert.deepEqual(actions,['new','plan'])
+    db[key].owner=owner
+    await assert.rejects(creatorDraft({...article,platform,repair:true},noop),/原账号/)
+    assert.deepEqual(actions,['new','plan','resume'])
+  })
+  for(const action of ['plan','verify','save'])test(platform+' never adopts a different draft ID during '+action,async t=>{
+    const next=platform==='x'?x+'1':dy.replace('mock9','newid')
+    const {actions,db}=mockBrowser(t,async mode=>{
+      const address=mode===action?next:url
+      if(mode==='plan')return {url:address,pictures:[],hash:'h'}
+      return {ok:true,url:address}
+    })
+    await assert.rejects(creatorDraft({...article,platform},noop),/草稿编号|原稿地址/)
+    const current=db['creator:'+platform+':article-1']
+    assert.notEqual(current?.url,next)
+    assert.ok(!current?.verified)
+    assert.equal(actions.at(-1),action)
+    if(action==='plan')assert.ok(!actions.includes('write'))
+  })
+  test(platform+' a corrupt persisted URL cannot fall back to looking up a same-title draft',async t=>{
+    const {actions,db,created}=mockBrowser(t,async()=>({ok:true,url}))
+    db['creator:'+platform+':article-1']={url:'https://example.org/other',title:article.title,hash:'orig'}
+    await assert.rejects(creatorDraft({...article,platform,verifyOnly:true},noop),/地址|编号/)
+    assert.deepEqual(actions,[])
+    assert.deepEqual(created,[])
+  })
+}
 
 test('X pins a chosen blank before readiness checks and reuses its existing tab without opening a new article',async t=>{
   let ready=false
@@ -62,6 +162,43 @@ test('X pins a chosen blank before readiness checks and reuses its existing tab 
   assert.deepEqual(created.map(tab=>tab.url),[x])
   assert.equal(db['creator:x:article-1'].requireBlank,undefined)
 })
+
+for(const [platform,url] of [['douyin',dy],['x',x]]){
+  test(platform+' preserves one create through a document transition and retries only a lost read on the same ID',async t=>{
+    const timer=setTimeout
+    t.mock.method(globalThis,'setTimeout',fn=>timer(fn,0))
+    let reads=0
+    const {db,actions}=mockBrowser(t,(mode,tab)=>{
+      if(mode==='new'){
+        tab.url=platform==='x'?x:dy.split('?')[0]+'?type=new'
+        throw Error('Frame with ID 0 was removed.')
+      }
+      if(mode==='plan')return {url:tab.url,pictures:[],hash:'plan'}
+      if(mode==='write'){tab.url=url;return {ok:true,url}}
+      if(mode==='save'){
+        assert.equal(db['creator:'+platform+':article-1'].url,url)
+        throw Error('Document was unloaded')
+      }
+      if(mode==='verify'){
+        assert.equal(tab.url,url)
+        if(!reads++)return undefined
+        return {ok:true,url}
+      }
+      assert.fail(mode)
+    })
+    const result=await creatorDraft({...article,platform},noop)
+    assert.equal(result.mediaId,platform+'-article-1')
+    assert.deepEqual(actions,['new','plan','write','save','verify','verify'])
+  })
+  test(platform+' never repeats a lost create or accepts a redirect to an unrelated site',async t=>{
+    const {actions}=mockBrowser(t,(mode,tab)=>{
+      tab.url='https://example.org/compose/articles/edit/431'
+      return undefined
+    })
+    await assert.rejects(creatorDraft({...article,platform},noop),/站点|核对草稿箱/)
+    assert.deepEqual(actions,['new'])
+  })
+}
 
 test('X only reuses one exact, settled tab on explicit readback and requires the native saved state',async t=>{
   const {db,actions,created,activated}=mockBrowser(t,async(mode,tab,args)=>{
@@ -131,6 +268,76 @@ for(const [platform,url] of [['douyin',dy],['x',x]]){
   })
 }
 
+for(const stage of ['account','save','check','twice','changed']){
+  test('OSChina keeps one draft when a page freezes on '+stage,async t=>{
+    t.mock.method(AbortSignal,'timeout',()=>{
+      const controller=new AbortController()
+      setImmediate(()=>controller.abort())
+      return controller.signal
+    })
+    let checks=0
+    const {db,created,actions}=mockBrowser(t,async mode=>{
+      if(stage===mode&&mode!=='check')return new Promise(()=>{})
+      if(mode==='account')return {id:stage==='changed'&&checks?'93':'42'}
+      if(mode==='save')return {id:'98765'}
+      if(mode==='check'){
+        if(++checks===1||stage==='twice')return new Promise(()=>{})
+        return {ok:true}
+      }
+      assert.fail(mode)
+    })
+    const attempt=oschinaDraft(article,noop)
+    const key='osc-draft:'+article.taskId
+    if(stage==='account'){
+      await assert.rejects(attempt,/未响应/)
+      assert.deepEqual(actions,['account','account'])
+      assert.ok(!db[key])
+      return
+    }
+    if(stage==='save'){
+      await assert.rejects(attempt,/未确认保存/)
+      assert.equal(db[key].pending,true)
+      await assert.rejects(oschinaDraft(article,noop),/未确认保存/)
+      assert.deepEqual(actions,['account','account','save'])
+      return
+    }
+    if(stage==='changed')await assert.rejects(attempt,/账号已切换/)
+    else if(stage==='twice')await assert.rejects(attempt,/98765.*未响应/)
+    else assert.equal((await attempt).url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
+    assert.equal(db[key].id,'98765')
+    assert.equal(actions.filter(m=>m==='save').length,1)
+    assert.equal(checks,stage==='changed'?1:2)
+    assert.equal(created.length,3)
+    assert.equal(created[1].url,created[2].url)
+  })
+}
+test('OSChina recovers a first account timeout and an empty editor by reading the same draft without reposting',async t=>{
+  t.mock.method(AbortSignal,'timeout',()=>{
+    const controller=new AbortController()
+    setImmediate(()=>controller.abort())
+    return controller.signal
+  })
+  let accounts=0,checks=0
+  const {created,actions}=mockBrowser(t,async mode=>{
+    if(mode==='account')return ++accounts===1?new Promise(()=>{}):{id:'42'}
+    if(mode==='save')return {id:'98765'}
+    if(mode==='check')return ++checks===1?{mismatch:true,cold:true,detail:'未读到 Markdown 正文'}:{ok:true}
+    assert.fail(mode)
+  })
+  const result=await oschinaDraft(article,noop)
+  assert.equal(result.url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
+  assert.deepEqual(actions,['account','account','account','save','account','check','account','check'])
+  assert.equal(created[1].url,created[2].url)
+})
+test('OSChina does not interpret unrelated redirects or a query mentioning login as logout',async t=>{
+  const {actions}=mockBrowser(t,async()=>({status:403}))
+  for(const [url,error] of [['https://my.oschina.net/?from=/login',/拒绝读取账号/],
+    ['https://www.oschina.net/user/login',/请登录/],['https://example.org/login',/未进入指定页面/]]){
+    chrome.tabs.get=async()=>({url,status:'complete'})
+    await assert.rejects(oschinaDraft(article,noop),error)
+  }
+  assert.deepEqual(actions,['account'])
+})
 test('OSChina reuses a private draft receipt if the first readback fails',async t=>{
   let ok=false
   const {created,actions}=mockBrowser(t,async mode=>{
@@ -144,7 +351,24 @@ test('OSChina reuses a private draft receipt if the first readback fails',async 
   const {url}=await oschinaDraft({...article,verifyOnly:true},noop)
   assert.equal(url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
   assert.equal(created.at(-1).url,url)
-  assert.deepEqual(actions,['account','account','save','check','check'])
+  assert.deepEqual(actions,['account','account','save','account','check','account','check'])
+})
+test('OSChina checks the bound author before reading the saved document after a switch',async t=>{
+  let owner='42'
+  const {actions}=mockBrowser(t,async mode=>{
+    if(mode==='account')return {id:owner}
+    if(mode==='save'){owner='77';return {id:'98765'}}
+    if(mode==='check')return {ok:true}
+    assert.fail(mode)
+  })
+  await assert.rejects(oschinaDraft(article,noop),/账号已切换/)
+  await assert.rejects(oschinaDraft({...article,verifyOnly:true},noop),/账号已切换/)
+  assert.deepEqual(actions,['account','account','save','account','account'])
+  owner='42'
+  const result=await oschinaDraft({...article,verifyOnly:true},noop)
+  assert.equal(result.url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
+  assert.equal(actions.filter(item=>item==='save').length,1)
+  assert.equal(actions.filter(item=>item==='check').length,1)
 })
 test('OSChina opens both legacy and current receipts in the current editor with the same author and draft IDs',async t=>{
   const {created}=mockBrowser(t,()=>assert.fail('opening a receipt must not write'))
@@ -241,7 +465,7 @@ test('OSChina uses first-party upload and private Markdown draft routes only',as
     fetch:async(url,options)=>{
       calls.push({url,options})
       const result=[{userId:23},'https://static.oschina.net/p.png',{id:456}][calls.length-1]
-      return {ok:true,json:async()=>({success:true,result})}
+      return Response.json({success:true,result})
     }
   })
   const user=(await request('account')).id

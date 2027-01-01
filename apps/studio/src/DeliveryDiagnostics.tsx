@@ -11,7 +11,8 @@ function environment(connection:Connection,localOnly:boolean){
   const version=connection?.version
   const ext=localOnly?'无需扩展':!connection?'未检测':connection.state==='wrongPage'?'页面不支持':
     connection.state==='unreachable'?'无响应':version&&/^\d{1,5}(?:\.\d{1,5}){0,3}$/.test(version)?version:'已连接，版本未知'
-  return 'LinkGo '+extensionRelease+' · '+client+' · 扩展 '+ext
+  const entry=window.location.protocol==='chrome-extension:'?'内置编辑器':'网页编辑器'
+  return 'LinkGo '+extensionRelease+' · '+client+' · 扩展 '+ext+' · '+entry
 }
 
 // A document can contain every picture yet put one in the wrong place.
@@ -48,7 +49,8 @@ function issueLine(platform:Target,result:DeliveryResult){
     line.push(stage)
     const http=/\bHTTP (4\d\d|5\d\d)\b/.exec(message)
     if(http)line.push('HTTP '+http[1])
-    if(/超时|timed? ?out/i.test(message))line.push('超时')
+    if(message.includes('原图读取中断'))line.push('原图读取中断')
+    else if(/超时|timed? ?out/i.test(message))line.push('超时')
     else if(/网络|failed to fetch|networkerror/i.test(message))line.push('网络异常')
     const position=/第\s*(\d{1,5})\s*\/\s*(\d{1,5})\s*张图片/.exec(message)
     if(position&&+position[1]>0&&+position[1]<=+position[2])line.push('图片 '+position[1]+'/'+position[2])

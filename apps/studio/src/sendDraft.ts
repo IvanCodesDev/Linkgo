@@ -1,13 +1,14 @@
 import {forTarget} from './variants'
 import {completeImageBlob} from '../../extension/imageMetadata.mjs'
-import {ChangedImage,checkedLocalImage,filePath} from './articleFiles'
+import {canRestoreImage,ChangedImage,checkedLocalImage,filePath} from './articleFiles'
 import {articleAnchorId} from './articleAnchors'
 import {prepareDriveReadback} from './driveReadback'
 import {documentAccess} from './documentAccess'
 import {isTarget,targets} from './deliveryTargets'
-import {extensionId,isStudioPage,runtimeApi,sendExtensionMessage,type Reply} from './extensionClient'
+import {bundledStudio,extensionId,isStudioPage,runtimeApi,sendExtensionMessage,type Reply} from './extensionClient'
 import type {Draft} from './data'
 import {fetchSourceImage,needsSourceReader} from './sourceArticle'
+import {pinOriginals} from './distributionImages'
 import {readIntegrity} from '../../extension/deliveryIntegrity.mjs'
 import {deliveryFormat} from './deliveryFormats'
 import {usesBodyDigest,postImageLink} from '../../extension/draftLinks.mjs'
@@ -19,7 +20,7 @@ import {GlyphsRequired} from './formulaGlyphs'
 import {hasFormula} from './formulaSyntax'
 import {progressDeadline,reportProgress,type DeliveryProgress} from './deliveryProgress'
 import {withDeliverySession} from './deliverySession'
-import {PendingReceipt,readJobStatus,savedDraft,fallbackCover,saveDetachedResult,syncWaitingCto} from './deliveryReceipts'
+import {PendingReceipt,readJobStatus,savedDraft,fallbackCover,saveDetachedResult,syncWaitingCto,receiptMissLimit} from './deliveryReceipts'
 import {articleExcerpt} from './articleExcerpt'
 import {failureKind,extensionIssue,uploadBeforeSave,uncertainSave,awaitingReceipt,canVerifyResult,receiptMessages,baijiahaoReceipt,confirmedDraft,isUnsubmitted,preparingDelivery,requiresDraftId,resumableYuque,reserveDelivery,readTasks,saveTaskResult,type DeliveryOptions,type ExistingTarget,type DeliveryResult,type Target,type LocalTask} from './tasks'
 
@@ -64,7 +65,7 @@ async function imageSource(src:string,scale:ImageScale){
 }
 // Share only byte-identical outputs within one immutable task. Keep original
 // SVGs, natural-size formulas and double-size PNGs in separate caches.
-export function taskImages(read=imageSource){
+export function taskImages(read=imageSource,originals?:ReadonlyMap<string,Blob>,saved?:ReadonlyMap<string,string>){
   const variants=Array.from({length:3},()=>new Map<string,Promise<string>>())
   // One limit for the whole task, including platform-specific SVG canvases.
   const waiting:Array<()=>void>=[]
@@ -75,6 +76,8 @@ export function taskImages(read=imageSource){
     try{
       // Only retry a read, before the extension receives the article. Keep
       // the same queue slot and promise for all platforms sharing the image.
+      const original=!scale&&originals?.get(src)
+      if(original)return await readImage(original)
       try{return await read(src,scale)}
       catch(error){
         if(scale||!(error instanceof Error)||error instanceof ChangedImage||
@@ -103,15 +106,23 @@ export function taskImages(read=imageSource){
     }
     return pending
   }
-  return async (src:string,platform:Target,formula:boolean)=>{
+  return async (src:string,platform:Target,formula:boolean,compact=false)=>{
     const scale=imageScale(src,platform,formula)
-    const source=await cached(src,scale)
+    const pinned=saved?.get(src)
+    if(compact&&pinned&&canRestoreImage(pinned)&&!scale)return pinned
+    const path=originals?.has(src)?undefined:pinned
+    const source=await cached(path??src,scale)
     // Local image URLs are content hashes without an extension. The real
     // MIME type is known only after reading the file. Release the original
     // read slot before queueing a conversion, even with four SVGs in flight.
     if(!scale&&source!==src){
       const actual=imageScale(source,platform,formula)
       if(actual)return cached(source,actual)
+      // Only reference unchanged raster bytes. A rasterized SVG/formula
+      // does not have the original file's digest.
+      const local=compact&&filePath(src)
+      if(local&&canRestoreImage(local)&&source.length<=32*1024*1024&&
+        /^data:image\/(?:png|jpeg|webp|gif|avif|bmp);base64,/i.test(source))return local
     }
     return source
   }
@@ -145,12 +156,13 @@ function readImage(blob:Blob){
   })
 }
 
-type ExtensionStatus={state:'connected',loginChecks?:string[],version?:string,articleExcerpt:boolean,infoqReadback:boolean,redReadback:boolean,infoqImageRepair?:boolean,socialRepair:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,notionOutline?:boolean,baijiahaoHint:boolean,baijiahaoReadback:boolean,platforms:string[],deliveryJobs:boolean,zhihuCover:boolean,quietDelivery:boolean,backgroundDelivery:boolean,progressStream:boolean,wechatJobs:boolean,wechatEditor:boolean,wechatPageSave:boolean}|{state:'unreachable'}|{state:'wrongPage'}
+type ExtensionStatus={state:'connected',loginChecks?:string[],version?:string,articleExcerpt:boolean,infoqReadback:boolean,redReadback:boolean,infoqImageRepair?:boolean,infoqPartialImages?:boolean,infoqHeadingOnly?:boolean,socialRepair:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,notionOutline?:boolean,baijiahaoHint:boolean,baijiahaoReadback:boolean,platforms:string[],cachedPictures?:boolean,deliveryJobs:boolean,zhihuCover:boolean,quietDelivery:boolean,backgroundDelivery:boolean,progressStream:boolean,wechatJobs:boolean,wechatEditor:boolean,wechatPageSave:boolean}|{state:'unreachable'}|{state:'wrongPage'}
 const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
 async function readReceipt(taskId:string,platform:Target,onProgress:(value:DeliveryProgress)=>void,attempt?:string):Promise<Reply|null>{
   let interruptions=0
   let last:DeliveryProgress|undefined
-  const stale=progressDeadline()
+  const stale=progressDeadline(platform)
+  const missLimit=receiptMissLimit(platform,attempt)
   for(;;){
     let status:Reply
     try{
@@ -165,7 +177,7 @@ async function readReceipt(taskId:string,platform:Target,onProgress:(value:Deliv
     // status, and share the retry limit with transport errors so alternating
     // failures cannot keep the controls locked. Manual checks stay immediate.
     if(status.unknown){
-      if(!attempt||++interruptions>=3){
+      if(!attempt||++interruptions>=missLimit){
         // An observed progress tick proves the worker accepted this attempt.
         // A lost status must not turn an earlier start error into a fresh send.
         if(last)throw new PendingReceipt(missingResult,last)
@@ -355,7 +367,7 @@ async function probeExtension():Promise<ExtensionStatus>{
       sendExtensionMessage({type:'capabilities'},'扩展未响应'),
       new Promise<never>((_,reject)=>{timeout=window.setTimeout(()=>reject(new Error('扩展未响应')),5000)})
     ])
-    return Array.isArray(reply.platforms)?{state:'connected',loginChecks:Array.isArray(reply.loginChecks)?reply.loginChecks:undefined,version:reply.version,articleExcerpt:reply.articleExcerpt===true,infoqReadback:reply.infoqReadback===true,redReadback:reply.redReadback===true,infoqImageRepair:reply.infoqImageRepair===true,socialRepair:reply.socialRepair===true,xBlankDraft:reply.xBlankDraft===true,yuqueResume:reply.yuqueResume===true,notionOutline:reply.notionOutline===true,baijiahaoHint:reply.baijiahaoHint===true,baijiahaoReadback:reply.baijiahaoReadback===true,platforms:reply.platforms,deliveryJobs:reply.deliveryJobs===true,zhihuCover:reply.zhihuCover===true,quietDelivery:reply.quietDelivery===true,backgroundDelivery:reply.backgroundDelivery===true,progressStream:reply.progressStream===true,wechatJobs:reply.wechatJobs===true,wechatEditor:reply.wechatEditor===true,wechatPageSave:reply.wechatPageSave===true}:{state:'unreachable'}
+    return Array.isArray(reply.platforms)?{state:'connected',loginChecks:Array.isArray(reply.loginChecks)?reply.loginChecks:undefined,version:reply.version,articleExcerpt:reply.articleExcerpt===true,infoqReadback:reply.infoqReadback===true,redReadback:reply.redReadback===true,infoqImageRepair:reply.infoqImageRepair===true,infoqPartialImages:reply.infoqPartialImages===true,infoqHeadingOnly:reply.infoqHeadingOnly===true,socialRepair:reply.socialRepair===true,xBlankDraft:reply.xBlankDraft===true,yuqueResume:reply.yuqueResume===true,notionOutline:reply.notionOutline===true,baijiahaoHint:reply.baijiahaoHint===true,baijiahaoReadback:reply.baijiahaoReadback===true,platforms:reply.platforms,...(reply.cachedPictures===true&&bundledStudio()?{cachedPictures:true}:{}),deliveryJobs:reply.deliveryJobs===true,zhihuCover:reply.zhihuCover===true,quietDelivery:reply.quietDelivery===true,backgroundDelivery:reply.backgroundDelivery===true,progressStream:reply.progressStream===true,wechatJobs:reply.wechatJobs===true,wechatEditor:reply.wechatEditor===true,wechatPageSave:reply.wechatPageSave===true}:{state:'unreachable'}
   }catch{return {state:'unreachable'}}
   finally{window.clearTimeout(timeout)}
 }
@@ -501,7 +513,7 @@ export function taskBodies(article:Draft,render=renderDraftBody,load=()=>import(
   }
 }
 
-export async function deliver(task:LocalTask,platform:Target,requested:DeliveryOptions={},read=taskImages(),prepare=taskBodies(task.article)){
+export async function deliver(task:LocalTask,platform:Target,requested:DeliveryOptions={},read=taskImages(imageSource,undefined,task.article.savedPictures),prepare=taskBodies(task.article)){
   if(task.cancelledAt||task[platform]?.state==='cancelled')return
   const state=task[platform]
   if(state?.state==='created'&&!(platform==='baijiahao'&&requested.mode==='verify'))return state
@@ -639,13 +651,14 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
     // A lost response can hide an ID from Studio while the extension still
     // has it. These writers can only read a specific stored draft, so never
     // rebuild the article or access its images for a verification request.
-    const digestOnly=verifyOnly&&(cloudDrive||Object.hasOwn(techSites,platform)||requireDraftId&&usesBodyDigest(platform))
+    const driveImport=cloudDrive||personal
+    const digestOnly=verifyOnly&&(driveImport||Object.hasOwn(techSites,platform)||requireDraftId&&usesBodyDigest(platform))
     // Preserve native Notion equations. Markdown writers keep editable TeX
     // except for displays vulnerable to the destination's block parser.
     // A drive can compare the rendered text after an interrupted upload.
     // Rebuild only the layout in memory. No DOCX, image download or upload
-    // is necessary, and old snapshots still allow a title-only lookup.
-    const inspectDrive=verifyOnly&&cloudDrive
+    // is necessary. A title alone cannot confirm an interrupted submission.
+    const inspectDrive=verifyOnly&&driveImport
     let preparedBody=''
     if(!digestOnly)preparedBody=await prepare(formulaTarget)
     else if(inspectDrive){
@@ -655,9 +668,33 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
     const {fragment,markers,positions,formulas,cover,nativeCover,coverFirst,markdown,convertedTables,postPictures,publicLinks}=
       prepareContent(article,platform,preparedBody,{verifyOnly,digestOnly:digestOnly&&!preparedBody,compactTables:task.pipeTables?.[platform],zhihuCover:extension.zhihuCover})
     let prepared=0
-    const readSavedImages=verifyOnly&&(platform==='infoq'?extension.infoqReadback:platform==='xiaohongshu'?extension.redReadback:
+    // A heading repair edits existing nodes. Keep all image markers for
+    // structural comparison, even if their local files have since expired.
+    const headingsOnly=platform==='infoq'&&extension.infoqHeadingOnly&&repair&&!options.imagesOnly&&
+      previous?.state==='error'&&/标题数量不符|标题修复|六级标题/.test(previous.message)
+    const readSavedImages=headingsOnly||verifyOnly&&(platform==='infoq'?extension.infoqReadback:platform==='xiaohongshu'?extension.redReadback:
       ['dingtalk','tencentdocs','sohu','netease','microsoft','yuque','feishu','notion','weibo','bilibili','oschina','douyin','x','zhihu','tencent','51cto','volcengine','primebot','toutiao','baijiahao'].includes(platform))
-    const images=digestOnly?[]:await preparePictures(markers,async ([src,marker])=>{
+    // InfoQ inserts files back to front. Use final DOM order (including
+    // covers and formulas), not the number of unique originals. The worker
+    // checks this hint against its own receipt before touching the draft.
+    let expectedSuffix:number|undefined
+    let needed=markers
+    if(platform==='infoq'&&repair&&options.imagesOnly&&extension.infoqPartialImages&&previous?.state==='error'){
+      const receipt=/^重开草稿后已确认尾部配图（([1-9]\d*)\/([1-9]\d*)），请核对草稿箱$/.exec(previous.message)
+      if(receipt){
+        const slots=Array.from(fragment.content.querySelectorAll('img'))
+        expectedSuffix=Number(receipt[1])
+        if(slots.length!==Number(receipt[2])||expectedSuffix>=slots.length)throw Error('InfoQ 配图回执已变化，请重新核对草稿箱')
+        const missing=new Set(slots.slice(0,-expectedSuffix).map(img=>img.getAttribute('src')))
+        needed=new Map([...markers].filter(([,marker])=>missing.has(marker)))
+      }
+    }
+    const documentUpload=driveImport||platform==='netease'
+    // Word export consumes the bytes here. Queued 51CTO jobs keep the
+    // same compact references and restore them inside the extension.
+    const compact=!!extension.cachedPictures&&!verifyOnly&&!textPost&&!documentUpload&&
+      (platform==='wechat'?extension.wechatJobs:extension.deliveryJobs)
+    const images=digestOnly?[]:await preparePictures(needed,async ([src,marker])=>{
       if(verifyOnly&&platform==='juejin'){
         if(requireDraftId)return {marker,source:''}
         // Older interrupted uploads need to match the original image keys.
@@ -667,20 +704,20 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
         return {marker,source:'',digest:hash?Array.from(new Uint8Array(hash)).join(','):undefined}
       }
       // Read-back uses stored upload mappings even after the original image has expired.
-      const source=textPost?postImageLink(src):readSavedImages?'':await read(src,platform,formulas.has(src)).catch(error=>{
+      const source=textPost?postImageLink(src):readSavedImages?'':await read(src,platform,formulas.has(src),compact).catch(error=>{
         const label=positions.has(src)?'正文第 '+positions.get(src)!.join('、')+' 张图片':formulas.has(src)?'公式图片':'封面'
         if(error instanceof ChangedImage)throw new Error(label+error.message)
         throw new Error(label+'读取失败，请检查原图后重试')
       })
-      progress({percent:10+Math.floor(15*++prepared/markers.size),label:(readSavedImages?'核对图片位置 ':'准备图片 ')+prepared+'/'+markers.size})
+      progress({percent:10+Math.floor(15*++prepared/needed.size),label:(readSavedImages?'核对图片位置 ':'准备图片 ')+prepared+'/'+needed.size})
       const bodyPositions=Object.hasOwn(techSites,platform)?positions.get(src):undefined
-      return {marker,source,formula:formulas.has(src),...(bodyPositions?{bodyPositions}:{})}
+      const file=compact&&canRestoreImage(source)?{source:'',cachedHash:source.slice(-64)}:{source}
+      return {marker,...file,formula:formulas.has(src),...(bodyPositions?{bodyPositions}:{})}
     })
     const destination=platform==='reddit'&&repair&&options.redditCommunity?{id:options.redditCommunity}:initialDestination
     const access=platform==='feishu'&&!personal?await documentAccess():undefined
-    const documentUpload=cloudDrive||personal||platform==='netease'
     const word=documentUpload&&!verifyOnly?await (await import('./feishuWord')).feishuWord(fragment.content,images):undefined
-    const driveHint=cloudDrive?await prepareDriveReadback(fragment.content,verifyOnly):undefined
+    const driveHint=driveImport?await prepareDriveReadback(fragment.content,verifyOnly):undefined
     // Browser previews use scoped markers to avoid hash routing. Restore
     // conventional IDs only in the detached HTML sent to the destination.
     for(const marker of fragment.content.querySelectorAll('span[data-lg-anchor]')){
@@ -688,7 +725,7 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
       if(articleAnchorId.test(id))marker.id=id
       marker.removeAttribute('data-lg-anchor')
     }
-    const hint=xBlankId?{xBlankId}:verifyOnly&&platform==='baijiahao'&&options.candidateId!==undefined
+    const hint=expectedSuffix?{expectedSuffix}:xBlankId?{xBlankId}:verifyOnly&&platform==='baijiahao'&&options.candidateId!==undefined
       ?options.candidateId?{candidateId:options.candidateId,waitForCandidate:options.waitForCandidate}:{resetCandidate:true}
       :{}
     // Rebuild the same list layout the original worker received. Older
@@ -696,7 +733,7 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
     const notionOutline=platform==='notion'&&(verifyOnly?!!task.notionOutline:!!extension.notionOutline)
     if(notionOutline&&!extension.notionOutline)throw Error('请重新加载新版 LinkGo 扩展后核对 Notion 子项')
     const blocks=platform==='notion'?(await import('./notionPageBlocks')).notionBlocks(fragment.content,notionOutline):undefined
-    const message={integrityVersion:1,...hint,...(driveHint?{driveHint}:{}),...(postPictures?{postPictures,publicLinks}:{}),...(blocks?{blocks}:{}),...(word?{word}:{}),...(destination?{destination}:{}),...(access?{access}:{}),type:'distribute',taskId:task.id,platform,verifyOnly,openOnly,repair,...(repair&&options.resumeReddit?{resumeReddit:true}:{}),...(repair&&options.imagesOnly?{imagesOnly:true}:{}),html:fragment.innerHTML,title:article.title,markdown,images:documentUpload?[]:images,...(platform==='baijiahao'?{}:{cover,coverFirst}),...(intro.value?{excerpt:intro.value}:{})}
+    const message={integrityVersion:1,...hint,...(driveHint?{driveHint}:{}),...(postPictures?{postPictures,publicLinks}:{}),...(blocks?{blocks}:{}),...(word?{word}:{}),...(destination?{destination}:{}),...(access?{access}:{}),type:'distribute',taskId:task.id,platform,verifyOnly,openOnly,repair,...(headingsOnly?{headingsOnly:true}:{}),...(repair&&options.resumeReddit?{resumeReddit:true}:{}),...(repair&&options.imagesOnly?{imagesOnly:true}:{}),html:fragment.innerHTML,title:article.title,markdown,images:documentUpload?[]:images,...(platform==='baijiahao'?{}:{cover,coverFirst}),...(intro.value?{excerpt:intro.value}:{})}
     if(platform==='primebot'){
       // The draft service strips h4–h6 elements. Its editor converts each p
       // back to Markdown on load, so these headings retain their real level.
@@ -813,22 +850,23 @@ export async function sendUnsent(task:LocalTask,run:RunTarget=(_,send)=>send(),s
   return dispatchTargets(task,selected,run,taskBodies(task.article))
 }
 
-async function dispatchTargets(task:LocalTask,selected:Target[],run:RunTarget,prepare:ReturnType<typeof taskBodies>){
-  const read=taskImages()
+async function dispatchTargets(task:LocalTask,selected:Target[],run:RunTarget,prepare:ReturnType<typeof taskBodies>,originals?:ReadonlyMap<string,Blob>){
+  const read=taskImages(imageSource,originals,task.article.savedPictures)
   const results=await Promise.allSettled(selected.map(platform=>run(platform,()=>deliver({...task},platform,{},read,prepare))))
   for(const result of results)if(result.status==='rejected')throw result.reason
 }
 
-export async function sendDraft(article:Draft,onCreated:(id:string)=>void,another?:ExistingTarget[],signal?:AbortSignal,beforeReserve?:()=>Promise<void>,prepare=taskBodies(article)){
+export async function sendDraft(article:Draft,onCreated:(id:string)=>void,another?:ExistingTarget[],signal?:AbortSignal,beforeReserve?:()=>Promise<void>,prepare=taskBodies(article),originals?:ReadonlyMap<string,Blob>){
   signal?.throwIfAborted()
   const selected=[...new Set(article.targets.filter(isTarget))]
   // The editor preview can lag behind Markdown. Freeze the same sanitized
   // body and embedded image bytes for duplicate detection and every writer.
   const body=await prepare()
   signal?.throwIfAborted()
-  const reservation=await reserveDelivery({...article,body},selected,another,signal,beforeReserve)
+  const paths=originals?.size?await pinOriginals(originals,signal??new AbortController().signal):undefined
+  const reservation=await reserveDelivery({...article,body,...(paths?.size?{savedPictures:paths}:{})},selected,another,signal,beforeReserve)
   if('existing' in reservation)return reservation.existing
   const {task}=reservation
   onCreated(task.id)
-  await dispatchTargets(task,continuableTargets(task),(_,send)=>send(),prepare)
+  await dispatchTargets(task,continuableTargets(task),(_,send)=>send(),prepare,originals)
 }

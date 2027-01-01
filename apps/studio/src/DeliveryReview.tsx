@@ -111,6 +111,9 @@ export function DeliveryReview({review,original,close,recheck,confirm,onRepair,o
       {scope.some(id=>id!=='obsidian')&&<button onClick={()=>setAccounts(true)}>检查已选账号</button>}
     </div>}
     <div className="review-list">
+      {report.remoteIssue&&<div className="review-fields" role="status">{report.remoteIssue}
+        <button className="text-action" disabled={repairing} onClick={()=>recheck(copy,[...skip])}>重新检查原图</button>
+      </div>}
       {global.map(({message})=><p key={message}>{message}</p>)}
       {report.restoreImages&&<ImageRepair allowBackup failed={report.restoreImages} onBusy={setRepairing}
         showRetry={!dirty} retry={()=>recheck(copy,[...skip])}/>}

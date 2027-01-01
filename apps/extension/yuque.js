@@ -1,6 +1,6 @@
-import {withDraftTab} from './draftTabs.js'
+import {draftScript,withDraftTab} from './draftTabs.js'
 import {documentLink} from './documentLinks.mjs'
-import {imageDigest,bindDraftAccount,uploadCache} from './uploadCache.js'
+import {imageDigest,bindDraftAccount,checkedArticleUploads,uploadCache} from './uploadCache.js'
 import {imageData} from './imageData.js'
 
 const dashboard='https://www.yuque.com/dashboard'
@@ -35,7 +35,7 @@ export async function yuquePage(action,p={}){
         throw Error('语雀'+stage+(e.name==='TimeoutError'?'超时':'连接中断'))
       }
       if(res.status===401||/\/login/.test(res.url))throw Error(login)
-      if(!res.ok){
+      if(!res.ok||res.status===206){
         if(i+1<attempts&&[500,502,503,504].includes(res.status))continue
         throw Error('语雀'+stage+'失败（HTTP '+res.status+'）')
       }
@@ -76,10 +76,25 @@ export async function yuquePage(action,p={}){
       const entry=nodes.find(n=>n.type==='DOC'&&String(n.doc_id)===p.id)
       return {groups,entry:entry?{uuid:entry.uuid,parent:entry.parent_uuid||''}:null}
     }
+    async function confirmUser(){
+      if(!p.uid)return
+      const user=await call('mine')
+      if(!numeric(user?.id)||String(user.id)!==p.uid)throw Error('语雀账号已变更，请切回原账号')
+    }
+    function matchesDestination(doc){
+      const book=doc.book_id??doc.book?.id
+      return (book==null||numeric(book)&&String(book)===p.book)&&
+        (doc.title==null||doc.title===p.title)&&
+        (doc.public==null||[0,'0',false].includes(doc.public))&&
+        (doc.status==null||[0,'0'].includes(doc.status))
+    }
     if(action==='create'){
+      await confirmUser()
       const doc=await call('docs','POST',{book_id:bookId,title:p.title,type:'Doc',format:'lake',status:0,public:0})
       if(!numeric(doc?.id))throw Error('语雀未返回文档编号')
-      return {id:String(doc.id)}
+      if(!matchesDestination(doc))throw Error('语雀文档与所选私密知识库不符，已停止写入')
+      const checkBeforeUpload=doc.public==null||doc.status==null||doc.title==null||(doc.book_id??doc.book?.id)==null
+      return {id:String(doc.id),checkBeforeUpload}
     }
     if(!numeric(p.id))throw Error('语雀文档编号无效')
     async function ensureEmpty(){
@@ -117,6 +132,7 @@ export async function yuquePage(action,p={}){
       const file=await (await fetch(p.data)).blob()
       const form=new FormData()
       form.append('file',file,'image.'+file.type.split('/')[1])
+      await confirmUser()
       const info=await call('upload/attach?attachable_type=Doc&attachable_id='+p.id+'&type=image','POST',form)
       const url=new URL(info.url)
       if(url.protocol!=='https:'||!/\.(nlark|yuque|alipayobjects)\.com$/.test(url.hostname))throw Error('语雀图片地址无效')
@@ -213,7 +229,7 @@ export async function yuquePage(action,p={}){
     }
     async function compare(expected){
       const doc=await call('docs/'+p.id+'?book_id='+p.book)
-      if(String(doc.id)!==p.id||doc.title!==p.title||String(doc.book_id??doc.book?.id)!==p.book)return '文档信息不符'
+      if(!matchesDestination(doc)||String(doc.id)!==p.id||doc.title!==p.title||String(doc.book_id??doc.book?.id)!==p.book)return '文档信息不符'
       const content=doc.body_asl_draft??doc.body_draft??(doc.body_asl||doc.body||doc.body_html)
       if(!content)return '正文尚未读回'
       return difference(snapshot(content),expected)
@@ -320,7 +336,7 @@ export async function yuquePage(action,p={}){
       const body='<div class="lake-content" typography="traditional">'+content+'</div>'
       // A new document is visible to the author while images upload. It
       // needs the same last-moment protection as a resumed document.
-      try{await ensureEmpty()}
+      try{await confirmUser();await ensureEmpty()}
       catch(error){
         // Only a failed read before PUT can safely retain the upload cursor.
         if(/^语雀读取(?:失败（HTTP 5\d\d）|超时|连接中断|未返回有效数据)/.test(error.message))
@@ -368,9 +384,12 @@ async function inWorkspace(work){
       await new Promise(resolve=>setTimeout(resolve,250))
     }
     const call=async(action,params={})=>{
-      const [response]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:yuquePage,args:[action,params]})
+      // A read includes its transient retries. Save additionally converts
+      // content, rechecks ownership and reads back the resulting version.
+      const limit={folders:95000,create:75000,upload:80000,save:240000}[action]||50000
+      const [response]=await draftScript({target:{tabId:tab.id},func:yuquePage,args:[action,params]},limit,'语雀页面未响应')
       if(!response?.result||response.result.error){
-        const error=Error(response?.result?.error||login)
+        const error=Error(response?.result?.error||'语雀页面未返回操作结果')
         if(action==='save'&&response?.result?.conversionInterrupted===true)error.conversionInterrupted=true
         throw error
       }
@@ -441,7 +460,7 @@ async function organize({routes,call},target,id){
         if(i===79)throw Error('语雀文档管理页尚未就绪')
         await new Promise(resolve=>setTimeout(resolve,250))
       }
-      const [reply]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:addFromManagement,args:[route,slug]})
+      const [reply]=await draftScript({target:{tabId:tab.id},func:addFromManagement,args:[route,slug]},50000,'语雀文档管理页未响应')
       if(!reply?.result?.sent)throw Error(reply?.result?.error||'语雀目录未就绪')
       for(let i=0;i<6;i++){
         await new Promise(resolve=>setTimeout(resolve,450))
@@ -484,7 +503,8 @@ async function readPrivatePage(ctx,book,id,title,html){
     for(let i=0;i<60;i++){
       const page=await chrome.tabs.get(tab.id)
       if(!page.pendingUrl&&page.url===url&&page.status==='complete'){
-        const [reply]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:yuquePage,args:['readPage',{book,id,title,path,html,passive}]})
+        const [reply]=await draftScript({target:{tabId:tab.id},func:yuquePage,args:['readPage',{book,id,title,path,html,passive}]},
+          85000,'语雀文档预览未响应')
         if(reply?.result?.ok)return {ok:true}
         return {ok:false,reason:reply?.result?.error||reply?.result?.reason||'文档预览尚未加载'}
       }
@@ -493,7 +513,7 @@ async function readPrivatePage(ctx,book,id,title,html){
     return {ok:false,reason:'文档预览尚未加载'}
   }
   const tabs=await chrome.tabs.query({url}).catch(()=>[])
-  const reader=tabs.find(tab=>tab.url===url&&!tab.pendingUrl&&tab.status==='complete')
+  const reader=tabs.find(tab=>tab.url===url&&!tab.pendingUrl&&!tab.discarded&&!tab.frozen&&tab.status==='complete')
   if(reader)return inspect(reader,true)
   return withDraftTab(url,tab=>inspect(tab))
 }
@@ -502,6 +522,7 @@ export function yuqueDraft(article,progress,checkpoint){
   if(article.repair&&(!article.requireDraftId||!article.receiptId||!article.uploadHash&&!article.rejectedPreview||article.verifyOnly))
     throw Error('没有可续传的语雀文档，请核对知识库')
   if(article.receiptId&&!article.verifyOnly&&!article.repair)throw Error('已有语雀文档编号，请核对知识库')
+  let stalledId
   return inWorkspace(async ctx=>{
     const {account,uid,folders,call}=ctx
     const target=article.destination
@@ -543,14 +564,17 @@ export function yuqueDraft(article,progress,checkpoint){
         if(article.rejectedPreview)await checkpoint(id,undefined,hash)
       }else{
         progress(51,'创建语雀私密草稿')
-        id=(await call('create',{title,book})).id
+        const created=await call('create',{title,book,uid})
+        id=created.id
         await checkpoint(id,undefined,prepared.length?hash:undefined)
+        if(prepared.length&&created.checkBeforeUpload)await call('empty',{id,book,title})
       }
       const url=documentLink('yuque',id)
       const cache=await uploadCache('yuque',article.taskId,uid)
+      const upload=checkedArticleUploads(cache,'语雀',prepared.length)
       for(const [i,item] of prepared.entries()){
         progress(55+Math.floor(30*i/prepared.length),'上传第 '+(i+1)+'/'+prepared.length+' 张图片')
-        const image=await cache.use(item.data,()=>call('upload',{id,book,data:item.data}),book+'/'+id,
+        const image=await upload(item.data,i+1,()=>call('upload',{id,book,uid,data:item.data}),book+'/'+id,
           ()=>progress(55+Math.floor(30*i/prepared.length),'复用第 '+(i+1)+' 张已上传配图')).catch(e=>{
           if(e.message===login)throw e
           throw Error('第 '+(i+1)+'/'+prepared.length+' 张配图，'+e.message)
@@ -563,8 +587,9 @@ export function yuqueDraft(article,progress,checkpoint){
       // response can only be recovered with a read, never another PUT.
       if(prepared.length)await checkpoint(id,undefined,null)
       try{
-        await call('save',{id,book,title,html,markdown,imageCount:prepared.reduce((n,item)=>n+article.markdown.split(item.marker).length-1,0)})
+        await call('save',{id,book,uid,title,html,markdown,imageCount:prepared.reduce((n,item)=>n+article.markdown.split(item.marker).length-1,0)})
       }catch(error){
+        if(error.pageTimeout)stalledId=id
         if(prepared.length&&error.conversionInterrupted)await checkpoint(id,undefined,hash)
         if(error.message!=='语雀正文尚未读回'||!(await readPrivatePage(ctx,book,id,title,article.html)).ok)throw error
       }
@@ -576,5 +601,11 @@ export function yuqueDraft(article,progress,checkpoint){
       if(!id&&e.message===login)throw e
       throw Error(pending+'。'+e.message)
     }
+  }).catch(error=>{
+    if(!stalledId)throw error
+    // Close the old workspace first. Do not create, save, move or attach
+    // again even if the new page cannot yet read the original contents.
+    progress(94,'核对原语雀文档')
+    return yuqueDraft({...article,verifyOnly:true,repair:false,receiptId:stalledId},progress,checkpoint)
   })
 }

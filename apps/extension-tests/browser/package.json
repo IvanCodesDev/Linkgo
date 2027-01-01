@@ -1,0 +1,18 @@
+{
+  "name": "linkgo-browser-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "install:chromium": "playwright-core install chromium --no-shell --no-remove",
+    "test": "node --test --test-concurrency=1 *.test.mjs"
+  },
+  "devDependencies": {
+    "@codemirror/state": "^6.5.0",
+    "@codemirror/view": "^6.40.0",
+    "@tiptap/core": "3.35.3",
+    "@tiptap/extension-image": "3.35.3",
+    "@tiptap/starter-kit": "3.35.3",
+    "playwright-core": "1.65.1",
+    "selfsigned": "5.5.0"
+  }
+}

@@ -12,7 +12,7 @@ import {unwrapLocalPictures,unwrapMarkedPictures} from './deliveryPictureLinks'
 import {hasFormula} from './formulaSyntax'
 
 type Issue={platform?:Target,message:string,provisional?:true}
-export type Preflight={compatibility?:Compatibility,blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>,restoreImages?:string[]}
+export type Preflight={compatibility?:Compatibility,blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>,restoreImages?:string[],remoteIssue?:string,failedRemote?:string[]}
 
 export function distributionCover(cover:string|undefined,targets:readonly string[]=[]){
   return targets.length&&targets.every(id=>id==='baijiahao')?undefined:cover
@@ -230,7 +230,7 @@ function loadImage(src:string,signal:AbortSignal,measure?:(image:HTMLImageElemen
 
 // Browsers may still display a decoded image after the underlying file has
 // been evicted. A later upload needs the original bytes as well as a preview.
-function pictureLoader(metadata?:Map<string,PictureInfo>){
+function pictureLoader(metadata?:Map<string,PictureInfo>,files?:ReadonlyMap<string,Blob>,measureRemote=false){
   let local:ReturnType<typeof openFileCache>|undefined
   // A full URL, a relative path and several crop fragments can refer to
   // one cached file. Keep just its metadata for this scan. Each distinct
@@ -249,6 +249,19 @@ function pictureLoader(metadata?:Map<string,PictureInfo>){
   }
   return async (src:string,signal:AbortSignal)=>{
     let type='',bytes:number|undefined,animated=false
+    const file=files?.get(src)
+    if(file){
+      // The upload reader already decoded this Blob. Use the same revision
+      // for format checks, even if the external link is now unavailable.
+      const info={type:file.type,bytes:file.size,width:0,height:0,
+        animated:animationContainer.test(file.type)&&await pictureAnimation(file,new Uint8Array(await file.slice(0,256).arrayBuffer()))}
+      metadata?.set(src,info)
+      if(!measureRemote)return true
+      const url=URL.createObjectURL(file)
+      try{
+        return await loadImage(url,signal,img=>{info.width=img.naturalWidth;info.height=img.naturalHeight})
+      }finally{URL.revokeObjectURL(url)}
+    }
     if(isLocalImage(src)){
       try{
         const path=filePath(src)??src
@@ -346,16 +359,17 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
 }
 
 type PictureProgress=(done:number,total:number)=>void
-export async function checkDistributionPictures(plan:Preflight,cover:string|undefined,previewed:boolean,signal:AbortSignal,progress?:PictureProgress){
+export async function checkDistributionPictures(plan:Preflight,cover:string|undefined,previewed:boolean,signal:AbortSignal,progress?:PictureProgress,files?:ReadonlyMap<string,Blob>){
   cover=distributionCover(cover,plan.allowed)
-  const covers=plan.covers?Object.values(plan.covers).filter(Boolean):cover?[cover]:[]
+  const covers=plan.covers?plan.allowed.flatMap(id=>plan.covers?.[id]||[]):cover?[cover]:[]
   const sources=[...plan.pictures,...covers]
   const metadata=new Map<string,PictureInfo>()
   // An already previewed remote image needs no additional download. Douyin
   // requires the dimensions even for remote images.
-  const required=previewed&&!plan.allowed.includes('douyin')
-    ?sources.filter(src=>isLocalImage(src)||/^data:/i.test(src)):sources
-  const failed=await checkPictures(required,signal,pictureLoader(metadata),progress)
+  const measureRemote=plan.allowed.includes('douyin')
+  const required=previewed&&!measureRemote
+    ?sources.filter(src=>files?.has(src)||isLocalImage(src)||/^data:/i.test(src)):sources
+  const failed=await checkPictures(required,signal,pictureLoader(metadata,files,measureRemote),progress)
   const report=inspectPictureChanges(plan,cover,metadata)
   // Cover failures can be scoped to one target below. Keep the exact local
   // originals available to the review even when body-only targets can send.

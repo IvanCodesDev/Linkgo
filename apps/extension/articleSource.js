@@ -30,13 +30,24 @@ export function articleSource(address){
 export function captureArticle(platform,expectedUrl){
   if(location.href!==expectedUrl||!['csdn','wechat'].includes(platform))return {error:'页面已切换，请重新读取'}
   const csdn=platform==='csdn'
-  const heading=document.querySelector(csdn?'#articleContentId, h1.title-article':'#activity-name, h1.rich_media_title')
-  const title=heading?.textContent.replace(/\s+/g,' ').trim()
-  const root=csdn?document.querySelector('#content_views')||document.querySelector('#article_content'):document.querySelector('#js_content')
-  if(!title||!root)return {error:'没有读到文章标题或正文，请在已加载的文章页重试'}
-  if(root.hidden||root.getAttribute('aria-hidden')==='true'||getComputedStyle(root).display==='none'||getComputedStyle(root).visibility==='hidden'){
-    return {error:'正文尚未显示，请等待原文加载后重试'}
+  function showing(node){
+    if(node.closest('[hidden],[inert],[aria-hidden="true"]'))return false
+    for(let el=node;el;el=el.parentElement){
+      const style=getComputedStyle(el)
+      if(style.display==='none'||style.visibility==='hidden'||style.opacity==='0')return false
+    }
+    return true
   }
+  const headings=[...document.querySelectorAll(csdn?'#articleContentId, h1.title-article':'#activity-name, h1.rich_media_title')].filter(showing)
+  const heading=headings.find(el=>el.id===(csdn?'articleContentId':'activity-name'))||headings[0]
+  const title=heading?.textContent.replace(/\s+/g,' ').trim()
+  const roots=[...document.querySelectorAll(csdn?'#content_views':'#js_content')]
+  if(csdn&&!roots.length)roots.push(...document.querySelectorAll('#article_content'))
+  if(!title||!roots.length)return {error:'没有读到文章标题或正文，请在已加载的文章页重试'}
+  const visible=roots.filter(showing)
+  if(!visible.length)return {error:'正文尚未显示，请等待原文加载后重试'}
+  if(visible.length!==1)return {error:'检测到多个正文区域，请在单篇原文页重试'}
+  const root=visible[0]
   if([...document.querySelectorAll('.article-pay-box:not([hidden]), #article_content.locked, .paywall:not([hidden]), #js_pay_preview_desc:not([hidden])')].some(el=>el.getClientRects().length)){
     return {error:'当前只显示部分正文，请在可阅读完整内容的页面重试'}
   }
@@ -57,9 +68,24 @@ export function captureArticle(platform,expectedUrl){
   // the browser's choice of a PICTURE source or a responsive variant.
   const originals=root.querySelectorAll('img')
   const selected=new WeakMap()
+  const deferred=new WeakMap()
   body.querySelectorAll('img').forEach((img,i)=>{
-    const current=originals[i]?.currentSrc
+    const original=originals[i]
+    const current=original?.currentSrc
     if(current&&/^(?:https?):\/\//i.test(current))selected.set(img,current)
+    // A PICTURE might still be outside the lazy viewport. Only inspect
+    // the first source that applies here, not mobile or print alternatives.
+    const parent=original?.parentElement
+    if(parent?.tagName!=='PICTURE')return
+    for(const child of parent.children){
+      if(child===original)break
+      if(child.tagName!=='SOURCE'||!child.matches('[srcset],[data-srcset]'))continue
+      if(child.media&&!window.matchMedia?.(child.media).matches)continue
+      if(child.type&&!/^image\/(?:png|jpe?g|webp|avif|gif|apng)$/i.test(child.type))continue
+      const urls=variants(child)
+      if(urls.length)deferred.set(img,urls)
+      break
+    }
   })
   // CSDN adds an invisible SVG next to the author's paragraphs. The cloned
   // tree has no stylesheets, so check visibility on the original elements.
@@ -69,6 +95,16 @@ export function captureArticle(platform,expectedUrl){
     const svg=svgs[i],css=getComputedStyle(svg)
     if(css.display==='none'||css.visibility==='hidden'||css.width==='0px'||css.height==='0px')copies[i].remove()
   }
+  // Some layouts keep a second, hidden mobile article in the same root.
+  // Check the live stylesheet before losing classes in the detached copy.
+  // Do not use geometry: below-the-fold content can have zero rectangles.
+  const blocks='article,section,div,p,figure,picture,aside,header,footer'
+  const sections=root.querySelectorAll(blocks)
+  const clones=body.querySelectorAll(blocks)
+  if(sections.length===clones.length)sections.forEach((node,i)=>{
+    if(!body.contains(clones[i])||node.closest('pre,code,math,mjx-container,.katex,.MathJax'))return
+    if(getComputedStyle(node).display==='none')clones[i].remove()
+  })
   // Recover authored math before removing MathJax / KaTeX display layers.
   function writeMath(node,value,display){
     let tex=value.trim()
@@ -180,27 +216,58 @@ export function captureArticle(platform,expectedUrl){
     if(/^(bold|[6-9]00)$/.test(span.style.fontWeight)&&!span.closest('b,strong')&&!span.querySelector('b,strong'))wrap('strong')
     if(span.style.fontStyle==='italic'&&!span.closest('i,em')&&!span.querySelector('i,em'))wrap('em')
   }
+  // This function is injected on its own. A lazy IMG may have no currentSrc
+  // yet. Keep commas in CDN resize parameters when reading width variants.
+  function variants(img){
+    const result=[]
+    for(const key of ['data-srcset','srcset']){
+      const set=img.getAttribute(key)
+      if(!set||set.length>32768)continue
+      const entries=[]
+      for(const item of set.split(/,\s+|(?<=\d[wx]),/)){
+        const match=item.trim().match(/^(\S+?)(?:\s+(\d+w|(?:\d*\.)?\d+x))?$/)
+        if(!match)continue
+        const weight=match[2]?parseFloat(match[2]):1
+        if(weight>0&&Number.isFinite(weight))entries.push({url:match[1],weight})
+      }
+      result.push(...entries.sort((a,b)=>b.weight-a.weight).slice(0,6).map(row=>row.url))
+    }
+    return result
+  }
+  const fields=['data-original','data-actualsrc','data-original-src','data-origin-src','data-original-url','data-actual-src',
+    'data-src','data-lazy-src','data-lazyload','data-lazy','data-echo','data-url']
+  const alternatives=[]
   let count=0
   for(const img of body.querySelectorAll('img')){
-    if(img.getAttribute('width')==='1'&&img.getAttribute('height')==='1'&&!img.alt&&!img.matches('[data-src],[data-original],[data-actualsrc],[data-lazy-src],[srcset],picture img')){img.remove();continue}
+    if(img.getAttribute('width')==='1'&&img.getAttribute('height')==='1'&&!img.alt&&
+      !fields.some(field=>img.hasAttribute(field))&&!img.matches('[srcset],[data-srcset],picture img')){img.remove();continue}
     count++
-    let url
-    const sources=['data-original','data-src','data-actualsrc','data-lazy-src','data-url'].map(attr=>img.getAttribute(attr)?.trim())
-    for(const src of [...sources,selected.get(img),img.getAttribute('src')?.trim()]){
-      if(!src)continue
+    const choices=new Set()
+    const sources=fields.map(attr=>img.getAttribute(attr)?.trim())
+    for(const src of [...sources,...variants(img),selected.get(img),...(deferred.get(img)??[]),img.getAttribute('src')?.trim()]){
+      // An unfilled lazy attribute (including a fragment) can resolve to
+      // the article itself. Never fetch the document as a photo or retain
+      // its query parameters in front of a valid currentSrc / src.
+      if(!src||/^(?:[#?]|(?:null|undefined|false|true|0|1)$)/i.test(src))continue
       try{
         const candidate=new URL(src,location.href)
         if(candidate.username||candidate.password||candidate.port||!['https:','http:'].includes(candidate.protocol))continue
-        url=candidate
-        break
+        if(candidate.hostname===location.hostname&&candidate.pathname===location.pathname)continue
+        if(/\/(?:blank|loading|placeholder|spacer|transparent|pixel)\.(?:jpe?g|png|gif|webp|svg)$/i.test(candidate.pathname))continue
+        candidate.protocol='https:'
+        candidate.hash=''
+        choices.add(candidate.href)
+        if(choices.size===3)break
       }catch{/* Try the next representation of this image. */}
     }
+    const [url,...other]=choices
     if(!url){
       return {error:'正文第 '+count+' 张图片没有可用的原图地址，请等待原文加载后重试'}
     }
-    url.protocol='https:'
-    url.hash=''
-    img.setAttribute('src',url.href)
+    img.setAttribute('src',url)
+    // Keep alternates out of the article markup. Only the owning IMG
+    // can use them and Studio independently checks each public CDN.
+    if(other.length)alternatives.push({index:count-1,src:url,urls:other})
   }
   const destinations=new Map()
   for(const el of body.querySelectorAll('[id],a[name]')){
@@ -210,14 +277,34 @@ export function captureArticle(platform,expectedUrl){
   const referenced=new Map()
   const page=new URL(location.href)
   page.hash=''
+  // A fragment may refer to a heading with the public URL while this tab
+  // includes tracking or session parameters. Do not publish those parameters
+  // even when a link points to a comment outside the captured article.
+  function sameArticle(link){
+    const path=page.pathname.replace(/\/$/,'')
+    if(link.origin!==page.origin||link.pathname.replace(/\/$/,'')!==path)return false
+    if(!csdn&&path==='/s'){
+      for(const key of ['__biz','mid','idx','sn']){
+        if(link.searchParams.get(key)!==page.searchParams.get(key))return false
+      }
+    }
+    return true
+  }
+  const canonical=new URL(page.href)
+  canonical.search=''
+  if(!csdn&&page.pathname.replace(/\/$/,'')==='/s'){
+    for(const key of ['__biz','mid','idx','sn']){
+      const value=page.searchParams.get(key)
+      if(value)canonical.searchParams.set(key,value)
+    }
+  }
   for(const a of body.querySelectorAll('a[href]')){
     let url
     try{url=new URL(a.getAttribute('href'),location.href)}catch{/* keep only the text */}
     if(!url||!['https:','http:'].includes(url.protocol)||url.username||url.password)a.removeAttribute('href')
     else{
-      const hash=url.hash,original=url.href
-      url.hash=''
-      if(hash&&url.href===page.href){
+      const hash=url.hash,local=sameArticle(url)
+      if(hash&&local){
         try{
           const target=destinations.get(decodeURIComponent(hash.slice(1)))
           if(target){
@@ -227,7 +314,7 @@ export function captureArticle(platform,expectedUrl){
           }
         }catch{ /* Keep the original HTTPS link for malformed fragments. */ }
       }
-      a.setAttribute('href',original)
+      a.setAttribute('href',local?canonical.href+hash:url.href)
     }
   }
   if(!count&&!body.textContent.trim())return {error:'正文为空，请等待文章加载后重试'}
@@ -280,6 +367,8 @@ export function captureArticle(platform,expectedUrl){
   while(walker.nextNode())comments.push(walker.currentNode)
   for(const c of comments)c.remove()
   const html=body.innerHTML
-  if(new TextEncoder().encode(html).length>1500000)return {error:'文章过长，请分段导入到文章编辑器'}
-  return {title,html,count}
+  const size=new TextEncoder()
+  if(size.encode(html).length>1500000||size.encode(JSON.stringify(alternatives)).length>1500000)
+    return {error:'文章过长，请分段导入到文章编辑器'}
+  return {title,html,count,...(alternatives.length?{alternatives}:{})}
 }

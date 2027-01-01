@@ -38,11 +38,14 @@ export function preparingDelivery(options:DeliveryOptions={},previous?:DeliveryR
   return {state:'sending',attempt:crypto.randomUUID(),preparing:options,notSubmitted:first,
     ...(receiptAttempt?{receiptAttempt}:{})}
 }
+// Only the immutable task manuscript owns this lookup. It is not part of
+// the editable draft, duplicate key, history summary or a writer payload.
+export type TaskArticle=Draft & {savedPictures?:ReadonlyMap<string,string>}
 export type LocalTask = {
   id: string
   created: number
   obsidianRevision?:number
-  article: Draft
+  article: TaskArticle
   snapshot?: string
   baijiahaoSnapshot?: string
   contentSnapshot?: string
@@ -133,7 +136,7 @@ export function canCreateAnother(entry:ExistingTarget){
 // Keep the transaction operations private and share them with the lazy writer.
 const reservationStore={openTasks,insertTask,notifyTasks,restoreReceipt,canCreateAnother,uncertainSave,requiresDraftId,preparingDelivery}
 export type ReservationStore=typeof reservationStore
-export async function reserveDelivery(article:Draft,targets:Target[],another?:ExistingTarget[],signal?:AbortSignal,beforeReserve?:()=>Promise<void>):Promise<Reservation>{
+export async function reserveDelivery(article:TaskArticle,targets:Target[],another?:ExistingTarget[],signal?:AbortSignal,beforeReserve?:()=>Promise<void>):Promise<Reservation>{
   signal?.throwIfAborted()
   const writer=await import('./reserveDelivery.ts')
   return writer.reserveDelivery(reservationStore,article,targets,another,signal,beforeReserve)
@@ -643,7 +646,7 @@ export async function readHistoryPage(requested:number|'cleanup',filter:HistoryF
   }finally{db.close()}
 }
 
-function fullTask(row:TaskSummary,article:Draft):LocalTask{
+function fullTask(row:TaskSummary,article:TaskArticle):LocalTask{
   const {hasCover,...task}=row
   return {...task,article}
 }

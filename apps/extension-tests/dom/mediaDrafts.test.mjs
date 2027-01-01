@@ -33,11 +33,15 @@ function fixture(t,platform){
       document.body.innerHTML='<div>平台公告</div><span>登录 / 注册</span>'
       throw Error('request aborted')
     }
-    if(url.startsWith('/mpbp/bp/account/list'))return Response.json({data:{data:[{accounts:ctx.accounts}]}})
+    if(url.startsWith('/mpbp/bp/account/list')){
+      ctx.reads=(ctx.reads||0)+1
+      ctx.onAccount?.(ctx.reads)
+      return Response.json({success:ctx.accountOk,data:{data:[{accounts:ctx.accounts}]}},{status:ctx.readStatus?.shift()||200,headers:ctx.accountHeaders})
+    }
     if(url==='/commons/front/outerUpload/image/file?accountId=12'){
       ctx.uploads++
       assert.equal(opts.body.get('file').type,'image/png')
-      return Response.json({url:ctx.badImage?'https://other.invalid/file':'https://img.itc.cn/abc.png'})
+      return Response.json({success:ctx.imageOk,url:ctx.urls?.shift()||(ctx.badImage?'https://other.invalid/file':'https://img.itc.cn/abc.png')},{status:ctx.imageStatus||200,headers:ctx.imageHeaders})
     }
     if(url==='/mpbp/bp/news/v4/news/draft/v2?accountId=12'){
       ctx.writes++
@@ -46,8 +50,9 @@ function fixture(t,platform){
       assert.equal(data.accountId,12)
       assert.equal(data.declareOriginal,false)
       ctx.article=data
+      if(ctx.afterWrite)ctx.afterWrite()
       if(ctx.interrupt)throw Error('response lost')
-      return Response.json({success:true,data:idFor(platform)})
+      return Response.json({success:ctx.savedOk??true,data:idFor(platform),...ctx.saveFields},{status:ctx.saveStatus||200,headers:ctx.saveHeaders})
     }
     ctx.posts++
     throw Error('unrecognized operation')
@@ -73,10 +78,12 @@ function fixture(t,platform){
     }
     const [subject,summary]=document.querySelectorAll('textarea')
     if(ctx.summarySetup)ctx.summarySetup(summary)
+    if(url===writer)ctx.setupWriter?.(document)
     const body=document.querySelector('div')
     if(url!==writer&&ctx.article){
       subject.value=ctx.article.title
       body.innerHTML=ctx.partial?'<p>首段</p>':ctx.flatten?ctx.article.content.replace(/\n +/g,' '):ctx.article.content
+      ctx.readBack?.(body)
       summary.value=ctx.article.brief
     }else if(ctx.occupied)body.textContent='我的旧稿'
     const input=document.querySelector('input')
@@ -86,6 +93,7 @@ function fixture(t,platform){
       ctx.filename=input.files[0].name
       if(ctx.useFilename)subject.value=ctx.filename
       body.innerHTML=html.replaceAll(/src="(cover|body)"/g,'src="https://img.126.net/$1.jpg"')
+      ctx.imported?.(body)
     }
     document.querySelector('#publish').onclick=()=>ctx.posts++
     const button=document.querySelector('#save')
@@ -123,9 +131,15 @@ function fixture(t,platform){
     if(func===mediaPage&&args[0]==='import'&&ctx.lost){await func(...args);throw Error('frame removed')}
     if(func===mediaPage&&args[0]==='store'&&ctx.lostSave){await func(...args);throw Error('frame removed')}
     if(func===mediaPage&&args[0]==='find'&&ctx.listSnapshot)document.querySelector('ul').innerHTML=ctx.listSnapshot()
+    if(func===mediaPage&&args[0]==='store')ctx.beforeSave?.(document.querySelector('div'))
     if(func===mediaPage&&args[0]==='inspect'&&ctx.snapshots?.length)
       document.querySelector('div').innerHTML=ctx.snapshots.shift()?ctx.article.content:'<p>首段</p>'
-    return [{result:func===mediaPage||args?.length===1?await func(...args):undefined}]
+    const result=func===mediaPage||args?.length===1?await func(...args):undefined
+    if(func===mediaPage&&args[0]==='finish'&&ctx.reorderKeys&&result.references){
+      const {links,photos}=result.references
+      result.references={links,photos}
+    }
+    return [{result}]
   }},storage:{local:{
     async get(k){return {[k]:ctx.storage[k]}},async set(record){Object.assign(ctx.storage,structuredClone(record))},
     async remove(k){delete ctx.storage[k]}
@@ -137,6 +151,245 @@ function fixture(t,platform){
   }
   return ctx
 }
+
+const distinct=[{marker:'cover',source:image},{marker:'body',source:image.replace('YQ==','Yg==')}]
+function flipPictures(body){
+  const [first,second]=body.querySelectorAll('img')
+  const url=first.src
+  first.src=second.src
+  second.src=url
+}
+for(const platform of ['sohu','netease']){
+  test(platform+' rejects reordered pictures in a numbered draft and keeps checking the same media',async t=>{
+    const ctx=fixture(t,platform)
+    ctx.urls=['https://img.itc.cn/first.png','https://img.itc.cn/second.png']
+    ctx.readBack=flipPictures
+    const pending=await ctx.send(platform==='sohu'?{images:distinct}:{})
+    assert.equal(pending.hasDraftId,true,pending.url)
+    const changed=await ctx.send({verifyOnly:true,requireDraftId:true,html:'',images:[],word:undefined,mediaDigest:'a'.repeat(64)})
+    assert.match(changed.error,/图片|配图/)
+    ctx.readBack=body=>{for(const img of body.querySelectorAll('img'))img.src+='?expires=4400000000'}
+    const checked=await ctx.send({verifyOnly:true,requireDraftId:true,html:'',images:[],word:undefined})
+    assert.ok(checked.url,checked.error)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[platform==='sohu'?2:1,1,0])
+  })
+  test(platform+' checks photo identity after an unnumbered save without accepting an older same-title draft',async t=>{
+    const ctx=fixture(t,platform)
+    ctx.urls=['https://img.itc.cn/first.png','https://img.itc.cn/second.png']
+    ctx.interrupt=ctx.stays=ctx.lostSave=true
+    ctx.readBack=flipPictures
+    const extra=platform==='sohu'?{images:distinct}:{}
+    const pending=await ctx.send(extra)
+    assert.match(pending.error,/核对草稿箱/)
+    assert.match((await ctx.send({...extra,verifyOnly:true})).error,/图片|配图/)
+    ctx.readBack=undefined
+    const checked=await ctx.send({...extra,verifyOnly:true})
+    assert.ok(checked.url,checked.error)
+    assert.equal(ctx.writes,1)
+    assert.equal(ctx.posts,0)
+  })
+}
+
+test('Sohu blocks two files assigned the same CDN object and only retries the conflicting transfer',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.urls=['https://img.itc.cn/same.png?x=1','https://new.itc.cn/same.png?x=2','https://img.itc.cn/other.png']
+  const result=await ctx.send({images:distinct})
+  assert.match(result.error,/第 2\/2 张图片.*重复/)
+  assert.equal(ctx.writes,0)
+  assert.ok((await ctx.send({images:distinct})).url)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[3,1,0])
+})
+for(const stage of ['account','image','save']){
+  test('Sohu does not trust partial HTTP 206 data during '+stage,async t=>{
+    const ctx=fixture(t,'sohu')
+    if(stage==='account')ctx.readStatus=[206,206,206]
+    else ctx[stage+'Status']=206
+    const result=await ctx.send()
+    assert.match(result.error,stage==='save'?/核对草稿箱/:/206|不完整/)
+    assert.equal(ctx.writes,stage==='save'?1:0)
+    assert.equal(ctx.uploads,stage==='account'?0:1)
+    assert.equal(ctx.posts,0)
+    if(stage==='save'){
+      const checked=await ctx.send({verifyOnly:true})
+      assert.ok(checked.url,checked.error)
+      assert.equal(ctx.writes,1)
+    }
+  })
+}
+for(const stage of ['account','image','save'])for(const header of ['Content-Range','Retry-After']){
+  test('Sohu ignores incomplete '+stage+' data with '+header,async t=>{
+    const ctx=fixture(t,'sohu')
+    ctx[stage+'Headers']={[header]:header==='Content-Range'?'bytes 0-25/35':'10'}
+    if(header==='Retry-After'&&stage==='account')ctx.readStatus=[503,200]
+    const result=await ctx.send()
+    assert.match(result.error,stage==='save'?/核对草稿箱/:/未确认|不完整|稍后|503/)
+    if(stage==='account')assert.equal(ctx.reads,1)
+    assert.equal(ctx.writes,Number(stage==='save'))
+    assert.equal(ctx.uploads,Number(stage!=='account'))
+    assert.equal(ctx.posts,0)
+    if(stage==='save'){
+      assert.equal((await ctx.send()).error,result.error)
+      assert.ok((await ctx.send({verifyOnly:true})).url)
+      assert.equal(ctx.writes,1)
+    }
+  })
+}
+for(const saveFields of [{code:500},{error:'retry'},{data:['12345']},{data:{id:'12345',success:false}}]){
+  test('Sohu rejects a contradictory save envelope '+JSON.stringify(saveFields),async t=>{
+    const ctx=fixture(t,'sohu')
+    ctx.saveFields=saveFields
+    const result=await ctx.send()
+    assert.match(result.error,/核对草稿箱/)
+    assert.equal((await ctx.send()).error,result.error)
+    assert.equal(ctx.writes,1)
+  })
+}
+for(const stage of ['import','store','save'])test('Media writer with a suspended '+stage+' never resends the original',async t=>{
+  const ctx=fixture(t,stage==='save'?'sohu':'netease')
+  const execute=chrome.scripting.executeScript
+  const timeout=AbortSignal.timeout.bind(AbortSignal)
+  let count=0
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    if(ms<=45000)return timeout(ms)
+    const c=new AbortController()
+    setImmediate(()=>c.abort())
+    return c.signal
+  })
+  chrome.scripting.executeScript=async spec=>{
+    const result=await execute(spec)
+    if(spec.args[0]===stage){count++;return new Promise(()=>{})}
+    return result
+  }
+  const result=await ctx.send()
+  if(stage==='store')assert.ok(result.url,result.error)
+  else assert.match(result.error,/核对草稿箱/)
+  assert.deepEqual(await ctx.send(),result)
+  assert.equal(ctx.writes,Number(stage!=='import'))
+  assert.equal(ctx.posts,0)
+  assert.equal(count,1)
+})
+test('Sohu preserves object query IDs even when all media use a single path',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.urls=['https://img.itc.cn/view?imageId=1','https://img.itc.cn/view?imageId=2']
+  const result=await ctx.send({images:distinct})
+  assert.ok(result.url,result.error)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[2,1,0])
+})
+test('NetEase detects a swapped query-based image even after a change in signature',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.imported=body=>body.querySelectorAll('img').forEach((img,i)=>{img.src='https://img.126.net/object?id='+i+'&token=a'})
+  ctx.readBack=body=>body.querySelectorAll('img').forEach((img,i)=>{img.src='https://img.126.net/object?id='+(1-i)+'&token=b'})
+  const result=await ctx.send()
+  assert.equal(result.hasDraftId,true,result.url)
+  ctx.readBack=body=>body.querySelectorAll('img').forEach((img,i)=>{img.src='https://cdn.126.net/object?token=b&id='+i})
+  assert.ok((await ctx.send({verifyOnly:true})).url)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+for(const field of ['accountOk','imageOk','savedOk']){
+  test('Sohu ignores stale data inside failed responses: '+field,async t=>{
+    const ctx=fixture(t,'sohu')
+    ctx[field]=false
+    const result=await ctx.send()
+    assert.match(result.error||'',field==='savedOk'?/核对草稿箱/:/账号|配图/)
+    assert.equal(ctx.writes,field==='savedOk'?1:0)
+    assert.equal(ctx.uploads,field==='accountOk'?0:1)
+    assert.equal(ctx.posts,0)
+    if(field==='savedOk'){
+      assert.ok((await ctx.send({verifyOnly:true})).url)
+      assert.equal(ctx.writes,1)
+    }
+  })
+}
+test('Sohu stops if an account query redirects to another draft before submission',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.onAccount=n=>{
+    if(n===3){
+      const url=mediaEditor('sohu','1234')
+      window.history.replaceState(null,'',url)
+      ctx.tabs[0].url=url
+    }
+  }
+  const result=await ctx.send()
+  assert.match(result.error||'',/稿件|写作页|账号/)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,0,0])
+})
+test('Sohu rejects a URL naming an inaccessible account even if one account was returned',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.route=sohuWriter+'?accountId=24'
+  assert.match((await ctx.send()).error||'',/账号/)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[0,0,0])
+})
+test('Sohu does not send a malformed or unsafe account number through another login loop',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.accounts=[{id:'9007199254740993'}]
+  const result=await ctx.send()
+  assert.match(result.error||'',/账号编号/)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[0,0,0])
+})
+test('Sohu verifies a changed account URL without using a new owner to look up the draft',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.partial=true
+  assert.equal((await ctx.send()).hasDraftId,true)
+  ctx.partial=false
+  ctx.onAccount=()=>{
+    const url=mediaEditor('sohu','1234')
+    window.history.replaceState(null,'',url)
+    ctx.tabs.at(-1).url=url
+  }
+  assert.match((await ctx.send({verifyOnly:true})).error||'',/核对草稿箱|切换/)
+  ctx.onAccount=undefined
+  assert.ok((await ctx.send({verifyOnly:true})).url)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+test('Sohu can retry an unavailable account read without repeating uploads or posts',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.readStatus=[503,200]
+  const result=await ctx.send()
+  assert.ok(result.url,result.error)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+test('Sohu rechecks the original author before confirming the draft even after a restart',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.afterWrite=()=>{ctx.accounts=[{id:22}]}
+  assert.equal((await ctx.send()).hasDraftId,true)
+  assert.match((await ctx.send({verifyOnly:true})).error,/账号/)
+  ctx.accounts=[{id:12}]
+  assert.ok((await ctx.send({verifyOnly:true})).url)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+for(const extra of ['<textarea placeholder="文章标题">原稿</textarea>','<div contenteditable="true" class="ProseMirror">原稿</div>']){
+  test('NetEase stops before Word import when a second '+(extra.includes('textarea')?'title':'editor')+' is visible',async t=>{
+    const ctx=fixture(t,'netease')
+    ctx.setupWriter=doc=>doc.body.insertAdjacentHTML('beforeend',extra)
+    assert.match((await ctx.send()).error,/多个|唯一/)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[0,0,0])
+  })
+}
+for(const change of ['swapped','preview','navigated']){
+  test('NetEase does not save if media or the current draft changed just before save: '+change,async t=>{
+    const ctx=fixture(t,'netease')
+    ctx.beforeSave=body=>{
+      if(change==='swapped')flipPictures(body)
+      if(change==='preview')body.querySelector('img').src='blob:https://mp.163.com/local-preview'
+      if(change==='navigated'){
+        const url=mediaEditor('netease','docId=other')
+        window.history.replaceState(null,'',url)
+        ctx.tabs[0].url=url
+      }
+    }
+    const result=await ctx.send()
+    assert.match(result.error,/核对草稿箱/)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,0,0])
+  })
+}
+
+test('NetEase accepts the same references when Chromium returns object keys in a different order',async t=>{
+  const ctx=fixture(t,'netease')
+  ctx.reorderKeys=true
+  const result=await ctx.send()
+  assert.ok(result.url,result.error)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
 
 test('NetEase accepts menu parameters on a blank writer and clips a summary only between graphemes',async t=>{
   const ctx=fixture(t,'netease')

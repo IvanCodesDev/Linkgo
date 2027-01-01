@@ -1,7 +1,7 @@
 import {AwsClient} from './vendor/aws4fetch.js'
 import {imageData,insertMarkdownImage} from './imageData.js'
-import {imageXBody,imageXLink,imageXObject,uploadImageX} from './imageX.js'
-import {draftDocumentReady,withDraftTab} from './draftTabs.js'
+import {imageXBatch,imageXBody,imageXLink,imageXObject,uploadImageX} from './imageX.js'
+import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
 import {bindDraftAccount,mediaLinkReady} from './uploadCache.js'
 
 const site='https://developer.volcengine.com'
@@ -24,15 +24,46 @@ async function digest(value){
 export async function communityRequest(path,data){
   const identity=path==='/api/fe/v1/user'&&data==null
   const dashboard=identity&&location.pathname==='/'
+  const restriction=text=>/安全验证|访问受限|人机验证|captcha|too many requests|access denied/i.test(text)?403:
+    /请先登录|请重新登录|登录后继续|登录已过期|login required/i.test(text)?401:0
+  // The same owner may be quoted in a profile and numeric in a draft.
+  // Capture decimal tokens before conversion to a JS number loses precision.
+  // Unquoted user IDs must fit a signed 64-bit integer. Reject any already
+  // rounded number in browsers without support for the original token.
+  function readId(field,value,context){
+    if(typeof value!=='number'||!['draft_id','user_id','author_id'].includes(field))return value
+    const raw=context?.source
+    if(!raw)return Number.isSafeInteger(value)&&value>=0?String(value):null
+    if(field==='draft_id')return /^[1-9]\d{0,24}$/.test(raw)?raw:null
+    return /^(0|[1-9]\d{0,18})$/.test(raw)&&BigInt(raw)<=9223372036854775807n?raw:null
+  }
   if(location.origin!=='https://developer.volcengine.com'||!dashboard&&!/^\/articles\/draft\/?$/.test(location.pathname))return {wrongPage:true}
-  const options={credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(23000)}
+  const options={credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(identity?7000:23000)}
   if(identity)options.headers={Accept:'application/json'}
   if(data)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
   try{
     const response=await fetch(path,options)
-    if(!response.ok&&response.headers.has('retry-after'))return {status:response.status,retryLater:true}
-    const result=response.ok?await response.json():null
+    if(response.headers.has('retry-after'))return {status:response.status,retryLater:true}
+    if(response.status===206||response.headers.has('content-range'))return {status:response.status,incomplete:true}
+    let result=null
+    if(response.ok){
+      if(path.startsWith('/proxy_tech_api/v1/draft/')&&typeof response.text==='function'){
+        result=JSON.parse(await response.text(),readId)
+      }else if(identity&&typeof response.text==='function'){
+        const text=await response.text()
+        try{result=JSON.parse(text,readId)}
+        catch{
+          const status=restriction(text)
+          if(status)return {status}
+          return {status:response.status,unreadable:true}
+        }
+      }else result=await response.json()
+    }
     if(identity&&result){
+      // Some error envelopes still carry the previous user's ID. Never
+      // accept that as current identity or forward the site's raw message.
+      const status=restriction([result.err_msg,result.message].filter(x=>typeof x==='string').join(' '))
+      if(status&&![result.err_no,result.code].some(n=>Number(n)>=500&&Number(n)<600))return {status}
       // Account checks need no profile fields other than the identifier.
       return {status:response.status,result:{err_no:result.err_no,code:result.code,
         success:result.success,error:!!result.error,data:{user_id:result.data?.user_id}}}
@@ -41,21 +72,53 @@ export async function communityRequest(path,data){
   }catch(error){return {timeout:error.name==='TimeoutError'}}
 }
 
+// A frozen tab may never run its script or deliver the fetch timeout. Bound
+// that gap in the worker, too. This is exclusively a read-only profile call.
+async function readAccountPage(tab){
+  let timeout
+  try{
+    const frames=await Promise.race([
+      chrome.scripting.executeScript({target:{tabId:tab.id},injectImmediately:true,
+        func:communityRequest,args:['/api/fe/v1/user',null]}).catch(()=>[]),
+      new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),9000)})
+    ])
+    if(!frames)throw Object.assign(Error('火山引擎账号页面未响应，请稍后重试'),{unresponsive:true})
+    return frames[0]?.result
+  }finally{clearTimeout(timeout)}
+}
+
 async function api(tab,stage,path,data){
   const save=path==='/proxy_tech_api/v1/draft/publish'
+  const identity=path==='/api/fe/v1/user'
   // The editor calls its autosave endpoint "draft/publish". Never use
   // article/publish, nor replay an ambiguous draft creation.
   let result
   for(let i=0;i<3;i++){
-    const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:communityRequest,args:[path,data??null]}).catch(()=>[])
-    const response=frame?.result
+    const response=identity?await readAccountPage(tab):
+      (await draftScript({target:{tabId:tab.id},func:communityRequest,args:[path,data??null]},30000,
+        save?uncertain:'火山引擎'+stage+'未响应，请稍后重试').catch(error=>{
+        // An unresponsive renderer cannot handle a second request. Keep
+        // the pending marker for a dispatched save and leave it read-only.
+        if(error.pageTimeout)throw error
+        return []
+      }))[0]?.result
     if(response?.wrongPage)throw new Error('火山引擎写作页未就绪')
     const status=response?.status
     if(status===401)throw new Error(login)
+    if(response?.incomplete)throw Error(save?uncertain:'火山引擎'+stage+'返回内容不完整，请稍后重试')
+    if(identity&&response?.timeout&&i>=1)throw Error('火山引擎账号页面未响应，请稍后重试')
+    if(response?.retryLater&&!save)throw Object.assign(Error('火山引擎'+stage+'暂不可用（HTTP '+status+'），请稍后重试'),{backoff:true})
+    if(identity&&response?.unreadable){
+      if(i===2)throw Object.assign(Error('火山引擎暂未返回有效的登录状态，请稍后重试'),{unreadable:true})
+      await new Promise(resolve=>setTimeout(resolve,600*(i+1)))
+      continue
+    }
     if(response?.result){
       result=response.result
+      if(save&&result.data?.article_info?.draft_id&&(![0,'0'].includes(result.err_no)||Number(result.code)>=400))
+        throw Error(uncertain)
       if(Number(result.err_no)===401||Number(result.code)===401)throw new Error(login)
-      if(path==='/api/fe/v1/user'&&[result.err_no,result.code].some(n=>Number(n)>=400&&Number(n)<500))
+      if(identity&&[result.err_no,result.code].some(n=>Number(n)>=400&&Number(n)<500))
         throw new Error('火山引擎暂时拒绝检查登录状态，请稍后重试')
       // Some endpoints report a gateway failure inside a successful HTTP
       // response. Treat that like HTTP 5xx for reads only. Never replay a save.
@@ -73,8 +136,10 @@ async function api(tab,stage,path,data){
     }
     await new Promise(resolve=>setTimeout(resolve,600*(i+1)))
   }
-  if(path==='/api/fe/v1/user'&&(result?.success===false||result?.error))
-    throw new Error('火山引擎社区未返回有效账号，暂未提交，请稍后重试')
+  if(result?.success===false||result?.error||Number(result?.code)>=400&&Number(result?.code)<600){
+    if(identity)throw new Error('火山引擎社区未返回有效账号，暂未提交，请稍后重试')
+    throw new Error(save?uncertain:'火山引擎'+stage+'未返回有效数据')
+  }
   if(result?.err_no!==0&&result?.err_no!=='0'){
     if(!Number.isInteger(result?.err_no))throw new Error(save?uncertain:'火山引擎'+stage+'未返回有效数据')
     throw new Error('火山引擎'+stage+'失败（返回码 '+result.err_no+'）')
@@ -86,41 +151,51 @@ async function api(tab,stage,path,data){
 // repeatedly gets a gateway error. Only read a fresh ID there. Never reuse
 // a cached login indicator, send article data or accept a guest as evidence.
 async function dashboardAccount(){
+  // A positive ID, an explicit guest (null) and an unavailable response
+  // (undefined) mean different things to the writer that requested a check.
   return withDraftTab(site+'/',async tab=>{
     for(let i=0;i<24;i++){
       await new Promise(resolve=>setTimeout(resolve,350))
       const page=await chrome.tabs.get(tab.id)
       if(!page.url||page.pendingUrl||page.url==='about:blank')continue
+      if(loginRedirect(page))return null
       const url=new URL(page.url)
       if(url.origin!==site||url.pathname!=='/')return
       if(!await draftDocumentReady(tab.id,page,site))continue
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:communityRequest,args:['/api/fe/v1/user',null]})
-      const {status,result}=frame?.result||{}
+      const {status,result}=await readAccountPage(tab)||{}
+      if(status===401||Number(result?.err_no)===401||Number(result?.code)===401)return null
       if(status!==200||![0,'0'].includes(result?.err_no)||Number(result.code)>=400||result.error||result.success===false)return
       const id=userId(result.data?.user_id)
       if(validId(id))return id
+      if(id==='0')return null
       return
     }
   })
 }
 
 async function account(tab,initial,report){
-  let user
+  let user,explicitSignOut=false
   try{
     // A newly opened writer can answer as a guest before SSO settles.
     // Only retry this initial read. Never retry the write or switch users
     // between upload and save.
     for(const delay of initial?[0,900,2100]:[0]){
       if(delay)await new Promise(resolve=>setTimeout(resolve,delay))
-      try{user=await api(tab,'检查登录状态','/api/fe/v1/user')}
+      try{
+        user=await api(tab,'检查登录状态','/api/fe/v1/user')
+        explicitSignOut=false
+      }
       catch(error){
         if(error.message!==login)throw error
+        explicitSignOut=true
         user={user_id:0}
       }
       const id=userId(user?.user_id)
       if(validId(id))return id
     }
   }catch(error){
+    if(error.backoff)throw error
+    if(initial&&error.unreadable)return confirmHandoff(tab,report,error)
     // A signed-out SPA may return 500 before redirecting. Keep the service
     // error if the editor remains on-site. This never replays a write.
     if(error.gateway||/连接中断|HTTP 5\d\d|未就绪/.test(error.message)){
@@ -143,8 +218,45 @@ async function account(tab,initial,report){
     }
     throw error
   }
-  if(String(user?.user_id)==='0')throw new Error(login)
+  if(String(user?.user_id)==='0'){
+    if(initial&&!explicitSignOut)return confirmHandoff(tab,report,Error('火山引擎社区账号暂时无法核对，尚未提交，请稍后重试'))
+    throw new Error(login)
+  }
   throw new Error('火山引擎社区未返回有效账号，暂未提交，请稍后重试')
+}
+
+// A new SPA tab can report user_id=0 before the community finishes SSO.
+// A fresh home page can finish that handoff, but a guest writer must
+// independently confirm the very same account before any upload or save.
+async function confirmHandoff(tab,report,failure){
+  report(35,'等待火山引擎写作页与社区账号同步')
+  const home=await dashboardAccount().catch(()=>undefined)
+  const current=await chrome.tabs.get(tab.id)
+  if(home===null||loginRedirect(current))throw Error(login)
+  if(!home||current.pendingUrl||!current.url)throw failure
+  const url=new URL(current.url)
+  if(url.origin!==site||!/^\/articles\/draft\/?$/.test(url.pathname))throw failure
+  report(36,'复查火山引擎写作页账号')
+  let user
+  try{user=await api(tab,'复查写作页账号','/api/fe/v1/user')}
+  catch(error){
+    if(!error.unresponsive)throw error
+    // Closing the helper can leave the original writer suspended before
+    // the next GET even starts. Repeating the script in that tab can hang
+    // again. Only the initial handshake may ask for a fresh, empty writer.
+    const page=await chrome.tabs.get(tab.id)
+    if(loginRedirect(page))throw Error(login)
+    if(page.active||page.pendingUrl||page.url!==current.url)throw error
+    throw Object.assign(error,{handoff:home})
+  }
+  return checkedOwner(user,home)
+}
+
+function checkedOwner(user,home){
+  const id=userId(user?.user_id)
+  if(!validId(id))throw Error('火山引擎社区与写作页账号尚未同步，尚未提交，请稍后重试')
+  if(id!==home)throw Error('火山引擎账号已切换，请确认后重试')
+  return id
 }
 
 function loginRedirect(page){
@@ -180,7 +292,7 @@ async function prepareImages(tab,message,key,saved,report){
   const age=Date.now()-saved?.startedAt
   const resume=age>=0&&age<30*60*1000
   const objects=new Map(),resolved=new Map()
-  const uploaded=resume?saved.uploaded||{}:{}
+  const {uploaded,reserved}=imageXBatch(resume?saved.uploaded:null,'tlddhu82om')
   const startedAt=resume?saved.startedAt:Date.now()
   for(const [i,{marker,source}] of images.entries()){
     if(!marker||!body.includes(marker))throw new Error('火山引擎稿件缺少图片位置')
@@ -193,7 +305,7 @@ async function prepareImages(tab,message,key,saved,report){
         const data=await imageData(source,{portable:true,maxBytes:5*1024*1024})
         const file=await (await fetch(data)).blob()
         if(!file.size)throw new Error('图片为空')
-        uploaded[hash]=await uploadImageX(file,{session,platform:'火山引擎',serviceId:'tlddhu82om',getClient:()=>getClient(tab),
+        uploaded[hash]=await uploadImageX(file,{session,reserved,platform:'火山引擎',serviceId:'tlddhu82om',getClient:()=>getClient(tab),
           refreshing:()=>report(percent,'重新申请图片地址 '+position)})
         await chrome.storage.local.set({[key]:{uploaded,startedAt}})
       }else report(percent,'复用已上传图片 '+position)
@@ -225,7 +337,7 @@ async function prepareImages(tab,message,key,saved,report){
   return {body,uploaded,startedAt,resolved}
 }
 
-async function verify(tab,{id,expected,version},title,report,original,excerpt){
+async function verify(tab,{id,expected,version},title,report,original,excerpt,owner){
   if(!validId(id)||!expected)throw new Error(uncertain)
   report(95,'核对火山引擎草稿')
   let reason
@@ -239,6 +351,8 @@ async function verify(tab,{id,expected,version},title,report,original,excerpt){
     }
     const content=draft?.content
     if(draft?.draft_id!==id)reason='草稿编号不匹配'
+    else if([draft.user_id,draft.author_id].some(author=>author!=null&&userId(author)!==owner))
+      throw Error(uncertain+'。草稿作者不符')
     else if(draft.title!==title)reason='草稿标题不匹配'
     else if(!content||typeof content!=='string')reason='尚未读取到正文'
     else if(await digest(volcengineBody(content))===expected||
@@ -262,7 +376,7 @@ export async function volcengineDraft(message,report,recordId){
   if(!message.markdown?.trim()||message.markdown.length>100000)throw new Error('火山引擎正文需为 1 至 100000 个字符')
   report(34,'检查火山引擎登录状态')
   const writer=site+'/articles/draft'
-  return withDraftTab(writer,async tab=>{
+  const open=expected=>withDraftTab(writer,async tab=>{
     let signInPolls=0
     for(let i=0;i<120;i++){
       await new Promise(resolve=>setTimeout(resolve,300))
@@ -279,15 +393,24 @@ export async function volcengineDraft(message,report,recordId){
       if(current.origin!==site)throw new Error(login)
       // Tracking query parameters and slow secondary assets are irrelevant
       // to same-origin requests. Never use a different article's editor.
-      if(/^\/articles\/draft\/?$/.test(current.pathname)&&await draftDocumentReady(tab.id,page,site))
-        return distribute(tab,message,title,report,recordId)
+      if(/^\/articles\/draft\/?$/.test(current.pathname)&&await draftDocumentReady(tab.id,page,site)){
+        const user=expected?checkedOwner(await api(tab,'复查写作页账号','/api/fe/v1/user'),expected):await account(tab,true,report)
+        return distribute(tab,message,title,report,recordId,user)
+      }
     }
     throw new Error('火山引擎写作页未就绪')
   })
+  try{return await open()}
+  catch(error){
+    // Only a positive home ID and an unresponsive, untouched writer
+    // qualify. A second timeout or any post-upload failure goes to the UI.
+    if(!error.unresponsive||!validId(error.handoff))throw error
+    report(37,'重新打开火山引擎写作页并核对账号')
+    return open(error.handoff)
+  }
 }
 
-async function distribute(tab,message,title,report,recordId){
-  const user=await account(tab,true,report)
+async function distribute(tab,message,title,report,recordId,user){
   await bindDraftAccount('volcengine',message.taskId,user,message.verifyOnly)
   const key='volcengine-draft:'+user+':'+message.taskId
   const saved=(await chrome.storage.local.get(key))[key]
@@ -301,7 +424,7 @@ async function distribute(tab,message,title,report,recordId){
     const receipt=saved.id?saved:{id,expected:saved.expected,version:2}
     await recordId?.(id)
     if(!saved.id)await chrome.storage.local.set({[key]:receipt}).catch(()=>{})
-    return verify(tab,receipt,title,report,message.markdown,message.excerpt)
+    return verify(tab,receipt,title,report,message.markdown,message.excerpt,user)
   }
   if(message.verifyOnly||saved?.pending&&!message.confirmedNoDraft)throw new Error(uncertain)
   const {body:content,uploaded,startedAt,resolved}=await prepareImages(tab,message,key,saved,report)
@@ -328,5 +451,5 @@ async function distribute(tab,message,title,report,recordId){
   await recordId?.(id)
   try{await chrome.storage.local.set({[key]:receipt})}
   catch{if(!recordId)throw new Error(uncertain)}
-  return verify(tab,receipt,title,report,message.markdown,message.excerpt)
+  return verify(tab,receipt,title,report,message.markdown,message.excerpt,user)
 }

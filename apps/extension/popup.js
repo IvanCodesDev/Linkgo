@@ -27,6 +27,23 @@ function show(label,detail,action,run){
   }
 }
 
+async function readCurrent(tab,source,documentId){
+  const target={tabId:tab.id}
+  if(documentId)target.documentIds=[documentId]
+  const request=chrome.scripting.executeScript({target,func:captureArticle,args:[source.platform,tab.url]})
+  let timer
+  try{
+    const frames=await Promise.race([request.catch(()=>null),new Promise(resolve=>{
+      timer=setTimeout(()=>resolve(undefined),8000)
+    })])
+    if(frames===undefined)throw Error('读取超时，请等待文章加载后重试')
+    const frame=frames?.[0]
+    if(documentId&&frame?.documentId!==documentId)throw Error('页面已切换，请重新读取')
+    if(!frame?.result||frame.result.error)throw Error(frame?.result?.error||'请等待正文加载后重试')
+    return frame
+  }finally{clearTimeout(timer)}
+}
+
 async function scan(){
   try{
     const [tab]=await chrome.tabs.query({active:true,currentWindow:true})
@@ -44,14 +61,23 @@ async function scan(){
       show('未识别到可导入的文章','请在 CSDN 或微信公众号的已发表文章页打开 LinkGo。','仅打开文章编辑器',openStudio)
       return
     }
-    const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureArticle,args:[source.platform,tab.url]})
-    const content=frame?.result
-    if(!content||content.error)throw new Error(content?.error||'请等待正文加载后重试')
+    const frame=await readCurrent(tab,source)
+    const {title:headline,count}=frame.result
     const name=source.platform==='csdn'?'CSDN':'微信公众号'
-    show(content.title,name+' · '+content.count+' 张图片','导入到文章编辑器',async()=>{
+    show(headline,name+' · '+count+' 张图片','导入到文章编辑器',async()=>{
       const current=await chrome.tabs.get(tab.id)
-      if(current.url!==tab.url)throw new Error('页面已切换，请重新打开 LinkGo')
-      await openImport({...content,source},await lastStudio())
+      if(current.url!==tab.url||current.pendingUrl||current.discarded)throw new Error('页面已切换，请重新打开 LinkGo')
+      // The original page may hydrate or become a restricted preview while
+      // the popup is open. Read the same document again on explicit import.
+      let latest
+      try{
+        latest=(await readCurrent(tab,source,frame.documentId)).result
+        if(latest.title!==headline||latest.count!==count)throw Error('标题或图片数量已变化，请重新读取并核对')
+      }catch(error){
+        show('暂时无法导入',error.message,'重新读取',scan)
+        return
+      }
+      await openImport({...latest,source},await lastStudio())
     })
   }catch(error){
     show('暂时无法导入',error.message||'请等待原文加载后重试','重新读取',scan)

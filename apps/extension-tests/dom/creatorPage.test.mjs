@@ -40,6 +40,53 @@ function fixture(t,url){
   }
   return {call,invoke,w,d,input,editor,loaded}
 }
+for(const url of [dy,x]){
+  const name=url===x?'X':'Douyin'
+  const profile=handle=>url===x?
+    '<a data-testid="AppTabBar_Profile_Link" href="/'+handle+'">Profile</a>':
+    '<a aria-label="个人主页" href="https://www.douyin.com/user/'+handle+'">个人主页</a>'
+  function account(t){
+    const session=fixture(t,url)
+    const header=session.d.createElement('header')
+    session.d.body.prepend(header)
+    header.innerHTML=profile('only_me')
+    return {...session,header}
+  }
+  test(name+' binds the current visible profile without taking article links or hidden accounts',async t=>{
+    const {invoke,d,header}=account(t)
+    d.body.insertAdjacentHTML('beforeend','<article><header>'+profile('not_me')+'</header></article>')
+    header.insertAdjacentHTML('beforeend','<span hidden>'+profile('archived')+'</span><span style="opacity:0">'+profile('previous')+'</span>')
+    const plan=await invoke('plan')
+    assert.match(plan.owner,/^[a-f0-9]{64}$/)
+    assert.ok(!JSON.stringify(plan).includes('only_me'))
+    header.innerHTML=profile('only_me')+profile('also_me')
+    assert.match((await invoke('plan')).error,/多个账号|账号不一致/)
+    header.remove()
+    assert.equal((await invoke('plan')).owner,undefined)
+    assert.match((await invoke('write',{owner:plan.owner})).error,/核对原账号/)
+  })
+  for(const mode of ['write','resume','picture','cover','verify','save'])test(name+' rejects a changed profile at '+mode+' before taking any action',async t=>{
+    const {invoke,input,editor,header}=account(t)
+    const plan=await invoke('plan')
+    header.innerHTML=profile('somebody_else')
+    const result=await invoke(mode,{owner:plan.owner,hash:plan.hash,url,file:'data:image/png;base64,AAAA'})
+    assert.match(result.error,/账号已切换/)
+    assert.equal(input.value,'')
+    assert.equal(editor.textContent,'')
+    assert.ok(!result.error.includes('somebody_else'))
+  })
+  test(name+' checks a changed account between the title input and the first paste',async t=>{
+    const {invoke,input,editor,header}=account(t)
+    const plan=await invoke('plan')
+    let pastes=0
+    input.oninput=()=>{header.innerHTML=profile('switched')}
+    editor.addEventListener('paste',()=>{pastes++})
+    const result=await invoke('write',{owner:plan.owner,hash:plan.hash})
+    assert.match(result.error,/账号已切换/)
+    assert.equal(input.value,title)
+    assert.equal(pastes,0)
+  })
+}
 function photoFixture(t,url){
   const base=fixture(t,url)
   const {w,d,loaded}=base
@@ -265,6 +312,48 @@ for(const url of [x,dy]){
     assert.match((await invoke('write',receipt)).error,/未覆盖原稿/)
   })
 }
+for(const platform of ['x','douyin']){
+  const isX=platform==='x'
+  const list=isX?'https://x.com/compose/articles':'https://creator.douyin.com/creator-micro/content/upload'
+  const destination=isX?x:dy+'&type=new'
+  const guest=isX?'<button data-testid="loginButton">Log in</button>':'<button>登录后使用丰富的作品体裁</button>'
+  test(platform+' waits for the startup login card before choosing a writer exactly once',async t=>{
+    const {w,d,call}=fixture(t,list)
+    d.querySelector('main').innerHTML='<button id="new">'+(isX?'Write an article':'我要发文')+'</button>'
+    d.body.insertAdjacentHTML('beforeend','<div id="guest">'+guest+'</div><div hidden>'+guest+'</div><input hidden autocomplete="current-password">')
+    const clicks=[]
+    d.querySelector('#new').onclick=()=>{
+      clicks.push(w.Date.now())
+      w.history.pushState({},'',destination)
+    }
+    const tick=w.setTimeout
+    w.setTimeout=(fn,ms)=>tick(()=>{
+      if(w.Date.now()>=6250)d.querySelector('#guest')?.remove()
+      fn()
+    },ms)
+    const result=await call(creatorPage,platform,'new',{title})
+    assert.equal(result.url,destination,result.error)
+    assert.equal(clicks.length,1)
+    assert.ok(clicks[0]>=6250)
+  })
+  test(platform+' separates a persistent guest, an expired session and a challenge before New',async t=>{
+    const {w,d,call}=fixture(t,list)
+    let actions=0
+    d.querySelector('main').innerHTML='<button>'+(isX?'Write an article':'我要发文')+'</button>'
+    d.querySelector('main button').onclick=()=>actions++
+    const box=d.body.appendChild(d.createElement('div'))
+    for(const [message,expected] of [[guest,/^请登录/],
+      ['<div role="alert">登录状态已过期，请重新登录</div>',/^请登录/],
+      ['<div role="dialog">请完成安全验证</div>',/安全验证/]]){
+      box.innerHTML=message
+      const start=w.Date.now()
+      assert.match((await call(creatorPage,platform,'new',{title})).error,expected)
+      assert.ok(w.Date.now()-start<6000)
+      assert.equal(actions,0)
+    }
+  })
+}
+
 test('X uses the article action inside main and never the global short post composer or an upgrade dialog',async t=>{
   const {w,call,d}=fixture(t,'https://x.com/compose/articles')
   let posts=0,articles=0
@@ -573,6 +662,69 @@ test('X crop uses Edit media / Apply; saving the cover never clicks Publish',asy
   }
   assert.equal((await invoke('cover',{file:'data:image/png;base64,AAAA'})).ok,true)
 })
+for(const stale of ['hidden title','hidden body','summary','stale source','second title','changed during digest']){
+  test('OSChina checks the live Markdown writer despite a '+stale,async t=>{
+    const path='/u/42/blog/ai-write/draft/98765'
+    const {call,d,w,input}=fixture(t,'https://my.oschina.net'+path)
+    const text='## 城市散步\n\n正文\n\n收尾'
+    const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(text))).toString('hex')
+    input.value=title
+    const source=d.createElement('textarea')
+    source.name='content'
+    source.value=text
+    d.body.append(source)
+    const add=(tag,attrs,value)=>{
+      const el=d.createElement(tag)
+      Object.assign(el,attrs)
+      el.value=value
+      d.body.append(el)
+      return el
+    }
+    if(stale.endsWith('title')){
+      add('input',{id:'title',hidden:stale==='hidden title'},title)
+      input.value='另一篇文章'
+    }else if(stale==='stale source'){
+      const cm=add('div',{className:'cm-content'})
+      cm.cmView={view:{state:{doc:{toString:()=>'另一份内容'}}}}
+    }else if(stale==='changed during digest'){
+      const change=async(...args)=>{
+        const answer=await webcrypto.subtle.digest(...args)
+        source.value='载入了另外一篇文章'
+        return answer
+      }
+      Object.defineProperty(w,'crypto',{value:{subtle:{digest:change}}})
+    }else{
+      add('textarea',stale==='summary'?{placeholder:'请输入文章摘要'}:{hidden:true},text)
+      source.value='截断的内容'
+    }
+    assert.equal((await call(checkOscDraft,path,title,hash)).mismatch,true)
+  })
+}
+test('OSChina reads an offscreen final paragraph from CodeMirror even with unrelated visible inputs',async t=>{
+  const path='/u/42/blog/ai-write/draft/98765'
+  const {call,d,input}=fixture(t,'https://my.oschina.net'+path)
+  const text='## 标题\n\n正文\n\n最后一段'
+  const hash=Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(text))).toString('hex')
+  input.value=title
+  d.body.insertAdjacentHTML('beforeend','<textarea name="summary">摘要</textarea><div class="CodeMirror"><textarea>局部</textarea></div>')
+  d.querySelector('.CodeMirror').CodeMirror={getValue:()=>text}
+  assert.equal((await call(checkOscDraft,path,title,hash)).ok,true)
+})
+test('OSChina uses the full CodeMirror 6 document and never confirms a clipped viewport',async t=>{
+  const path='/u/42/blog/ai-write/draft/98765'
+  const {call,d,input}=fixture(t,'https://my.oschina.net'+path)
+  input.value=title
+  const text='文章开头\n\n最后一个代码块'
+  d.body.insertAdjacentHTML('beforeend','<div class="cm-content"><div class="cm-line">文章开头</div><div class="cm-gap"></div></div>')
+  const el=d.querySelector('.cm-content')
+  const verify=async markdown=>call(checkOscDraft,path,title,
+    Buffer.from(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode(markdown))).toString('hex'))
+  el.cmTile={root:{view:{state:{doc:{toString:()=>text}}}}}
+  assert.equal((await verify(text)).ok,true)
+  assert.equal((await verify('文章开头')).mismatch,true)
+  delete el.cmTile
+  assert.equal((await verify('文章开头')).mismatch,true)
+})
 test('OSChina checks full Markdown content, not just title and draft ID',async t=>{
   const path='/u/42/blog/write/draft/98765'
   const {call,d,input}=fixture(t,'https://my.oschina.net'+path)
@@ -585,7 +737,11 @@ test('OSChina checks full Markdown content, not just title and draft ID',async t
   d.body.append(area)
   assert.equal((await call(checkOscDraft,path,title,hash)).ok,true)
   area.value='## 模拟'
-  assert.equal((await call(checkOscDraft,path,title,hash)).mismatch,true)
+  const truncated=await call(checkOscDraft,path,title,hash)
+  assert.equal(truncated.mismatch,true)
+  assert.equal(truncated.cold,false)
+  area.value=''
+  assert.equal((await call(checkOscDraft,path,title,hash)).cold,true)
 })
 
 test('X Articles reserves H1 for the title but must preserve both body ranks and code indentation',async t=>{

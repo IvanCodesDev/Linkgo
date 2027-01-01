@@ -1,8 +1,8 @@
 import {checkIdentity} from './accountStatus.js'
-import {draftDocumentReady,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
 import {techSites} from './techSites.mjs'
 import {draftLink,validDigestId} from './draftLinks.mjs'
-import {bindDraftAccount,imageDigest,mediaLinkReady,uploadCache} from './uploadCache.js'
+import {bindDraftAccount,checkedArticleUploads,imageDigest,mediaLinkReady,uploadCache} from './uploadCache.js'
 import {imageData,markdownImageAddress} from './imageData.js'
 import {techRequest} from './techRequest.js'
 import {readTechAccount,techAccount} from './techAccount.js'
@@ -86,7 +86,11 @@ async function ready(tab,platform,site){
 }
 
 async function execute(tab,func,args){
-  const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func,args})
+  // ModelScope prepares an upload address, sends the file, then asks for
+  // a download URL. Allow the three separate network budgets to finish.
+  const limit=func===readTechAccount?12000:func===modelscopeContent?20000:
+    args[1]==='image'&&args[0].origin===techSites.modelscope.origin?140000:50000
+  const [frame]=await draftScript({target:{tabId:tab.id},func,args},limit,'技术社区写作页未响应，请稍后重试')
   return frame?.result
 }
 
@@ -95,7 +99,10 @@ async function session(tab,platform,site){
   async function request(action,payload=null){
     const lookup=action==='account'||action==='permission'
     const run=()=>(action==='account'?execute(tab,readTechAccount,[site]):
-      execute(tab,techRequest,[site,action,payload])).catch(()=>null)
+      execute(tab,techRequest,[site,action,payload])).catch(error=>{
+        if(error.pageTimeout)throw Object.assign(error,{stopReads:true})
+        return null
+      })
     let response=await run()
     // Only repeat the two idempotent preflight reads. Draft reads already
     // have a bounded consistency window. A timed-out POST is never retried.
@@ -130,7 +137,7 @@ async function session(tab,platform,site){
   async function identity(){
     const {account}=await request('account')
     const {owner,state}=techAccount(platform,account)
-    if(state==='out')throw login(site.name)
+    if(state==='out'||state==='expired')throw login(site.name)
     if(state!=='in')throw Error('无法确认'+site.name+'账号，请先打开创作后台检查登录状态')
     return owner
   }
@@ -180,7 +187,8 @@ async function prepare(tab,message,site,{owner,request,identity},report){
   }
   // A CNBlogs new-post template may not expose an account ID. Reuse a
   // matching image in this attempt only. No cross-task references.
-  const transient=!owner&&images.length>1?new Map():undefined
+  const checkedUpload=checkedArticleUploads(cache,site.name,images.length)
+  const reserved=rich?new Set(cache.reservedObjects?.()):undefined
   const files=new Map(),timed=[]
   async function upload(i,renew){
     const image=images[i]
@@ -193,25 +201,21 @@ async function prepare(tab,message,site,{owner,request,identity},report){
       if(platform==='aistudio'&&image.marker===cover&&/^data:image\/gif/i.test(data))
         throw Error('飞桨封面需使用 JPG 或 PNG')
       const hit=()=>report(progress,'复用已上传图片 '+position)
-      const key=(transient||renew?.digest)&&await imageDigest(data)
-      if(renew?.digest&&key!==renew.digest)throw Error('原图已更改，请重新确认稿件')
-      let saved=transient?.get(key)
-      if(saved&&mediaLinkReady(new URL(saved.url)))hit()
-      else{
-        saved=await cache.use(data,async()=>{
-          if(unconfirmed>=6||Date.now()-checkedAt>=30000)await confirmOwner()
-          const file=await request('image',{data,index:i+1})
-          unconfirmed++
-          return {...file,url:mediaUrl(platform,file.url)}
-        },'body',hit)
-        transient?.set(key,saved)
-      }
+      if(renew?.digest&&await imageDigest(data)!==renew.digest)throw Error('原图已更改，请重新确认稿件')
+      const saved=await checkedUpload(data,i+1,async()=>{
+        if(unconfirmed>=6||Date.now()-checkedAt>=30000)await confirmOwner()
+        const file=await request('image',{data,index:i+1,...(reserved?{reserved:[...reserved]}:{})})
+        if(file.duplicate)throw Error('上传地址重复，已停止上传')
+        unconfirmed++
+        if(reserved&&file.objectDigest)reserved.add(file.objectDigest)
+        return {...file,url:mediaUrl(platform,file.url)}
+      },'body',hit)
       const url=mediaUrl(platform,saved.url)
       files.set(image.marker,{marker:image.marker,url,width:saved.width,height:saved.height})
       if(!renew&&url.includes('?')){
         // A remote source may change between the initial fetch and renewal.
         // Retain a digest, not a second full copy of each picture.
-        const digest=/^https:/i.test(image.source)?key||await imageDigest(data):undefined
+        const digest=/^https:/i.test(image.source)?await imageDigest(data):undefined
         timed.push({i,digest})
       }
     }catch(error){
@@ -219,6 +223,10 @@ async function prepare(tab,message,site,{owner,request,identity},report){
       if(unconfirmed&&!error.stopReads)await confirmOwner()
       if(/账号已切换/.test(error.message))throw error
       const label=pictureLabel(image,cover)
+      if(error.message.startsWith(site.name+'第 ')){
+        if(!label)throw error
+        throw Error(site.name+'图片上传失败（'+label+'）。'+error.message.slice(site.name.length))
+      }
       const failure=label?'图片上传失败（'+label+'）':'第 '+position+' 张图片上传失败'
       throw Error(site.name+failure+'。'+error.message)
     }
@@ -264,7 +272,7 @@ async function verify(platform,site,request,id,title,digest,excerpt,report){
         summaryPending=true
       }
     }catch(error){
-      if(/^请登录/.test(error.message))throw error
+      if(error.pageTimeout||/^请登录/.test(error.message))throw error
       if(error.stopReads){
         detail=error.message
         break
@@ -288,12 +296,17 @@ export async function techDraft(message,report,checkpoint){
       throw pending(site.name,'缺少原稿校验记录')
   }else if(!checkpoint||message.repair)throw Error('请从原任务操作')
   report(30,'检查'+site.name+'登录状态')
-  return withDraftTab(site.origin+site.home,async tab=>{
+  let committed=verifyOnly?{id:receiptId,digest:bodyDigest}:null
+  let originalOwner
+  const address=site.origin+site.home
+  const work=async tab=>{
     const {request,identity}=await session(tab,platform,site)
     const owner=await identity()
-    if(verifyOnly){
+    if(originalOwner!==undefined&&originalOwner!==owner)throw Error(site.name+'账号已切换，请切回原账号后重试')
+    originalOwner=owner
+    if(committed){
       await bindDraftAccount(platform,taskId,owner,true)
-      return verify(platform,site,request,receiptId,title,bodyDigest,excerpt,report)
+      return verify(platform,site,request,committed.id,title,committed.digest,excerpt,report)
     }
     if(platform==='aistudio'&&!(await request('permission')).allowed)
       throw Error('当前飞桨 AI Studio 账号没有博客创作权限，请在平台开通后重试')
@@ -319,10 +332,23 @@ export async function techDraft(message,report,checkpoint){
     if(!id)throw pending(site.name,'未收到有效的草稿编号')
     try{await checkpoint(id,undefined,digest)}
     catch{throw pending(site.name,'草稿编号 '+id+'，本地校验记录保存失败')}
+    committed={id,digest}
     // The durable receipt now restricts this task to readback. Drop the
     // transient upload links even when the first read times out or logs out.
     await cache.clear()
     if(deferred)throw pending(site.name,'草稿编号 '+id+'，请稍后核对')
     return verify(platform,site,request,id,title,digest,excerpt,report)
-  })
+  }
+  try{return await withDraftTab(address,work)}
+  catch(error){
+    // A suspended tab cannot perform the normal in-page consistency reads.
+    // Only reopen with a pinned draft ID. No uploads or saves on this path.
+    if(!committed||!error.pageTimeout)throw error
+    report(94,'重开并核对'+site.name+'原稿')
+    try{return await withDraftTab(address,work)}
+    catch(retry){
+      if(!retry.pageTimeout)throw retry
+      throw pending(site.name,'草稿编号 '+committed.id+'，核对页面未响应')
+    }
+  }
 }

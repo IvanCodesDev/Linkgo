@@ -1,6 +1,7 @@
-import {withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
 import {imageData,insertMarkdownImage} from './imageData.js'
-import {uploadCache} from './uploadCache.js'
+import {imageDigest,uploadCache} from './uploadCache.js'
+import {checkIdentity} from './accountStatus.js'
 
 const origin='https://developer.aliyun.com'
 const editor=origin+'/article/new'
@@ -14,41 +15,76 @@ export async function aliyunEditorRequest(action, payload) {
   const unknownSave='阿里云未确认保存，请先核对平台草稿箱'
   let saving=false
   try {
-    if (location.origin!=='https://developer.aliyun.com' || location.pathname.replace(/\/$/,'')!=='/article/new'||
-        new URLSearchParams(location.search).has('edit'))
-      throw new Error('阿里云写作页未就绪')
+    const blank=()=>location.origin==='https://developer.aliyun.com'&&location.pathname.replace(/\/$/,'')==='/article/new'&&
+      !new URLSearchParams(location.search).has('edit')
+    if(!blank())throw new Error('阿里云写作页未就绪')
+    // Retry a transient failure only before the request that creates a
+    // draft. A backoff response must not cause a new tab to retry it.
+    const transient=response=>!saving&&[408,500,502,503,504].includes(response.status)&&
+      !response.headers?.has('retry-after')
+    const incomplete=response=>response.status===206||response.headers?.has('content-range')||response.headers?.has('retry-after')
     async function api(path, body) {
       const url=new URL('/developer/api/'+path,location.origin)
-      const options={credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(30000)}
+      const options={credentials:'same-origin',cache:'no-store',redirect:'error'}
       if (body) {
         // The writer can render its title before its request config is ready.
         for(let i=0;i<16&&(!window.GLOBAL_CONFIG?.csrf_key||!window.GLOBAL_CONFIG.csrf_val);i++)
           await new Promise(resolve=>setTimeout(resolve,250))
         const config=window.GLOBAL_CONFIG
-        if (!config?.csrf_key || !config.csrf_val) throw new Error('阿里云编辑器缺少本次请求所需的配置')
+        if (!config?.csrf_key || !config.csrf_val)
+          throw Object.assign(Error('阿里云编辑器缺少本次请求所需的配置'),{reconnect:action!=='save'})
         url.searchParams.set(config.csrf_key,config.csrf_val)
         Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
       }
+      if(!blank())throw new Error('阿里云写作页已切换，请检查原稿')
+      options.signal=AbortSignal.timeout(30000)
       saving=action==='save'
       const response=await fetch(url,options)
       if (response.status===401) throw new Error(loginMessage)
       if (response.status===403) throw new Error('阿里云拒绝操作（HTTP 403）')
-      if (!response.ok) throw new Error(saving?unknownSave:'阿里云请求失败（HTTP '+response.status+'）')
-      const result=await response.json()
-      if (String(result.code)==='40001' || /未登录|登录已失效/.test(result.message||'')) throw new Error(loginMessage)
-      if (!result.success) throw new Error('阿里云'+(saving?'拒绝保存草稿':'请求失败')+'：'+String(result.message||result.code||'未说明原因').slice(0,120))
+      if (!response.ok)throw Object.assign(Error(saving?unknownSave:'阿里云请求失败（HTTP '+response.status+'）'),{reconnect:transient(response)})
+      if(incomplete(response))throw Error(saving?unknownSave:'阿里云未返回完整结果，请稍后重试')
+      // Never round a long user or draft ID, or substitute digits in
+      // article text. Reject unsafe numbers when raw tokens are unavailable.
+      const result=JSON.parse(await response.text(),(key,value,context)=>{
+        if(typeof value!=='number'||(key!=='uccId'&&key!=='aid'))return value
+        if(context?.source)return /^[1-9]\d*$/.test(context.source)?context.source:null
+        return Number.isSafeInteger(value)&&value>0?String(value):null
+      })
+      const code=Number(result?.code)
+      const blocked=[403,429,451].includes(code)||/访问受限|安全验证|人机验证|请求过于频繁|captcha|too many requests/i.test(result?.message||'')
+      const signedOut=code===40001||code===401||/未登录|登录已失效|请重新登录/.test(result?.message||'')
+      if(blocked||signedOut||result?.error||code>=400&&code<600||![true,1,'true','1'].includes(result?.success)){
+        // A conflicting reply that still supplies an ID cannot establish
+        // either success or a safe reason to create a second draft.
+        if(saving&&result?.data?.aid){
+          const id=result.data.aid
+          if(typeof id==='string'&&/^[1-9]\d*$/.test(id))
+            throw Error('阿里云保存结果不一致（草稿编号 '+id+'），请核对平台草稿箱')
+          throw Error(unknownSave)
+        }
+        if(blocked)throw Error('阿里云拒绝操作，请检查平台提示')
+        if(code===408||code>=500&&code<600){
+          if(saving)throw Error(unknownSave)
+          throw Object.assign(Error('阿里云服务暂时不可用（返回码 '+code+'），请稍后重试'),{reconnect:[408,500,502,503,504].includes(code)})
+        }
+        if(signedOut)throw Error(loginMessage)
+        if(!result||typeof result!=='object')throw Error(saving?unknownSave:'阿里云未返回有效数据，请稍后重试')
+        if(saving&&result.success!==false)throw Error(unknownSave)
+        throw new Error('阿里云'+(saving?'拒绝保存草稿':'请求失败')+'：'+String(result.message||result.code||'未说明原因').slice(0,120))
+      }
       return result.data
     }
     if (action==='session') {
       const user=await api('my/user/getUser')
-      if (!user?.uccId||String(user.uccId)==='0') throw new Error('阿里云未返回社区用户身份')
+      if (typeof user?.uccId!=='string'||!/^[\w-]{1,128}$/.test(user.uccId)||
+        /^(?:0+|-\d+|null|undefined|true|false|guest|anonymous|nan|infinity)$/i.test(user.uccId))throw new Error('阿里云未返回社区用户身份')
       return {ready:true,account:String(user.uccId)}
     }
     if (action==='image') {
       const file=await (await fetch(payload.data)).blob()
       const ext=file.type.split('/')[1]?.split('+')[0]
       if (!file.size || !/^image\//.test(file.type) || !ext) throw new Error('阿里云图片为空或格式无效')
-      const info=await api('image/getImageUploadUrl',{imageName:payload.marker+'.'+ext,imageSize:file.size})
       function assetUrl(value) {
         if (!value) throw new Error('阿里云未返回图片地址')
         const url=new URL(value,location.origin)
@@ -56,19 +92,47 @@ export async function aliyunEditorRequest(action, payload) {
         url.protocol='https:'
         return url.href
       }
-      const upload=assetUrl(info?.uploadUrl),image=assetUrl(info?.imageUrl)
+      // Keep the OSS write URL and its credentials inside the writer. A
+      // renewed signature for an earlier slot must never permit a new PUT.
+      async function slot(value){
+        const url=new URL(value)
+        url.hash=''
+        for(const key of [...url.searchParams.keys()]){
+          if(/^(?:Signature|Expires|OSSAccessKeyId|security-token|x-oss-(?:signature|signature-version|credential|date|expires|security-token|additional-headers))$/i.test(key))
+            url.searchParams.delete(key)
+        }
+        const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(url.href))
+        return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
+      }
+      const used=new Set(payload.used||[])
+      let info,upload,image,slots
+      for(let i=0;i<3;i++){
+        if(i)await new Promise(resolve=>setTimeout(resolve,300*i))
+        info=await api('image/getImageUploadUrl',{imageName:payload.marker+'.'+ext,imageSize:file.size})
+        upload=assetUrl(info?.uploadUrl)
+        image=assetUrl(info?.imageUrl)
+        slots=await Promise.all([slot(upload),slot(image)])
+        if(!slots.some(key=>used.has(key)))break
+        if(i===2)throw Error('阿里云第 '+payload.position+' 张图片地址重复，已停止上传')
+      }
       const type=info?.header?.['content-type'],author=info?.header?.['x-oss-meta-author']
       if (!type || !author) throw new Error('阿里云未返回完整的图片上传凭证')
-      const response=await fetch(upload,{method:'PUT',body:file,credentials:'omit',
+      if(!blank())throw Error('阿里云写作页已切换，请检查原稿')
+      const response=await fetch(upload,{method:'PUT',body:file,credentials:'omit',redirect:'error',
         headers:{'content-type':type,'x-oss-meta-author':author},signal:AbortSignal.timeout(45000)})
-      if (!response.ok) throw new Error('阿里云图片上传失败（HTTP '+response.status+'）')
-      return {image}
+      if (!response.ok)throw Object.assign(Error('阿里云图片上传失败（HTTP '+response.status+'）'),{reconnect:transient(response)})
+      if(incomplete(response))throw Error('阿里云未确认图片上传，请稍后重试')
+      return {image,slots}
     }
     if (action!=='save') throw new Error('不支持的阿里云编辑操作')
     const draft=await api('articleDraft/putDraft',{aid:null,format:null,title:payload.title,
       abstractContent:payload.excerpt||'',content:payload.markdown,contentRender:'',productTags:[],freeTierVOS:[]})
-    const id=String(draft?.aid??'')
-    if (!/^[1-9]\d*$/.test(id)) throw new Error(unknownSave)
+    const id=draft?.aid
+    if (typeof id!=='string'||!/^[1-9]\d*$/.test(id)) throw new Error(unknownSave)
+    const source=value=>typeof value==='string'?value.replace(/\r\n?/g,'\n').trimEnd():null
+    if(draft.title!==undefined&&draft.title!==payload.title||
+       draft.content!==undefined&&source(draft.content)!==source(payload.markdown))
+      throw Error('阿里云返回的标题或正文与原稿不符（草稿编号 '+id+'），请核对平台草稿箱')
     const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
     const mismatch=payload.excerpt&&draft.abstractContent!==undefined&&compact(draft.abstractContent)!==compact(payload.excerpt)
     return {id,...(mismatch?{excerptMismatch:true}:{})}
@@ -77,7 +141,7 @@ export async function aliyunEditorRequest(action, payload) {
     // already have committed and must not be retried automatically.
     if (error instanceof TypeError || error instanceof SyntaxError || error.name==='TimeoutError')
       return {error:saving?unknownSave:'阿里云'+(action==='image'?'图片上传':'编辑器请求')+'未完成，请稍后重试',reconnect:action!=='save'}
-    return {error:error.message}
+    return {error:error.message,...(error.reconnect&&!saving?{reconnect:true}:{})}
   }
 }
 
@@ -98,8 +162,10 @@ export async function waitForEditor(tabId) {
     if (tab.pendingUrl || tab.url==='about:blank') continue
     if(tab.status!=='complete'&&(tab.url||i<99)){
       if(!tab.url?.startsWith(editor))continue
-      const [probe]=await chrome.scripting.executeScript({target:{tabId},func:()=>document.readyState!=='loading'}).catch(()=>[])
-      if(!probe?.result)continue
+      if(!await draftDocumentReady(tabId,tab,origin).catch(error=>{
+        if(error.pageTimeout)throw Object.assign(Error('阿里云写作页未响应，请稍后重试'),{reconnect:true})
+        return false
+      }))continue
     }
     if(tab.url){
       const current=new URL(tab.url)
@@ -112,14 +178,14 @@ export async function waitForEditor(tabId) {
     // Confirm expiration with the official identity endpoint before offering login.
     break
   }
-  const response=await fetch(origin+'/developer/api/my/user/getUser',{credentials:'include',cache:'no-store',signal:AbortSignal.timeout(12000)}).catch(()=>null)
-  const identity=await response?.json().catch(()=>null)
-  if(response?.status===401||String(identity?.code)==='40001'||/未登录|登录已失效/.test(identity?.message||''))throw new Error(login)
+  const identity=await checkIdentity('aliyun')
+  if(identity==='out'||identity==='expired')throw new Error(login)
   throw new Error('阿里云写作页未就绪，请稍后重试')
 }
 
 export async function aliyunDraft(message,report) {
   const images=message.images||[]
+  const resolved=new Map(),used=new Set(),links=new Set()
   let account,cache,markdown=message.markdown,index=0
   async function work(tab) {
     let documentId
@@ -127,8 +193,14 @@ export async function aliyunDraft(message,report) {
       // Pin uploads and the final save to the document that proved identity.
       // Redirects and extension tab discards can invalidate it mid-upload.
       const target={tabId:tab.id,...(documentId?{documentIds:[documentId]}:{})}
-      const [frame]=await chrome.scripting.executeScript({target,world:'MAIN',func:aliyunEditorRequest,args:[action,payload]})
-        .catch(()=>[])
+      // A photo may wait for three separate upload slots and one OSS PUT.
+      // Only identity checks can be replayed after an unresponsive page.
+      const [frame]=await draftScript({target,world:'MAIN',func:aliyunEditorRequest,args:[action,payload]},
+        action==='image'?155000:40000,'阿里云写作页未响应').catch(error=>{
+        if(error.pageTimeout&&action==='image')
+          throw Error('阿里云第 '+payload.position+' 张图片上传超时，尚未提交正文，请稍后重试')
+        return []
+      })
       if (!frame?.result||documentId&&frame.documentId&&frame.documentId!==documentId) {
         if(action==='save')throw new Error(uncertain)
         throw Object.assign(new Error('阿里云写作页连接已中断'),{reconnect:true})
@@ -148,8 +220,25 @@ export async function aliyunDraft(message,report) {
       if (!marker||!markdown.includes(marker)) throw new Error('阿里云正文图片位置缺失，请重新检查稿件')
       report(40+Math.floor(48*index/images.length),'上传第 '+(index+1)+'/'+images.length+' 张图片')
       const data=await imageData(source,{portable:true})
-      const asset=await cache.use(data,async()=>({url:(await run('image',{marker,data})).image}))
+      const hash=await imageDigest(data)
+      const asset=resolved.get(hash)??await cache.use(data,async()=>{
+        const position=(index+1)+'/'+images.length
+        const result=await run('image',{marker,data,position,used:[...used]})
+        for(const slot of result.slots||[])used.add(slot)
+        return {url:result.image}
+      })
       if(!/^https:\/\/[^\s<>]+$/i.test(asset.url))throw new Error('阿里云第 '+(index+1)+' 张图片未返回有效链接')
+      if(!resolved.has(hash)){
+        // Stored images are public, unsigned URLs. Reserve those as well
+        // when a new writer resumes after an interrupted batch.
+        if(links.has(asset.url)){
+          await cache.clear()
+          throw Error('阿里云第 '+(index+1)+'/'+images.length+' 张图片地址重复，已停止写入')
+        }
+        used.add(await imageDigest(asset.url))
+        links.add(asset.url)
+        resolved.set(hash,asset)
+      }
       markdown=insertMarkdownImage(markdown,marker,asset.url)
     }
     if(account&&(await run('session')).account!==account)throw new Error('阿里云账号已切换，请确认后重试')

@@ -7,6 +7,7 @@ import type {ExistingTarget,Target} from './tasks'
 import {isTarget,targets} from './deliveryTargets'
 import type {BodyInfo,Preflight} from './preflight'
 import type {Inspection} from './deliveryCompatibility'
+import {prepareOriginals} from './distributionImages'
 
 const DeliveryReview=deferredView('分发前检查',async()=>(await import('./DeliveryReview')).DeliveryReview)
 const DocumentDestinations=deferredView('保存位置',async()=>(await import('./DocumentDestinations')).DocumentDestinations)
@@ -119,14 +120,24 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
         setReview({session,article,locationApproved,skip:inspect?.skip,report:plan,checks:plan.missingPictures?new Map():undefined})
         return
       }
-      const {failed,report:pictureReport}=await checkDistributionPictures(plan,article.cover,!!checked,controller.signal,(count,size)=>{
+      const progress=(count:number,size:number)=>{
         done=count
         total=size
         if(visible)display()
-      })
+      }
+      const files=session.originals??=new Map()
+      const prepared=await prepareOriginals(plan,article.cover,files,controller.signal,progress)
+      if(controller.signal.aborted||location.hash!==path)return
+      if(!prepared.allowed.length){
+        const failed=prepared.failedRemote??[]
+        const checks=failed.some(src=>plan.pictures.includes(src))?pictureResults(plan.pictures,failed):undefined
+        setReview({session,article,locationApproved,skip:inspect?.skip,report:prepared,checks})
+        return
+      }
+      const {failed,report:ready}=await checkDistributionPictures(prepared,article.cover,!!checked,controller.signal,progress,files)
       if(controller.signal.aborted||location.hash!==path)return
       if(failed.length){
-        const report=pictureReport
+        const report=ready
         if(failed.length===1&&failed[0]===article.cover&&!report.pictures.includes(article.cover)){
           const blocked=report.allowed.map(platform=>({platform,message:'封面图片无法读取，可取消本次封面或返回编辑'}))
           setReview({session,article,locationApproved,skip:inspect?.skip,
@@ -141,9 +152,9 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
       }
       format=true
       done=0
-      total=pictureReport.allowed.length
+      total=ready.allowed.length
       if(visible)display()
-      const report=await inspectConversions(article,pictureReport,session,controller.signal,count=>{
+      const report=await inspectConversions(article,ready,session,controller.signal,count=>{
         done=count
         if(visible)display()
       })
@@ -153,7 +164,8 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
       // image probe may discover another resize even with the same URL.
       const changed=report.changes.some(item=>!approved.some(old=>old.platform===item.platform&&old.message===item.message))
       if(inspect||report.blocked.length||changed){
-        setReview({session,article,locationApproved,skip:inspect?.skip,report})
+        const checks=report.failedRemote?.some(src=>report.pictures.includes(src))?pictureResults(report.pictures,report.failedRemote):undefined
+        setReview({session,article,locationApproved,skip:inspect?.skip,report,checks})
         return
       }
       if(article.targets.some(id=>(id==='dingtalk'||id==='tencentdocs'||id==='yuque'||id==='feishu'||id==='notion'||id==='obsidian'||id==='microsoft'||id==='reddit')&&(!locationApproved||!article.destinations?.[id]))){
@@ -183,7 +195,7 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
         }
         const valid=!checkSource||await checkSource(controller.signal)
         if(!valid||location.hash!==path)controller.abort()
-      },prepare)
+      },prepare,session.originals)
       if(existing&&location.hash===path&&!controller.signal.aborted){
         setDuplicate({session,article,existing,approved,canRepeat:existing.every(canCreateAnother)})
       }

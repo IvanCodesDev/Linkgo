@@ -68,7 +68,7 @@ export function useDeliveryProgress(taskId:string,task?:LocalTask|TaskSummary){
 // A worker may alternate between the same upload and retry messages. Only
 // a higher percentage or a new step can extend the deadline. Real image
 // batches often share a percentage, so keep numbered steps distinct.
-export function progressDeadline(){
+export function progressDeadline(platform?:Target){
   let peak=-1,since=0
   const steps=new Set<string>()
   return (tick:DeliveryProgress)=>{
@@ -84,7 +84,11 @@ export function progressDeadline(){
       if(steps.size>=128)steps.delete(steps.values().next().value!)
       steps.add(step)
     }
-    return now-since>(peak>=80?180000:600000)
+    // InfoQ enters the 80s before its native upload queue even starts.
+    // Keep the upload budget through image repair, including after an
+    // earlier readback reached 94%. Each readback has its own short limit.
+    const uploading=peak<80||platform==='infoq'&&tick.percent<94
+    return now-since>(uploading?600000:180000)
   }
 }
 
@@ -112,10 +116,10 @@ function onRestore(event:PageTransitionEvent){
 }
 
 export function pollReceipt(read:(signal:AbortSignal)=>Promise<DeliveryProgress|undefined>,
-  report:(progress?:DeliveryProgress)=>void,delay:number){
+  report:(progress?:DeliveryProgress)=>void,delay:number,platform?:Target){
   const controller=new AbortController()
   const {signal}=controller
-  const stale=progressDeadline()
+  const stale=progressDeadline(platform)
   let failures=0
   let idle=0
   let reading=false

@@ -2,15 +2,16 @@ import {useEffect,useMemo,useRef,useState} from 'react'
 import {File,Music2,Video,Image as Picture,X} from 'lucide-react'
 import {fileKinds,filePath} from './articleFiles'
 import {renderMarkdownElement} from './markdown'
-import {articleResources,isRemotePicture,type Resource} from './editorResources'
+import {articleResources,isRemotePicture,matchOriginals,type PictureMatch,type Resource} from './editorResources'
 
 export type PictureRepair={checks:Map<string,boolean>,close:()=>void,resume?:()=>void}
 type ResourceProps={
   source:string,images:Map<string,string>,repair?:PictureRepair,progress?:string,message?:string
   locate:(item:Resource)=>void,close:()=>void,rename:(item:Resource,name:string)=>void
-  replace:(item:Resource,group?:Resource[])=>void,remove:(item:Resource)=>void,localize:(items:Resource[])=>void
+  replace:(item:Resource,group?:Resource[])=>void,remove:(item:Resource)=>void,localize:(items:Resource[],checked:ReadonlyMap<string,Blob>)=>void
+  batch?:(matches:PictureMatch[])=>void
 }
-export function Resources({source,images,close,rename,replace,remove,locate,localize,repair,progress,message}:ResourceProps){
+export function Resources({source,images,close,rename,replace,remove,locate,localize,repair,progress,message,batch}:ResourceProps){
   const items=useMemo(()=>articleResources(source).map(item=>{
     // Preflight sees the rendered src. Resolve escaped queries and Unicode paths
     // through the same renderer, leaving the source offsets and title intact.
@@ -26,6 +27,7 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
   const [checking,setChecking]=useState(false)
   const [error,setError]=useState(false)
   const request=useRef<AbortController|null>(null)
+  const checkedFiles=useRef(new Map<string,Blob>())
   const pictures=items.filter(item=>item.kind==='image')
   const address=(item:Resource)=>images.get(item.url)??item.url
   const problem=(item:Resource)=>item.kind==='image'&&(item.missing||readable?.get(address(item))===false)
@@ -38,6 +40,10 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
     else groups.set(item.url,[item])
   }
   const count=pictures.filter(problem).length
+  const candidates=pictures.filter(item=>problem(item)&&(item.missing||isRemotePicture(item)))
+  const picker=useRef<HTMLInputElement>(null)
+  const [selection,setSelection]=useState<{source:string,matches:PictureMatch[]}>()
+  const matches=selection?.source===source?selection.matches:undefined
   useEffect(()=>{
     if(!count)setOnlyProblems(false)
   },[count])
@@ -48,6 +54,8 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
   async function scan(){
     if(request.current){request.current.abort();return}
     const controller=request.current=new AbortController()
+    checkedFiles.current=new Map()
+    setSelection(undefined)
     setChecking(true)
     setError(false)
     try{
@@ -59,7 +67,13 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
         const local=filePath(src)||src==='/assets/city-walk.webp'||/^data:image\//i.test(src)
         refs.set(src,local||isRemotePicture(item)?src:'')
       }
-      const broken=new Set(await checkPictures([...refs.values()].filter(Boolean),controller.signal))
+      const links=new Set(remote.map(address))
+      const broken=new Set(await checkPictures([...refs.values()].filter(src=>src&&!links.has(src)),controller.signal))
+      if(links.size){
+        const {scanOriginals}=await import('./distributionImages')
+        const failures=await scanOriginals(links,controller.signal,checkedFiles.current)
+        for(const src of failures.keys())broken.add(src)
+      }
       if(!controller.signal.aborted)setReadable(new Map([...refs].map(([url,src])=>[url,!!src&&!broken.has(src)])))
     }catch{
       if(!controller.signal.aborted)setError(true)
@@ -79,9 +93,24 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
       <span role="status">{checking?'正在检查…':error?'检查中断，请重试':count?count+' 处需处理':unchecked?'有图片待检查':readable?'图片均可读取':''}</span>
       {count>0&&<button type="button" aria-pressed={onlyProblems} onClick={()=>setOnlyProblems(!onlyProblems)}>{onlyProblems?'显示全部文件':'只看需处理'}</button>}
     </div>}
+    {batch&&candidates.length>1&&<div className="batch-repair">
+      <input hidden ref={picker} type="file" accept="image/*" multiple aria-label="批量选择原图" onChange={event=>{
+        const files=Array.from(event.target.files??[])
+        event.target.value=''
+        if(files.length)setSelection({source,matches:matchOriginals(candidates,files)})
+      }}/>
+      <button disabled={!!progress||checking} onClick={()=>picker.current?.click()}>{matches?'重新选择':'批量补图'}</button>
+      <span role="status">{!matches?'按文件名匹配，可一次选择多张原图':!matches.length?'没有匹配的唯一文件名，可逐张替换':
+        '匹配到 '+matches.length+' 张原图，未匹配的图片将保留'}</span>
+      {!!matches?.length&&<>
+        <ul>{matches.map(({file,items})=><li key={file.name}>第 {items.map(i=>i.line).join('、')} 行 · {file.name}</li>)}</ul>
+        <button disabled={!!progress||checking} onClick={()=>{setSelection(undefined);batch(matches)}}>确认补图</button>
+        <button onClick={()=>setSelection(undefined)}>取消</button>
+      </>}
+    </div>}
     {(progress||message)&&<p className="resource-message" role="status">{progress||message}</p>}
     {repair?.resume&&!count&&<button className="primary resume-send" disabled={!!progress||checking} onClick={repair.resume}>重新检查并分发</button>}
-    {!!remote.length&&!onlyProblems&&<button className="save-linked" disabled={!!progress||checking} onClick={()=>localize(remote)}>将全部 {remote.length} 张外链图片存到本机</button>}
+    {!!remote.length&&!onlyProblems&&<button className="save-linked" disabled={!!progress||checking} onClick={()=>localize(remote,checkedFiles.current)}>将全部 {remote.length} 张外链图片存到本机</button>}
     {!items.length&&<p className="muted">当前文章还没有图片或附件。</p>}
     {(items.length>6||query)&&<input type="search" aria-label="搜索文件名" placeholder="搜索文件名" value={query} onChange={e=>setQuery(e.target.value)}/>}
     {!!items.length&&!visible.length&&<p className="muted">没有符合条件的文件</p>}

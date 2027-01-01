@@ -1,6 +1,6 @@
-import {withDraftTab} from './draftTabs.js'
+import {draftScript,withDraftTab} from './draftTabs.js'
 import {bindDraftAccount,imageDigest} from './uploadCache.js'
-import {checkedDocumentLink} from './documentLinks.mjs'
+import {readPersonalFeishu} from './driveDocument.js'
 
 const home='https://my.feishu.cn/drive/home/'
 const login='请登录飞书个人版后继续'
@@ -10,7 +10,7 @@ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 // native Word import dialog. No changes to sharing or existing documents.
 export async function drivePage(action,p={}){
   if(location.origin!=='https://my.feishu.cn'||!location.pathname.startsWith('/drive/home'))return {error:'请登录飞书个人版后继续'}
-  const visible=el=>el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'
+  const visible=el=>el.getClientRects().length&&!el.closest('[hidden],[aria-hidden=true]')&&getComputedStyle(el).visibility!=='hidden'
   function exact(text,root=document){
     const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT)
     while(walker.nextNode()){
@@ -41,16 +41,24 @@ export async function drivePage(action,p={}){
     }else label=exact(p.title)||exact(p.title+'.docx')
     if(!label)return {}
     const row=label.closest('tr,[role=row],[data-obj-token],[data-node-token],[class*="list-item"]')
-    const anchor=label.closest('a[href]')||row?.querySelector('a[href*="/docx/"]')
+    const anchor=label.closest('a[href]')
     const token=row?.getAttribute('data-obj-token')
-    const href=anchor?.href||((token&&/^[a-zA-Z0-9]{10,80}$/.test(token))?'https://my.feishu.cn/docx/'+token:'')
-    if(href){
-      const address=new URL(href)
-      if(address.origin===location.origin&&/^\/docx\/[a-zA-Z0-9]{10,80}$/.test(address.pathname))return {exists:true,url:address.origin+address.pathname}
+    const ids=new Set()
+    if(token&&/^[a-zA-Z0-9]{10,80}$/.test(token))ids.add(token)
+    const links=new Set([anchor,...row?.querySelectorAll('a[href*="/docx/"]')||[]])
+    for(const link of links){
+      if(!link||!visible(link))continue
+      const address=new URL(link.href)
+      if(address.origin!==location.origin||address.username||address.password)
+        return {exists:true,error:'飞书个人文档地址不符，请手动核对'}
+      const id=address.pathname.match(/^\/docx\/([a-zA-Z0-9]{10,80})$/)?.[1]
+      if(id)ids.add(id)
     }
+    if(ids.size>1)return {exists:true,error:'飞书文档编号与链接不符，请手动核对'}
+    if(ids.size===1)return {exists:true,url:location.origin+'/docx/'+[...ids][0]}
     return {exists:true}
   }
-  if(action==='identity'){
+  async function identity(){
     if(!exact('上传'))return {loading:true,stage:document.body.innerText.includes('上传')?'正在加载上传控件':'正在加载云文档主页'}
     const avatar=[...document.querySelectorAll('img')].find(img=>visible(img)&&img.getBoundingClientRect().top<100&&
       img.closest('[class*="avatar" i]')&&!img.closest('tr,[role=row],[data-obj-token],[data-node-token]'))
@@ -59,6 +67,7 @@ export async function drivePage(action,p={}){
     const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('feishu-personal:'+path))
     return {account:Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')}
   }
+  if(action==='identity')return identity()
   if(action==='find'){
     const owned=await wait(()=>exact('归我所有'))
     if(!owned)return {error:'飞书归我所有列表未就绪'}
@@ -96,19 +105,34 @@ export async function drivePage(action,p={}){
     const bytes=Uint8Array.from(atob(p.file),c=>c.charCodeAt(0))
     const files=new DataTransfer()
     files.items.add(new File([bytes],p.title+'.docx',{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}))
-    let input
+    let input,ambiguous=false
+    const acceptsWord=field=>!field.disabled&&!field.webkitdirectory&&
+      (!field.accept||field.accept.split(',').some(s=>/^(?:\.docx|application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document|\*\/\*)$/i.test(s.trim())))
     const capture=e=>{
-      if(e.target instanceof HTMLInputElement&&e.target.type==='file'){
+      if(!e.isTrusted&&e.target instanceof HTMLInputElement&&e.target.type==='file'){
         e.preventDefault()
+        if(!acceptsWord(e.target))return
+        if(input&&input!==e.target)ambiguous=true
         input=e.target
       }
     }
     document.addEventListener('click',capture,true)
     try{
       word.click()
-      input=await wait(()=>input||document.querySelector('input[type=file][accept*=".docx"]'),2500)
+      input=await wait(()=>input,2500)
     }finally{document.removeEventListener('click',capture,true)}
-    if(!input)return {error:'飞书未提供 Word 文件选择器'}
+    // Never fall back to an unrelated page-wide picker. Some versions
+    // present a single explicit Word input inside the import dialog.
+    if(!input){
+      const dialog=word.closest('[role=dialog],dialog')
+      const fields=[...(dialog?.querySelectorAll('input[type=file][accept*=".docx" i]')||[])].filter(acceptsWord)
+      if(fields.length===1)input=fields[0]
+    }
+    if(!input||ambiguous||input.files?.length||!acceptsWord(input))
+      return {error:'飞书未提供唯一可用的 Word 文件选择器'}
+    if(!p.account||(await identity()).account!==p.account||location.origin!=='https://my.feishu.cn'||!location.pathname.startsWith('/drive/home'))
+      return {error:'飞书账号已变化，请重新确认保存位置'}
+    if(link().exists)return {error:'飞书已有同名记录，请修改标题后再导入'}
     input.files=files.files
     input.dispatchEvent(new Event('change',{bubbles:true}))
     return {submitted:true}
@@ -150,8 +174,12 @@ export function editorAddress(title){
 function workspace(work){
   return withDraftTab(home,async tab=>{
     const call=async(action,params={})=>{
-      const [reply]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:drivePage,args:[action,params]})
-      if(!reply?.result||reply.result.error)throw Error(reply?.result?.error||'飞书云盘未返回操作结果')
+      // Allow the native import menus to settle, even on a slow drive.
+      // A suspended tab cannot enforce its own in-page timeouts.
+      const limit={prepare:82000,find:27000,submit:18000}[action]||8000
+      const [reply]=await draftScript({target:{tabId:tab.id},func:drivePage,args:[action,params]},limit,'飞书个人云盘页面未响应')
+      if(!reply?.result||reply.result.error)
+        throw Object.assign(Error(reply?.result?.error||'飞书云盘未返回操作结果'),{notSent:action==='submit'&&!!reply?.result?.error})
       return reply.result
     }
     const find=async(title,account)=>{
@@ -160,7 +188,7 @@ function workspace(work){
       // from a different session, even when the list included a direct URL.
       if((await call('identity')).account!==account)throw Error('飞书账号已切换，请切回原账号核对')
       if(result.url||!result.exists)return result
-      const [reply]=await chrome.scripting.executeScript({world:'MAIN',target:{tabId:tab.id},func:editorAddress,args:[title]})
+      const [reply]=await draftScript({world:'MAIN',target:{tabId:tab.id},func:editorAddress,args:[title]},8000,'飞书文档地址读取超时')
       if(reply?.result?.ambiguous)throw Error('飞书有多条同名文档，请手动核对')
       if((await call('identity')).account!==account)throw Error('飞书账号已切换，请切回原账号核对')
       return {...result,...reply?.result}
@@ -168,9 +196,12 @@ function workspace(work){
     let last
     for(let i=0;i<85;i++){
       const current=await chrome.tabs.get(tab.id)
-      if(current.url?.startsWith(home)||current.status==='complete'){
+      if(!current.pendingUrl&&(current.url?.startsWith(home)||current.status==='complete')){
         if(!current.url?.startsWith('https://my.feishu.cn/'))throw Error(login)
-        last=await call('identity').catch(()=>({loading:true,stage:'等待飞书页面初始化'}))
+        last=await call('identity').catch(error=>{
+          if(error.pageTimeout)throw error
+          return {loading:true,stage:'等待飞书页面初始化'}
+        })
         if(last.account)return work(last.account,call,title=>find(title,last.account))
       }
       await pause(400)
@@ -187,6 +218,7 @@ export async function personalDraft(article,progress,checkpoint){
   if(!title||/[\\/:*?"<>|\x00-\x1f]/.test(title)||title.length>160)throw Error('飞书导入文件名无效，请缩短标题或去除特殊字符')
   const pending='飞书未确认保存，请核对个人云盘'
   const tag='web_'+await imageDigest(article.taskId+':'+title)
+  let recover=false
   return workspace(async(account,call,find)=>{
     if(account!==article.destination?.account||article.destination.id!=='personal-drive')throw Error('飞书账号已变更，请切回原账号')
     await bindDraftAccount('feishu',article.taskId,account,article.verifyOnly)
@@ -195,7 +227,7 @@ export async function personalDraft(article,progress,checkpoint){
       progress(83,'核对飞书个人云盘')
       const result=await find(title)
       if(!result.url)throw Error(pending+(result.exists?'。已找到同名文档，未读取到直达链接':'。归我所有列表未找到匹配的文档'))
-      return {url:checkedDocumentLink('feishu',result.url)}
+      return readPersonalFeishu(article,result.url,true)
     }
     if(!article.word?.startsWith('UEsDB'))throw Error('飞书文档未生成，请刷新文章编辑器后重试')
     progress(45,'选择飞书个人文件夹')
@@ -206,12 +238,14 @@ export async function personalDraft(article,progress,checkpoint){
     let dispatched=false
     try{
       dispatched=true
-      await call('submit',{title,file:article.word})
+      const sent=await call('submit',{title,file:article.word,account})
+      if(!sent.submitted)throw Error('飞书导入未返回提交结果')
       dispatched=false
       await checkpoint(tag)
+      let completed=false
       for(let i=0;i<55;i++){
         await pause(650)
-        if((await call('status',{title})).completed)break
+        if((await call('status',{title})).completed){completed=true;break}
         if(!(i%5))progress(72+Math.floor(i/3),'等待飞书转换并核对文档')
       }
       progress(93,'核对飞书个人云盘')
@@ -228,13 +262,19 @@ export async function personalDraft(article,progress,checkpoint){
           if(owner!==account)throw Error('飞书账号已切换')
           return lookup(title)
         })
-        if(found.url)return {url:checkedDocumentLink('feishu',found.url)}
+        if(found.url)return await readPersonalFeishu(article,found.url,!completed)
       }
       throw Error('暂未取得文档链接')
     }catch(e){
-      if(e.message.includes('未提供 Word')||e.message.includes('导入窗口已关闭'))throw e
+      if(e.notSent)throw e
       if(dispatched)await checkpoint(tag)
+      // Only current clients provide enough evidence for an automatic
+      // title-based lookup. Retire the import tab before a read-only pass.
+      recover=!!(e.pageTimeout&&article.integrityVersion===1&&article.html?.trim())
       throw Error(pending+'。'+e.message)
     }
+  }).catch(error=>{
+    if(!recover)throw error
+    return personalDraft({...article,verifyOnly:true,receiptId:tag},progress,checkpoint)
   })
 }

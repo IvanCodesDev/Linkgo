@@ -30,7 +30,7 @@ import {stopWaitingCto,sendUnsent,retryableTargets,continuableTargets,unsentTarg
 import {saveTaskResult,canCancelTask,cancelTask,needsAttention,readTasks,reportDesktopProgress,requiresDraftId,resumableYuque,watchTasks,type LocalTask} from './tasks'
 import {titles,type Route} from './routes'
 import {browserErrorPage} from '../../extension/deliveryIntegrity.mjs'
-import {redditBoard,baijiahaoCandidate,baijiahaoEditor,mediaManagement} from '../../extension/draftLinks.mjs'
+import {redditBoard,baijiahaoCandidate,baijiahaoEditor,aliyunConflictEditor,mediaManagement} from '../../extension/draftLinks.mjs'
 
 function ExcerptWarning({value}:{value:string}){
   return <div className="delivery-error">
@@ -380,6 +380,10 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
   const checkable=checkableTargets(task)
   const checks=checkable.filter(available)
   const issues=selected.filter(platform=>needsAttention(task[platform]))
+  const interrupted=issues.filter(id=>{
+    const result=task[id]
+    return result?.state==='error'&&result.message.includes('原图读取中断')
+  })
   const canFilter=!task.cancelledAt&&issues.length>0&&issues.length<task.article.targets.length
   const shown=canFilter&&issuesOnly?issues:task.article.targets
   const footer=<footer><a href="#history"><ArrowLeft/>历史记录</a>
@@ -394,6 +398,9 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
     {monitors}
     {(active||complete)&&<div className="task-progress"><label htmlFor="task-progress">分发进度 <span>{totalProgress}%</span></label><progress id="task-progress" max={100} value={totalProgress}/></div>}
     {task.cancelledAt&&<p className="subline">任务已取消</p>}
+    {!task.cancelledAt&&interrupted.length>1&&<p className="subline" role="status">
+      {interrupted.length} 个平台未读到原图。请先检查稿件中的外链图片，或导入含原图的离线图文包。已建稿或保存待确认的平台请先核对草稿箱。
+    </p>}
     <div className="delivery-list">{shown.map(id=>{
       const target=isTarget(id)?id:null
       const result=target?task[target]:undefined
@@ -415,7 +422,8 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       const message=!task.cancelledAt&&!live&&result?.state==='error'?result.message:''
       const infoqImages=id==='infoq'&&(/图片数量不符（0\/[1-9]\d*）/.test(message)||
         /^重开草稿后已确认尾部配图（[1-9]\d*\/[1-9]\d*），请核对草稿箱$/.test(message))
-      const checkOnly=id==='infoq'&&/编辑页已有其他内容|标题和图片同时缺失|原稿标题、代码或段落位置已变化/.test(message)||
+      const aliyunConflict=id==='aliyun'&&aliyunConflictEditor(message)
+      const checkOnly=!!aliyunConflict||id==='infoq'&&/编辑页已有其他内容|标题和图片同时缺失|原稿标题、代码或段落位置已变化|配图顺序与保存前不符|相邻图片顺序不符|列表项或引用段不符|与原列表或引用位置不符/.test(message)||
         (id==='douyin'||id==='x')&&/标题层级、换行、缩进或链接不符|原稿内容或图片位置有变化|原稿排版或链接有变化/.test(message)
       const repair=(id==='x'||id==='douyin')&&failureKind(message)==='unconfirmed'?'继续填写原稿':
         infoqImages?'补齐原稿配图':
@@ -498,7 +506,8 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
         :cancelled?null:blockedWechat?<div className="delivery-actions">{cancelButton}</div>:target&&resume?<div className="delivery-actions"><button disabled={busy} onClick={()=>retry(task,target)}>{resume.mode==='verify'?'继续核对':resume.mode==='repair'?'继续修复':'继续分发'}</button>{cancelButton}</div>
         :target&&result?.state==='sending'&&!task.cancelledAt?<div className="delivery-actions"><button disabled={busy} onClick={()=>checkPlatform(task,target)}>核对结果</button></div>
         :target&&!task.cancelledAt&&result?.state!=='sending'?<div className="delivery-actions">
-          {!recorded&&!candidate&&(repair||checkDraft||checkCommunityDraft||kind==='unconfirmed')&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>{ctoBlocked?'恢复后核对草稿':'核对分发结果'}</button>}
+          {aliyunConflict?<a className="action-btn" href={aliyunConflict} target="_blank" rel="noreferrer">打开原稿核对</a>:
+            !recorded&&!candidate&&(repair||checkDraft||checkCommunityDraft||kind==='unconfirmed')&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>{ctoBlocked?'恢复后核对草稿':'核对分发结果'}</button>}
           {id==='zhihu'&&kind==='denied'&&<button disabled={busy} onClick={()=>checkPlatform(task,target)}>核对账号状态</button>}
           {(id==='tencentdocs'||id==='dingtalk')&&!login&&!recorded&&kind==='unconfirmed'&&connection?.state==='connected'&&
             <FindDriveDocument key={task.id+id} busy={busy} platform={id} title={forTarget(task.article,id).title}/>}
@@ -558,6 +567,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
             id==='infoq'&&message.includes('编辑页已有其他内容')?'InfoQ 草稿中已有内容，请先核对分发结果，确认还需要补哪些图片。':
             legacyCtoUpload?'上次分发使用了旧版图片上传方式。请重新加载最新版 LinkGo 扩展，再继续分发。':failureText(message,result?.state==='error'&&result.notSubmitted)}
           {legacyCtoUpload&&<> · <a href={extensionDownload} download>下载更新</a></>}
+          {id==='infoq'&&kind==='unconfirmed'&&!task.cancelledAt&&<> · <a href="https://xie.infoq.cn/draftbox" target="_blank" rel="noreferrer">打开 InfoQ 草稿箱</a></>}
           {management&&<> · <a href={management} target="_blank" rel="noreferrer">打开内容管理</a></>}
         </p>}
         {target&&result?.state==='created'&&result.editorError&&<p className="delivery-error">{result.editorError}{needsLogin(result.editorError)&&<> · <a href={target==='feishu'&&task.article.destinations?.feishu?.id==='personal-drive'?'https://my.feishu.cn/drive/home/':targets[target].login} target="_blank" rel="noreferrer">登录{targets[target].name}</a></>}{result.editorError.includes('版本')&&<> · <a href={extensionDownload} download>下载扩展</a></>}</p>}

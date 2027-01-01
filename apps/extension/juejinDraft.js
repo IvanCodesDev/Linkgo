@@ -1,5 +1,5 @@
 import {imageXBody} from './imageX.js'
-import {withDraftTab} from './draftTabs.js'
+import {draftScript,pageDeadline,withDraftTab} from './draftTabs.js'
 import {checkExcerpt,prepareExcerpt} from './draftExcerpt.js'
 
 // Juejin treats a line beginning with $$ as a block opener. When a
@@ -82,7 +82,8 @@ export function readJuejinEditor(title,id,excerpt){
 }
 
 async function editorBody(tabId,id,title,excerpt=''){
-  const [check]=await chrome.scripting.executeScript({target:{tabId},world:'MAIN',args:[title,id,excerpt],func:readJuejinEditor})
+  const [check]=await draftScript({target:{tabId},world:'MAIN',args:[title,id,excerpt],func:readJuejinEditor},
+    8000,'掘金原稿页未响应，请核对草稿箱')
   return check?.result
 }
 
@@ -182,7 +183,7 @@ async function findCreatorDraft(title,expected,recovering=false){
         throw Error('请登录掘金后核对草稿箱')
       ready=false
       if(current.pendingUrl||current.url?.split(/[?#]/)[0].replace(/\/$/,'')!==list)continue
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',args:[title],func:t=>{
+      const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',args:[title],func:t=>{
         if(location.origin!=='https://juejin.cn'||location.pathname.replace(/\/$/,'')!=='/creator/content/article/drafts')return null
         const ids=new Set()
         let listed=false,unresolved=false
@@ -214,7 +215,7 @@ async function findCreatorDraft(title,expected,recovering=false){
         if(unresolved)return null
         if(listed||/暂无草稿|还没有草稿/.test(document.body?.innerText||''))return [...ids]
         return null
-      }})
+      }},8000,unreadable)
       if(!Array.isArray(frame?.result))continue
       ready=true
       if(frame.result.length)return [...new Set(frame.result)]
@@ -244,26 +245,29 @@ async function findCreatorDraft(title,expected,recovering=false){
 // A cross-origin fetch injected in a creator tab can lose its response
 // when the tab navigates or its page request fails. Never retry this POST.
 export async function createJuejinDraft(body){
+  const uncertain={error:'未确认掘金草稿编号，请核对草稿箱'}
   try{
     const res=await fetch('https://api.juejin.cn/content_api/v1/article_draft/create',{
       method:'POST',credentials:'include',redirect:'error',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(25000)
     })
-    if(res.status===403){
-      // Only a refused transport can switch to the normal web writer.
-      // Respect explicit account, permission and moderation decisions.
-      const denied=await res.json().catch(()=>null)
-      if(denied?.err_no||denied?.err_msg){
-        const detail=String(denied.err_msg||denied.err_no).slice(0,100)
-        return {rejected:true,error:/登录|login/i.test(detail)?'请登录掘金后继续分发':'掘金拒绝保存草稿：'+detail}
-      }
-      return {useEditor:true}
-    }
-    if(!res.ok)return {error:'掘金保存请求失败（HTTP '+res.status+'），请核对草稿箱'}
+    if(res.headers.has('content-range')||res.headers.has('retry-after'))return uncertain
+    if(![200,201,403].includes(res.status))return {error:'掘金保存请求失败（HTTP '+res.status+'），请核对草稿箱'}
     const raw=await res.text()
+    // Only an unambiguous transport refusal may switch writers. A truncated
+    // JSON response or a permission page must never authorize another save.
+    if(res.status===403&&/^(?:403\s+)?(?:forbidden)?$/i.test(raw.trim()))return {useEditor:true}
     const result=JSON.parse(raw.replace(/("(?:id|draft_id)"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
-    if(!Number.isInteger(result.err_no))return {error:'未确认掘金草稿编号，请核对草稿箱'}
+    const ids=[result?.data?.id,result?.data?.draft_id].filter(value=>value!=null)
+    if(ids.length&&(res.status===403||result.err_no!==0||result.success===false))return uncertain
+    if(res.status===403){
+      if(!Number.isInteger(result?.err_no)||!result.err_no)return uncertain
+      const detail=String(result.err_msg||result.err_no).slice(0,100)
+      return {rejected:true,error:/登录|login/i.test(detail)?'请登录掘金后继续分发':'掘金拒绝保存草稿：'+detail}
+    }
+    if(!Number.isInteger(result?.err_no))return uncertain
     if(result.err_no!==0)return {rejected:true,error:'掘金拒绝保存草稿（'+result.err_no+'）：'+String(result.err_msg||'').slice(0,100)}
-    return {id:result.data?.id??result.data?.draft_id}
+    if(!ids.length||!ids.every(id=>typeof id==='string'&&/^[1-9]\d{0,24}$/.test(id)&&id===ids[0]))return uncertain
+    return {id:ids[0]}
   }catch(error){
     const cause=error.name==='TimeoutError'?'请求超时':error.name==='SyntaxError'?'返回格式异常':'网络中断'
     return {error:'掘金保存回执中断（'+cause+'），请核对草稿箱'}
@@ -324,13 +328,14 @@ async function autosave({key,title,markdown,coverUrl,coverFirst,checkpoint,onFir
         if(page.status!=='complete')continue
         if(page.url!==url)throw Error(page.url.includes('/login')?'请登录掘金':'掘金未打开空白写作页')
         if(!i)continue
-        await chrome.storage.local.set({[key]:{...checkpoint,expected,version:2,firstImage}})
         if(!prepared){
-          await prepareExcerpt(tab,url,title,excerpt)
+          await pageDeadline(prepareExcerpt(tab,url,title,excerpt),8000,'掘金简介栏未响应，尚未提交正文，请稍后重试')
           prepared=true
         }
+        await chrome.storage.local.set({[key]:{...checkpoint,expected,version:2,firstImage}})
         started=true
-        const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:fillJuejinEditor,args:[title,markdown,excerpt||'']})
+        const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',func:fillJuejinEditor,args:[title,markdown,excerpt||'']},
+          20000,'掘金正文写入尚未确认，请核对草稿箱')
         if(frame?.result?.waiting||frame?.result?.blocked||frame?.result?.tooLong){
           started=false
           await chrome.storage.local.set({[key]:checkpoint||{}})

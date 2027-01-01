@@ -533,6 +533,7 @@ test('only an identified article dialog can use the still-mounted background tit
 })
 
 test('foreground readback waits for stable existing text and never claims an autofill as a save',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
   const cases=['手动改写','延迟回填','自动填入','变空','有焦点','框被替换','跳转','换行','多个简介']
   const tabs=new Map()
   const addresses=cases.map((_,i)=>'https://juejin.cn/editor/drafts/'+(100+i))
@@ -541,6 +542,10 @@ test('foreground readback waits for stable existing text and never claims an aut
       assert.equal(active,true)
       const i=addresses.indexOf(url),tab={id:i+1,url,status:'complete'}
       const w=new JSDOM('<input class="title-input"><textarea name="summary"></textarea>',{url,runScripts:'outside-only'}).window
+      // All nine tabs share a simulated clock. Parsing the fixtures under
+      // load must not consume the actual editor's 1.8 s evidence window.
+      w.setTimeout=globalThis.setTimeout
+      w.clearTimeout=globalThis.clearTimeout
       t.after(()=>w.close())
       w.HTMLElement.prototype.getClientRects=()=>[{}]
       w.document.querySelector('input').value=title
@@ -567,7 +572,13 @@ test('foreground readback waits for stable existing text and never claims an aut
     return [{result:await read}]
   }}}
   t.after(()=>{delete globalThis.chrome})
-  const results=await Promise.all(addresses.map(link=>openLinkedDraft('juejin',link,1,title,excerpt)))
+  const opening=Promise.all(addresses.map(link=>openLinkedDraft('juejin',link,1,title,excerpt)))
+  await new Promise(resolve=>setImmediate(resolve))
+  for(let elapsed=0;elapsed<2500;elapsed+=50){
+    t.mock.timers.tick(50)
+    await new Promise(resolve=>setImmediate(resolve))
+  }
+  const results=await opening
   assert.equal(tabs.size,cases.length)
   assert.ok(results.every(r=>r.opened))
   assert.deepEqual(results.map(r=>r.excerptMatches),[false,true,undefined,undefined,undefined,undefined,undefined,true,undefined])

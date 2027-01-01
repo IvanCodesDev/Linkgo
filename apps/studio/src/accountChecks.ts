@@ -1,9 +1,10 @@
 import {sendExtensionMessage,type Reply} from './extensionClient'
 import type {Target} from './tasks'
 
-const reasons={blocked:'平台拦截',verification:'需安全验证',timeout:'加载超时',redirect:'跳转待确认',unrecognized:'未识别账号',conflict:'状态不一致'}
-export type AccountResult={status:NonNullable<Reply['status']>,personal?:boolean,reviewable?:boolean,detail?:string,verification?:boolean,blocked?:boolean}
+const reasons={blocked:'平台拦截',verification:'需安全验证',timeout:'加载超时',redirect:'跳转待确认',unrecognized:'未识别账号',conflict:'状态不一致',busy:'复查繁忙'}
+export type AccountResult={status:NonNullable<Reply['status']>,personal?:boolean,reviewable?:boolean,detail?:string,verification?:boolean,blocked?:boolean,deferred?:boolean}
 const unknown:AccountResult={status:'unknown'}
+const deferred=(id:Target):AccountResult=>({...unknown,personal:id==='feishu',reviewable:true,deferred:true,detail:'返回后复查'})
 function status(value:unknown):AccountResult['status']{
   return value==='in'||value==='out'||value==='expired'?value:'unknown'
 }
@@ -53,6 +54,18 @@ async function reviewOne(id:Target,signal:AbortSignal,manual=false):Promise<Acco
     const inspect=()=>sendExtensionMessage({type:'reviewAccount',platform:id},'扩展未响应',
       {signal,timeoutMs:21000,timeoutMessage:'检测超时'})
     let reply=await inspect()
+    // Closing the dialog cancels its UI listeners, but two already-open
+    // dashboards may still be finishing in the worker. Wait for a slot
+    // without opening extra tabs or repeating any completed profile read.
+    const until=performance.now()+16000
+    for(let wait=350;reply.reason==='busy'&&performance.now()<until;wait=Math.min(1800,wait*2)){
+      if(signal.aborted)return result
+      if(!manual&&document.hidden)return deferred(id)
+      await pause(wait,signal)
+      if(signal.aborted)return result
+      if(!manual&&document.hidden)return deferred(id)
+      reply=await inspect()
+    }
     // The personal drive may load before its account menu mounts.
     if(manual&&id==='feishu'&&reply.status==='unknown'&&reply.reason==='unrecognized'&&!signal.aborted){
       await pause(850,signal)
@@ -70,7 +83,7 @@ async function reviewOne(id:Target,signal:AbortSignal,manual=false):Promise<Acco
 }
 
 export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Target,result:AccountResult)=>void,
-  mode:'quick'|'dialog'|'return'|'review'='quick',onReview?:(id:Target)=>void){
+  mode:'quick'|'dialog'|'return'|'review'|'resume'='quick',onReview?:(id:Target)=>void){
   const message='未连接 LinkGo 扩展，请检查扩展是否已启用'
   const caps=await sendExtensionMessage({type:'capabilities'},message,{signal,timeoutMs:4500,timeoutMessage:message})
   if(!Array.isArray(caps.accountPlatforms))throw Error('当前扩展不支持账号检测，请更新后重新加载')
@@ -81,10 +94,10 @@ export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Ta
   const followups:Promise<void>[]=[]
   // Keep the four quick checks moving even when both background tabs are
   // busy. Use the extension's allowlist, not the markup of a public page.
-  async function followUp(id:Target,initial:AccountResult){
+  async function followUp(id:Target){
     while(live.size>=2)await Promise.race(live)
     if(signal.aborted)return
-    if(document.hidden){update(id,initial);return}
+    if(document.hidden){update(id,deferred(id));return}
     onReview?.(id)
     const review=reviewOne(id,signal)
     live.add(review)
@@ -97,8 +110,10 @@ export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Ta
     while(!signal.aborted){
       const id=queue.shift()
       if(!id)return
-      if(mode==='review'){
-        const result=reviewable.has(id)?await reviewOne(id,signal,true):unknown
+      if(mode==='review'||mode==='resume'){
+        // A manual background review was explicitly requested. Only
+        // automatic checks are deferred when the dialog is no longer visible.
+        const result=!reviewable.has(id)?unknown:mode==='resume'&&document.hidden?deferred(id):await reviewOne(id,signal,mode==='review')
         if(!signal.aborted)update(id,result)
         continue
       }
@@ -114,13 +129,17 @@ export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Ta
         }
       }
       if(signal.aborted)return
-      const canReview=result.status==='unknown'&&supported.has(id)&&reviewable.has(id)&&
+      // These sites can serve a guest shell to the extension while their
+      // first-party dashboard is signed in. Only recheck in the open dialog.
+      const guest=result.status==='out'&&['douyin','x','csdn','wechat','aliyun','xiaohongshu'].includes(id)
+      const canReview=(guest||result.status==='unknown')&&supported.has(id)&&reviewable.has(id)&&
         !result.verification&&!result.blocked&&(id!=='feishu'||result.personal===true)
-      const initial={...result,reviewable:canReview}
-      if(mode==='dialog'&&canReview)followups.push(followUp(id,initial))
-      else update(id,initial)
+      if((mode==='dialog'||mode==='return')&&canReview)followups.push(followUp(id))
+      // Passive hints cannot open dashboards. A public landing page alone
+      // is not evidence that this author needs to log in again.
+      else update(id,{...(guest&&canReview?unknown:result),reviewable:canReview})
     }
   }
-  await Promise.all(Array.from({length:Math.min(mode==='review'?2:4,queue.length)},worker))
+  await Promise.all(Array.from({length:Math.min(mode==='review'||mode==='resume'?2:4,queue.length)},worker))
   await Promise.all(followups)
 }

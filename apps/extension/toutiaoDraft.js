@@ -1,6 +1,6 @@
-import {withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
-import {uploadCache,verifyDraftAccount} from './uploadCache.js'
+import {checkedArticleUploads,imageDigest,uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
 import {checkExcerpt} from './draftExcerpt.js'
 
@@ -15,27 +15,54 @@ export async function toutiaoEditor(action,payload) {
   const unknown='头条号未确认保存，请先核对平台草稿箱'
   let writing=false
   try {
-    if (location.origin!=='https://mp.toutiao.com' || location.pathname!=='/profile_v4/graphic/publish' || new URLSearchParams(location.search).has('pgc_id'))
+    const ids=new URLSearchParams(location.search).getAll('pgc_id')
+    const reviewing=action==='session'&&payload?.receiptId
+    if (location.origin!=='https://mp.toutiao.com' || location.pathname!=='/profile_v4/graphic/publish' ||
+      (reviewing?ids.length!==1||ids[0]!==payload.receiptId:ids.length>0))
       throw new Error('头条号写作页未就绪')
     async function request(path,options={}) {
-      const response=await fetch(path,{credentials:'same-origin',signal:AbortSignal.timeout(45000),...options})
+      const response=await fetch(path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),...options})
       if (response.status===401 || /\/auth\/page\/login/.test(response.url)) throw new Error(loginMessage)
       if (response.status===403) throw new Error('头条号拒绝操作（HTTP 403）')
-      if (!response.ok) throw new Error('头条号请求失败（HTTP '+response.status+'）')
+      if(response.headers?.has?.('retry-after'))throw Error('头条号暂时限制请求，请稍后再试')
+      if(response.headers?.has?.('content-range'))throw Error('头条号未返回完整结果')
+      if (!response.ok||response.status===206) throw new Error('头条号请求失败（HTTP '+response.status+'）')
       const raw=await response.text()
       // Some responses encode the 64-bit article ID as a JSON number.
-      const json=JSON.parse(raw.replace(/("(?:pgc_id|id|user_id|media_id)"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
-      if (/未登录|请先登录|登录已失效|not logged in/i.test(String(json.message||json.msg||''))) throw new Error(loginMessage)
+      const json=JSON.parse(raw,(key,value,context)=>{
+        if(['pgc_id','id','user_id','media_id'].includes(key)&&typeof value==='number'&&!Number.isSafeInteger(value))
+          return context?.source
+        return value
+      })
       return json
+    }
+    const identifier=value=>(typeof value==='string'||Number.isSafeInteger(value))&&/^[1-9]\d{0,24}$/.test(value)?String(value):''
+    function rejection(result){
+      const issued=writing&&result.data?.pgc_id!=null
+      if(/未登录|请先登录|登录已失效|not logged in/i.test(String(result.message||result.msg||'')))
+        throw Error(issued?'头条号返回的草稿编号与登录状态冲突':loginMessage)
+      if(result.error||result.errors?.length)throw Error('头条号返回的操作状态不一致')
+      for(const key of ['code','err_no','error_code']){
+        const value=result[key]
+        if(value==null||value===0||value==='0')continue
+        if((typeof value!=='string'&&!Number.isSafeInteger(value))||!(/^-?\d+$/.test(value)))throw new Error('头条号返回的操作状态无效')
+        if(issued)throw Error('头条号返回的草稿编号与保存状态冲突')
+        return value
+      }
+      if(result.success===false||result.success==='false')throw new Error('头条号未确认操作')
     }
     if (action==='session') {
       const me=await request('/mp/agw/media/get_media_info')
-      if (!me.data?.user?.id && !me.data?.user?.user_id && !me.data?.media?.id && !me.data?.user_id && !me.data?.media_id && !me.data?.screen_name && !me.data?.name)
-        throw new Error('头条号未确认创作者身份')
+      const refused=rejection(me)
+      if(refused)throw new Error('头条号未确认创作者身份（返回码 '+refused+'），请检查创作中心状态')
+      if(!me.data)throw new Error('头条号未返回账号资料，请打开创作中心检查登录状态')
       const author=me.data?.user
-      const local=author?.id && [false,0,'0'].includes(author.draft_to_cloud)
-      const account=me.data.media?.id||me.data.media_id||author?.id||author?.user_id||me.data.user_id
-      return {ready:true,localAuthor:local?String(author.id):null,account:account?String(account):null}
+      const local=[false,0,'0'].includes(author?.draft_to_cloud)
+      const firstId=(...values)=>identifier(values.find(v=>v!=null&&v!==''&&v!==0&&v!=='0'))
+      const account=firstId(me.data.media?.id,me.data.media_id,author?.id,author?.user_id,me.data.user_id)
+      if(!account)throw new Error('头条号未确认创作者身份，请先在创作中心确认当前账号')
+      if(local&&!identifier(author?.id))throw new Error('头条号使用本地草稿，缺少作者编号，请先在当前浏览器打开头条号写作页')
+      return {ready:true,localAuthor:local?identifier(author.id):null,account}
     }
     if (action==='upload') {
       if (!payload.data.startsWith('data:image/')) throw new Error('头条号图片格式无效')
@@ -46,7 +73,8 @@ export async function toutiaoEditor(action,payload) {
       const item=result.data??result
       const uri=item.origin_web_uri||item.web_uri||item.original
       const url=item.origin_web_url||item.web_url||item.url
-      if ((item.state && item.state!=='SUCCESS') || !uri || !url || !/^https:\/\//.test(url))
+      if (rejection(result)||(item.state && item.state!=='SUCCESS') || typeof uri!=='string'||!uri.trim()||/[?#\s]/.test(uri)||
+        typeof url!=='string'||!/^https:\/\//.test(url))
         throw new Error('头条号未确认图片上传：'+String(item.message||item.state||'未返回图片地址').slice(0,90))
       let width=Number(item.width),height=Number(item.height)
       if (!(width>0 && height>0)) {
@@ -59,9 +87,11 @@ export async function toutiaoEditor(action,payload) {
     const body=document.createElement('template')
     body.innerHTML=payload.html
     const assets=new Map(payload.assets)
+    const photos=[]
     for (const img of body.content.querySelectorAll('img')) {
       const asset=assets.get(img.getAttribute('src'))
       if (!asset) throw new Error('头条号正文图片缺少上传回执')
+      photos.push(new URL(asset.url).pathname)
       img.src=asset.url
       img.setAttribute('web_uri',asset.uri)
       img.setAttribute('img_width',asset.width)
@@ -75,18 +105,22 @@ export async function toutiaoEditor(action,payload) {
     if (payload.localAuthor) {
       const key='LocalDraft: '+payload.localAuthor
       const id=await navigator.locks.request('linkgo-toutiao-'+key,()=>{
-        const entries=JSON.parse(localStorage.getItem(key)??'[]')
+        const original=(localStorage.getItem(key)??'[]').trim()
+        const entries=JSON.parse(original)
         if (!Array.isArray(entries)) throw new Error('无法读取头条号本机草稿箱')
         let now=Date.now()
-        while (entries.some(entry=>entry.gid==='LOCAL'+now)) now++
+        while (entries.some(entry=>entry?.gid==='LOCAL'+now)) now++
         const gid='LOCAL'+now
         const record={gid,update_time:Math.round(now/1000),draft_type:2,title:payload.title,content:body.innerHTML,
           abstract:payload.excerpt||body.content.textContent||'',extra:{form:{title:payload.title,...(payload.excerpt?{abstract:payload.excerpt}:{}),coverType:cover?2:1,coverList:covers}},
           cover_image:{image_uri:cover?.uri||'',image_url:cover?.url||''}}
-        localStorage.setItem(key,JSON.stringify([record,...entries]))
+        // Avoid reserializing unrelated drafts. Numeric 64-bit identifiers
+        // in native records would otherwise be rounded by JSON.parse.
+        const next='['+JSON.stringify(record)+(entries.length?',':'')+original.slice(1)
+        localStorage.setItem(key,next)
         return gid
       })
-      return {id}
+      return photos.length?{id,photos}:{id}
     }
     const form=new URLSearchParams({save:'0',source:'29',article_type:'0',article_ad_type:'2',from_diagnosis:'0',
       origin_debut_check_pgc_normal:'0',tree_plan_article:'0',title:payload.title,content:body.innerHTML,
@@ -98,15 +132,15 @@ export async function toutiaoEditor(action,payload) {
     const result=globalThis.Garr?.network?.post
       ?await globalThis.Garr.network.post(path,Object.fromEntries(form))
       :await request(path,{method:'POST',body:form})
-    if (Number(result.code||result.err_no||result.error_code||0)) {
+    const rejected=rejection(result)
+    if (rejected) {
       writing=false
-      throw new Error('头条号未保存草稿（'+(result.code||result.err_no||result.error_code)+'）：'+String(result.reason||result.message||result.msg||'平台未说明原因').slice(0,160))
+      throw new Error('头条号未保存草稿（'+rejected+'）：'+String(result.reason||result.message||result.msg||'平台未说明原因').slice(0,160))
     }
-    const rawId=result.data?.pgc_id
-    const id=typeof rawId==='number' && !Number.isSafeInteger(rawId)?'':String(rawId??'')
-    if (!/^[1-9]\d{0,24}$/.test(id))
+    const id=identifier(result.data?.pgc_id)
+    if (!id)
       throw new Error('平台未返回有效草稿编号')
-    return {id}
+    return photos.length?{id,photos}:{id}
   } catch(error) {
     if (error.message===loginMessage) return {error:loginMessage}
     const detail=error instanceof TypeError || error instanceof SyntaxError?'请求未完成':error.message
@@ -116,13 +150,24 @@ export async function toutiaoEditor(action,payload) {
 
 export async function verifyInWriter(expected) {
   const normalize=s=>s.replace(/[\s\u200b\ufeff]+/g,'')
+  const controls='button,[role=button],[role=toolbar],[role=status],[hidden],[aria-hidden=true],script,style,.ProseMirror-separator,.emoji,[data-emoji]'
+  const visible=node=>!node.closest?.(controls)&&(!node.checkVisibility||node.checkVisibility({visibilityProperty:true}))
+  const picture=img=>{
+    if(!visible(img)||img.complete&&img.naturalWidth===0)return
+    try{
+      const url=new URL(img.currentSrc||img.src)
+      if(url.protocol==='https:'&&!url.username&&!url.password&&url.pathname!=='/')return url.pathname
+    }catch{}
+  }
   const template=document.createElement('template')
   template.innerHTML=expected.html
   // The writer renders code in embedded editors and adds list markers
   // and table controls. Compare each semantic cell/line in reading order.
   const blocks=[]
   function collect(node){
-    if(node.nodeType===3||node.matches?.('pre,h1,h2,h3,h4,h5,h6')){
+    if(node.tagName==='IMG'){
+      blocks.push('\ufffc')
+    }else if(node.nodeType===3||node.matches?.('pre,h1,h2,h3,h4,h5,h6')&&!node.querySelector('img')){
       for(const line of (node.textContent||'').split('\n')){
         const value=normalize(line)
         if(value)blocks.push(value)
@@ -136,9 +181,10 @@ export async function verifyInWriter(expected) {
   let pending='标题和正文编辑器尚未载入'
   for (let i=0;i<80;i++) {
     await new Promise(resolve=>setTimeout(resolve,300))
+    if(expected.address&&location.href!==expected.address)return {error:'编辑地址已改变，请核对原稿'}
     const title=document.querySelector('textarea[placeholder*="标题"],input[placeholder*="标题"]')
     const body=document.querySelector('.ProseMirror[contenteditable=true]')
-    if (title?.value!==expected.title || !body) continue
+    if (title?.value!==expected.title || !body||!visible(title)||!visible(body)) continue
     const clone=body.cloneNode(true)
     const codeSelector='.CodeMirror,.cm-editor'
     const codeBlocks=clone.querySelectorAll(codeSelector)
@@ -146,6 +192,20 @@ export async function verifyInWriter(expected) {
       const code=node.CodeMirror?.getValue()??node.querySelector('.cm-content')?.cmTile?.root?.view?.state.doc.toString()
       if(typeof code==='string')codeBlocks[i].textContent=code
     })
+    const photos=[]
+    const copies=clone.querySelectorAll('img')
+    const images=body.querySelectorAll('img')
+    let waiting=false
+    for(let n=0;n<images.length;n++){
+      const img=images[n]
+      if(!visible(img)){copies[n]?.remove();continue}
+      const path=picture(img)
+      if(!path){waiting=true;break}
+      photos.push(path)
+      copies[n]?.replaceWith('\ufffc')
+    }
+    if(waiting||photos.length!==expectedCount){pending='未找到全部正文图片或仍有临时预览';continue}
+    for(const item of clone.querySelectorAll(controls))item.remove()
     const text=normalize(clone.textContent)
     // Links and inline formatting can add decorations between text runs.
     // Match each run in order, retaining all markers and code lines.
@@ -154,15 +214,21 @@ export async function verifyInWriter(expected) {
     const complete=blocks.every((block,indexInSource)=>{
       const index=text.indexOf(block,end)
       if (index<0) {missing=indexInSource+1;return false}
+      if(text.slice(end,index).includes('\ufffc')){missing=indexInSource+1;return false}
       end=index+block.length
       return true
     })
     if (!complete) {pending='第 '+missing+' 段内容未完整恢复（共 '+blocks.length+' 段）';continue}
     const actual=Array.from(body.querySelectorAll(headingSelector))
     if (headings.some((heading,index)=>normalize(actual[index]?.textContent||'')!==normalize(heading.textContent))) {pending='编辑器未保留完整章节标题';continue}
-    if (body.querySelectorAll('img[src]').length<expectedCount) {pending='未找到全部正文图片';continue}
-    if (expected.coverUri && !Array.from(document.images).some(img=>!body.contains(img) && img.src.includes(expected.coverUri))) {pending='未找到独立封面';continue}
-    return {verified:true}
+    if (expected.coverUri && !Array.from(document.images).some(img=>{
+      if(body.contains(img))return false
+      const path=picture(img)
+      if(!path)return false
+      const uri=expected.coverUri.replace(/^\/+/,'')
+      return path.split('~')[0].endsWith('/'+uri)
+    })) {pending='未找到独立封面';continue}
+    return photos.length?{verified:true,photos}:{verified:true}
   }
   return {error:pending}
 }
@@ -170,10 +236,14 @@ export async function verifyInWriter(expected) {
 export async function toutiaoDraft(message,report,checkpoint) {
   const title=message.title.trim(),length=Array.from(title).length
   if (length<2 || length>30) throw new Error('头条号文章标题需为 2 至 30 个字')
+  // Delivery URLs may change host, size preset or signature on each open.
+  // Compare the underlying object paths in order. Retain only the digest.
+  const proof=photos=>photos?.length?imageDigest(JSON.stringify(photos.map(path=>path.split('~')[0]))):undefined
   // Background workers do not have a DOM. Prepare numbering in the isolated
   // editor tab using the same transformation for the write and the readback.
   async function articleHtml(tabId) {
-    const [frame]=await chrome.scripting.executeScript({target:{tabId},func:prepareToutiaoHtml,args:[message.html]})
+    const [frame]=await draftScript({target:{tabId},func:prepareToutiaoHtml,args:[message.html]},15000,'头条号正文转换未响应')
+    if(typeof frame?.result!=='string'||!frame.result.trim())throw Error('头条号未返回转换后的正文')
     return frame.result
   }
   async function loaded(tabId,expected) {
@@ -181,8 +251,9 @@ export async function toutiaoDraft(message,report,checkpoint) {
       await new Promise(resolve=>setTimeout(resolve,300))
       const tab=await chrome.tabs.get(tabId)
       if (/\/auth\/page\/login/.test(tab.url||'')) throw new Error(login)
-      if (tab.status==='complete' && tab.url) {
+      if (await draftDocumentReady(tabId,tab,new URL(expected).origin)) {
         const actual=new URL(tab.url), target=new URL(expected)
+        if(!target.searchParams.has('pgc_id')&&actual.searchParams.has('pgc_id'))throw Error('头条号已打开已有草稿，已停止写入')
         if (actual.origin===target.origin && actual.pathname===target.pathname && actual.searchParams.getAll('pgc_id').length<=1 &&
           actual.searchParams.get('pgc_id')===target.searchParams.get('pgc_id'))return actual.href
       }
@@ -191,44 +262,70 @@ export async function toutiaoDraft(message,report,checkpoint) {
   }
   function writerActions(tab){
     return async function run(action,payload=null) {
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:toutiaoEditor,args:[action,payload]})
-        .catch(()=>{throw new Error(action==='save'?uncertain:'头条号写作页连接中断')})
+      const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',func:toutiaoEditor,args:[action,payload]},
+        60000,'头条号写作页未响应').catch(error=>{
+          if(action==='save')throw Error(uncertain)
+          if(error.pageTimeout)throw error
+          throw Error('头条号写作页连接中断')
+        })
       if (!frame?.result) throw new Error(action==='save'?uncertain:'头条号未响应')
       if (frame.result.error) throw new Error(frame.result.error)
       return frame.result
     }
   }
-  const {id,coverUri}=message.verifyOnly?{id:message.receiptId,coverUri:message.coverUri}:await withDraftTab(writer,async tab=>{
+  const {id,coverUri,mediaDigest}=message.verifyOnly?{id:message.receiptId,coverUri:message.coverUri,mediaDigest:message.mediaDigest}:await withDraftTab(writer,async tab=>{
     const run=writerActions(tab)
     report(34,'检查头条号登录状态')
     await loaded(tab.id,writer)
     const {localAuthor,account}=await run('session')
     const assets=new Map(),images=message.images||[]
-    const cache=await uploadCache('toutiao',message.taskId,account)
-    for (const [i,{marker,source}] of images.entries()) {
-      report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
-      const data=await imageData(source)
-      assets.set(marker,await cache.use(data,()=>run('upload',{data})))
+    const cache=await uploadCache('toutiao',message.taskId,account,false,{deferWrites:true})
+    const upload=checkedArticleUploads(cache,'头条号',images.length,asset=>asset.uri)
+    async function confirmBatch(){
+      const current=await run('session')
+      if(current.account!==account)throw new Error('头条号账号已切换，请确认后重试')
+      if(current.localAuthor!==localAuthor)throw new Error('头条号草稿保存位置已改变，请确认后重试')
+      await cache.flush()
     }
-    if(account&&(await run('session')).account!==account)throw new Error('头条号账号已切换，请确认后重试')
+    try{
+      for (const [i,{marker,source}] of images.entries()) {
+        report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
+        const data=await imageData(source)
+        assets.set(marker,await upload(data,i+1,()=>run('upload',{data})))
+      }
+    }catch(error){
+      if(error.message!==login&&!error.pageTimeout&&!/未响应|限制请求/.test(error.message))await confirmBatch()
+      throw error
+    }
+    const html=await articleHtml(tab.id)
+    await confirmBatch()
     report(90,'保存头条号草稿')
-    const saved=await run('save',{title,excerpt:message.excerpt,html:await articleHtml(tab.id),assets:[...assets],cover:message.cover||null,localAuthor})
+    const saved=await run('save',{title,excerpt:message.excerpt,html,assets:[...assets],cover:message.cover||null,localAuthor})
     const uri=assets.get(message.cover)?.uri||''
-    await checkpoint?.(saved.id,uri)
+    const digest=await proof(saved.photos)
+    await checkpoint?.(saved.id,uri,digest)
     await cache.clear().catch(()=>{})
-    return {...saved,coverUri:uri}
+    return {id:saved.id,coverUri:uri,mediaDigest:digest}
   })
   if (!/^(?:[1-9]\d{0,24}|LOCAL\d{13})$/.test(id)) throw new Error('没有可核对的头条号草稿编号')
   const url=writer+'?pgc_id='+id
   report(96,'重开并核对头条号草稿')
   try {
-    const review=await withDraftTab(url,async tab=>{
+    const read=()=>withDraftTab(url,async tab=>{
       const address=await loaded(tab.id,url)
-      if(message.verifyOnly)await verifyDraftAccount('toutiao',message.taskId,async()=>(await writerActions(tab)('session')).account)
+      const account=async()=>(await writerActions(tab)('session',{receiptId:id})).account
+      await verifyDraftAccount('toutiao',message.taskId,account)
       const html=await articleHtml(tab.id)
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:verifyInWriter,args:[{title,html,coverUri:coverUri||''}]})
+      const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',func:verifyInWriter,args:[{title,html,coverUri:coverUri||'',address}]},
+        45000,'头条号核对页面未响应')
       if (!frame?.result?.verified) throw new Error(frame?.result?.error||'未确认完整稿件')
+      if(mediaDigest&&await proof(frame.result.photos)!==mediaDigest)throw new Error('正文图片或图片顺序与原稿不符')
       return checkExcerpt(tab,address,title,message.excerpt)
+    })
+    const review=await read().catch(error=>{
+      if(!error.pageTimeout)throw error
+      report(96,'重开头条号原稿继续核对')
+      return read()
     })
     return {url,...review,...(message.cover?{coverPlacement:'native'}:{})}
   } catch (error) {throw Object.assign(new Error(uncertain+'。草稿编号 '+id+'。'+error.message),{receiptId:id,coverUri})}

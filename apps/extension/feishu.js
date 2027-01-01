@@ -14,10 +14,20 @@ function client(access){
       headers['Content-Type']='application/json'
       body=JSON.stringify(body)
     }
-    const response=await fetch('https://open.feishu.cn/open-apis/'+path,{method,headers,body,redirect:'error',credentials:'omit',signal:AbortSignal.timeout(26000)})
+    let response
+    for(let attempt=0;attempt<2;attempt++){
+      try{
+        response=await fetch('https://open.feishu.cn/open-apis/'+path,{method,headers,body,
+          cache:'no-store',redirect:'error',credentials:'omit',signal:AbortSignal.timeout(26000)})
+        if(method!=='GET'||attempt||![502,503,504].includes(response.status))break
+      }catch{
+        if(method!=='GET'||attempt)throw Error('飞书请求超时或网络不可用')
+      }
+      await pause(450)
+    }
     if(response.status===401)throw Error(login)
     if(response.status===403)throw Error('飞书没有文档或文件夹权限')
-    if(!response.ok)throw Error('飞书请求失败（HTTP '+response.status+'）')
+    if(!response.ok||response.status===206)throw Error('飞书请求失败（HTTP '+response.status+'）')
     const result=await response.json()
     if([99991663,99991668,99991677].includes(result.code))throw Error(login)
     if(result.code!==0||!result.data)throw Error('飞书未完成文档操作（返回码 '+Number(result.code)+'）')
@@ -153,6 +163,14 @@ export async function feishuDraft(article,progress,checkpoint){
     counts.set(picture.image_url,counts.get(picture.image_url)-1)
   }
   if(pendingImages.size||[...counts.values()].some(n=>n!==0))throw Error('飞书未保留全部正文图片')
+  // The conversion lists are unordered. Follow the actual document tree
+  // to catch a swapped pair even when all placeholder counts are correct.
+  const byBlock=new Map(pictures.map(item=>[item.block_id,item.image_url]))
+  const sequence=groups.flatMap(group=>group.descendants.filter(b=>b.block_type===27).map(b=>byBlock.get(b.block_id)))
+  const sourceOrder=(article.markdown.match(/linkgoasset[a-f0-9]{32}/g)||[])
+    .map(marker=>'https://linkgo.invalid/'+marker+'.png').filter(url=>sources.has(url))
+  if(sourceOrder.length!==sequence.length||sequence.some((url,i)=>url!==sourceOrder[i]))
+    throw Error('飞书转换后的图片顺序不符，已停止写入')
   const pending='飞书未确认保存，请核对云文档'
   let id=article.receiptId
   if(article.verifyOnly){
@@ -164,40 +182,58 @@ export async function feishuDraft(article,progress,checkpoint){
     const data=await imageData(source,{portable:true,maxBytes:12*1024*1024})
     const file=await (await fetch(data)).blob()
     if(file.size>20*1024*1024)throw Error('飞书图片超过 20 MB')
-    sources.set(url,file)
+    sources.set(url,{file,digest:await imageDigest(data)})
   }
   try{
     progress(45,'创建飞书文档')
     const created=await call('docx/v1/documents',{title,...(target.id==='root'?{}:{folder_token:target.id})})
     id=created.document?.document_id
+    if(typeof id!=='string'||id===target.id||created.document.title!=null&&created.document.title!==title||
+      target.id!=='root'&&created.document.folder_token!=null&&created.document.folder_token!==target.id)
+      throw Error('飞书返回的文档或保存位置不符')
     const url=documentLink('feishu',id)
     await checkpoint(id)
     const base='docx/v1/documents/'+id+'/blocks/'
-    const ids=new Map()
+    const ids=new Map(),assigned=new Set()
     for(const [i,group] of groups.entries()){
       progress(50+Math.floor(i*20/groups.length),'写入第 '+(i+1)+'/'+groups.length+' 组文档内容')
       if(i)await pause(350)
       const saved=await call(base+id+'/descendant?client_token='+crypto.randomUUID(),group)
-      for(const relation of saved.block_id_relations||[])ids.set(relation.temporary_block_id,relation.block_id)
+      const requested=new Set(group.descendants.map(b=>b.block_id))
+      for(const {temporary_block_id:temporary,block_id:block} of saved.block_id_relations||[]){
+        if(!requested.has(temporary)||ids.has(temporary)||!valid(block)||block===id||assigned.has(block))
+          throw Error('飞书返回的文档块编号重复或不符，已停止写入')
+        ids.set(temporary,block)
+        assigned.add(block)
+      }
     }
-    const uploaded=new Map()
+    if(pictures.some(picture=>!ids.has(picture.block_id)))throw Error('飞书未返回图片块编号')
+    const uploaded=new Map(),media=new Map()
     for(const [i,picture] of pictures.entries()){
       progress(70+Math.floor(i*24/pictures.length),'上传第 '+(i+1)+'/'+pictures.length+' 张图片')
       const block=ids.get(picture.block_id)
-      if(!valid(block))throw Error('飞书未返回图片块编号')
-      const file=sources.get(picture.image_url)
+      const {file,digest}=sources.get(picture.image_url)
       const form=new FormData()
       const name='image.'+file.type.split('/')[1]
       for(const [key,value] of Object.entries({file_name:name,parent_type:'docx_image',parent_node:block,size:String(file.size),extra:JSON.stringify({drive_route_token:id})}))form.append(key,value)
       form.append('file',file,name)
       const upload=await call('drive/v1/medias/upload_all',form)
       if(!valid(upload.file_token))throw Error('飞书未确认图片上传')
+      const previous=media.get(upload.file_token)
+      if(previous&&previous.digest!==digest)
+        throw Error('第 '+(i+1)+' 张图片与第 '+previous.position+' 张图片的文件编号重复，已停止写入')
+      if(!previous)media.set(upload.file_token,{digest,position:i+1})
       await pause(350)
       await call(base+block,{replace_image:{token:upload.file_token}},'PATCH')
       uploaded.set(picture.block_id,upload.file_token)
     }
     progress(96,'核对飞书文档')
-    if(!await readBack(call,id,title,converted,uploaded))throw Error('文档内容尚未完整读回')
+    if(!await readBack(call,id,title,converted,uploaded)){
+      // Conversion and replacement can become visible after their receipts.
+      // Re-read only. Do not resubmit a block, an image or the document.
+      await pause(850)
+      if(!await readBack(call,id,title,converted,uploaded))throw Error('文档内容尚未完整读回')
+    }
     return {url}
   }catch(error){
     if(!id&&error.message===login)throw error

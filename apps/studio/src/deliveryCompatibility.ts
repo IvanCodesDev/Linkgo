@@ -200,10 +200,11 @@ function conversionFailure(error:unknown){
   return '未能完成格式转换，请检查原文排版或重新检查'
 }
 
-// Owned only by the current review, location or duplicate dialog. No draft,
-// account, readback or media-access result is saved in this cache.
+// Original files survive only this review and its confirmation dialogs.
+// No credentials, draft IDs or delivery receipts belong here.
 export type Inspection={
   body:string,markdown?:string,prepare:Preparation,snapshot?:Body,
+  originals?:Map<string,Blob>,
   completed:Map<string,{cover?:string,value:Converted}>
 }
 export function inspectionFor({body,markdown}:Draft,prepare:Preparation,previous?:Inspection):Inspection{

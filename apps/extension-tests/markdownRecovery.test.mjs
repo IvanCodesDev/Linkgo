@@ -13,10 +13,10 @@ const platforms=[
   ['csdn',csdnDraft,'https://editor.csdn.net/md/?articleId='+id],
   ['huawei',huaweiDraft,'https://huaweicloud.atomgit.com/creator/post?type=article&id='+id]
 ]
-function fixture(t,execute){
+function fixture(t,execute,fastTimeout=false){
   const records={},opens=[],tabs=new Map()
   const native=setTimeout
-  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>native(fn,[250,300,600,1200].includes(ms)?1:ms,...args))
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>native(fn,[250,300,600,1200].includes(ms)?1:fastTimeout&&ms>=3000?10:ms,...args))
   t.mock.method(globalThis,'fetch',()=>assert.fail('Unexpected network'))
   globalThis.chrome={
     storage:{local:{
@@ -93,6 +93,25 @@ for(const [platform,deliver,url] of platforms){
     records[['delivery',origin,platform,job.taskId].join(':')]={receiptId:id,result:{error:'failed'}}
     await assert.rejects(startDelivery(job,origin,deliver),/校验记录/)
     assert.equal(opens.length,0)
+  })
+}
+
+for(const blocked of ['save','verify']){
+  test('CSDN bounds a stalled '+blocked+' and never repeats the save', {timeout:1500},async t=>{
+    let writes=0,reads=0
+    const {tabs}=fixture(t,(_,action)=>{
+      if(action==='ready')return {ready:true}
+      if(action==='save')writes++
+      if(action==='verify')reads++
+      if(action===blocked)return new Promise(()=>{})
+      return {id}
+    },true)
+    const proof=[]
+    await assert.rejects(csdnDraft({taskId:'stall',title,markdown:body,html:'<p>原文</p>'},()=>{},async key=>proof.push(key)),/核对草稿箱/)
+    assert.equal(writes,1)
+    assert.deepEqual(proof,blocked==='save'?[]:[id])
+    assert.equal(reads,blocked==='save'?0:6)
+    assert.equal(tabs.size,0)
   })
 }
 
@@ -239,7 +258,7 @@ test('Huawei checks the submitted title, Markdown and cover together even when t
   const fields={'input.title-input':{value:title},'.editor-card textarea[maxlength="200"]':{value:excerpt},
     '.cover-preview img':{src:cover},'.md-editor .cm-content':{cmTile:{root:{view:{state:{doc:body}}}}}}
   globalThis.location=new URL(platforms[1][2])
-  globalThis.document={querySelectorAll:()=>[{textContent:'存草稿'}],querySelector:key=>fields[key]}
+  globalThis.document={querySelectorAll:key=>key==='.editor-actions button'?[{textContent:'存草稿'}]:[fields[key]].filter(Boolean),querySelector:key=>fields[key]}
   t.after(()=>{delete globalThis.document;delete globalThis.location})
   const verify=()=>huaweiEditor('verify',{id,title,excerpt,bodyDigest:sha([title,body,cover])})
   assert.deepEqual(await verify(),{verified:true})
@@ -281,6 +300,81 @@ test('CSDN escapes a Markdown image only once, preserves its HTML equivalent and
   legacy=true
   assert.deepEqual(await csdnDraft(payload,()=>{}),expected)
   assert.equal(calls.filter(c=>c==='save').length,1)
+})
+
+for(const blocked of ['ready','save','verify'])test('Huawei Cloud / frozen '+blocked+' is bounded and never replays save',{timeout:2000},async t=>{
+  const calls=[],checkpoints=[]
+  const fallback=globalThis.setTimeout
+  const {tabs}=fixture(t,(_,action)=>{
+    calls.push(action)
+    if(action===blocked)return new Promise(()=>{})
+    if(action==='ready')return {ready:true}
+    if(action==='save')return {id}
+    throw Error('Unexpected writer step')
+  })
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    assert.ok(ms>=30000&&ms<=100000)
+    const controller=new AbortController()
+    fallback(()=>controller.abort(),16)
+    return controller.signal
+  })
+  await assert.rejects(huaweiDraft({title,markdown:body,taskId:'frozen'},()=>{},async key=>checkpoints.push(key)),
+    blocked==='ready'?/响应超时/:/核对平台草稿箱/)
+  assert.deepEqual(calls,['ready','save','verify'].slice(0,['ready','save','verify'].indexOf(blocked)+1))
+  assert.deepEqual(checkpoints,blocked==='verify'?[id]:[])
+  assert.equal(tabs.size,0)
+})
+
+test('Huawei Cloud / owner must match on a new write and on a read-only retry',async t=>{
+  let author='user_7',writes=0,read=false
+  const {records}=fixture(t,(_,action,payload)=>{
+    if(action==='ready')return {ready:true,account:author}
+    if(action==='save'){
+      assert.equal(payload.account,'user_7')
+      writes++
+      return {id}
+    }
+    assert.equal(action,'verify')
+    read=true
+    return {verified:true,account:author}
+  })
+  const task={title,markdown:body,taskId:'huawei-identity'}
+  let digest
+  const {url}=await huaweiDraft(task,()=>{},async (key,_,hash)=>{digest=hash})
+  assert.equal(url,platforms[1][2])
+  assert.doesNotMatch(JSON.stringify(records),/user_7/)
+  author='user_8'
+  read=false
+  await assert.rejects(huaweiDraft(task,()=>{}),/账号已切换/)
+  assert.equal(read,false)
+  const check=()=>huaweiDraft({...task,verifyOnly:true,receiptId:id,bodyDigest:digest},()=>{})
+  await assert.rejects(check(),/核对平台草稿箱/)
+  assert.equal(read,true)
+  author='user_7'
+  assert.deepEqual(await check(),{url})
+  assert.equal(writes,1)
+})
+
+test('Huawei Cloud / an ambiguous receipt after disconnect is not a checkpoint',async t=>{
+  let submissions=0
+  const {tabs}=fixture(t,(_,action)=>{
+    if(action==='ready')return {ready:true}
+    assert.equal(action,'save')
+    submissions++
+    tabs.values().next().value.url=platforms[1][2]+'&id=456'
+    throw Error('document unloaded')
+  })
+  await assert.rejects(huaweiDraft({title,markdown:body},()=>{},()=>assert.fail('Invalid checkpoint')),/核对平台草稿箱/)
+  assert.equal(submissions,1)
+})
+
+test('Huawei Cloud / preflight guards prevent partial uploads when source markers conflict',async t=>{
+  const {opens}=fixture(t,()=>assert.fail('No tab needed'))
+  const request={title,markdown:'![一](photo-10)'}
+  for(const [markers,cover] of [[['photo-1','photo-10']], [['photo-10','photo-10']], [['photo-10'],'missing'], [['[bad]']]]){
+    await assert.rejects(huaweiDraft({...request,cover,images:markers.map(marker=>({marker}))},()=>{}),/缺少图片位置|标识无效|未收到封面/)
+  }
+  assert.deepEqual(opens,[])
 })
 
 test('Huawei Cloud submits an escaped Markdown table with a separate unchanged cover URL',async t=>{

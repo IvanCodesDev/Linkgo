@@ -88,6 +88,15 @@ test('respects the account draft mode and preserves long numeric account identif
   enabled=1
   assert.equal((await toutiaoEditor('session')).localAuthor,null)
 })
+test('Toutiao handles a zero placeholder without confusing cloud and local draft owners',async t=>{
+  let data={media:{id:'0'},media_id:'812',user:{id:'34'}}
+  writer(t,async()=>Response.json({data}))
+  assert.deepEqual(await toutiaoEditor('session'),{ready:true,account:'812',localAuthor:null})
+  data={media:{id:'0'},user:{id:'0',user_id:'34',draft_to_cloud:0}}
+  assert.match((await toutiaoEditor('session')).error,/缺少作者编号/)
+  data={media:{id:'guest'},media_id:'812'}
+  assert.match((await toutiaoEditor('session')).error,/未确认创作者身份/)
+})
 test('reports an expired session separately from a platform refusal',async t=>{
   let status=401
   writer(t,async()=>new Response(null,{status}))

@@ -11,7 +11,7 @@ export const supportsVault=()=>!!picker()&&!!window.indexedDB&&!!window.navigato
 
 // Studio keeps the handle, never an absolute path. Task history and exports
 // contain only a display name and an opaque ID, not filesystem permissions.
-export async function vaultRecord<T>(key:string,write?:T|null):Promise<T|undefined>{
+async function vaultRequest<T>(mode:IDBTransactionMode,run:(store:IDBObjectStore)=>IDBRequest<T>){
   const db=await new Promise<IDBDatabase>((resolve,reject)=>{
     const open=indexedDB.open('linkgo-obsidian',1)
     open.onupgradeneeded=()=>open.result.createObjectStore('vault')
@@ -19,14 +19,24 @@ export async function vaultRecord<T>(key:string,write?:T|null):Promise<T|undefin
     open.onerror=()=>reject(open.error)
   })
   try{
-    return await new Promise<T|undefined>((resolve,reject)=>{
-      const tx=db.transaction('vault',write===undefined?'readonly':'readwrite')
-      const store=tx.objectStore('vault')
-      const request=write===undefined?store.get(key):write===null?store.delete(key):store.put(write,key)
-      tx.oncomplete=()=>resolve(write===undefined?request.result:undefined)
+    return await new Promise<T>((resolve,reject)=>{
+      const tx=db.transaction('vault',mode)
+      const request=run(tx.objectStore('vault'))
+      tx.oncomplete=()=>resolve(request.result)
       tx.onabort=()=>reject(tx.error)
     })
   }finally{db.close()}
+}
+export async function vaultRecord<T>(key:string,write?:T|null):Promise<T|undefined>{
+  if(write===undefined)return vaultRequest('readonly',store=>store.get(key))
+  if(write===null)await vaultRequest('readwrite',store=>store.delete(key))
+  else await vaultRequest('readwrite',store=>store.put(write,key))
+}
+export async function reservedNoteNames(account:string){
+  const prefix='note:'+account+':'
+  const range=IDBKeyRange.bound(prefix,prefix+'\uffff')
+  const plans=await vaultRequest('readonly',store=>store.getAll(range))
+  return new Set<string>(plans.flatMap(p=>typeof p?.name==='string'?[p.name.normalize('NFC').toLowerCase()]:[]))
 }
 export const lastVault=()=>vaultRecord<Vault>('current')
 export const forgetVault=()=>vaultRecord('current',null)

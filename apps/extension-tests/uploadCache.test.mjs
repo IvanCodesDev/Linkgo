@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mediaLinkReady,uploadCache,pruneUploadCache,verifyDraftAccount,imageDigest} from '../extension/uploadCache.js'
+import {articleImageBatch,mediaLinkReady,uploadCache,pruneUploadCache,verifyDraftAccount,imageDigest} from '../extension/uploadCache.js'
 import {communityDraft} from '../extension/communityDraft.js'
 import {aliyunDraft} from '../extension/aliyunDraft.js'
 import {primebotDraft} from '../extension/primebotDraft.js'
@@ -19,6 +19,26 @@ function setup(t){
   t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
   return records
 }
+
+test('uploaded object ownership is scoped to one article and known object CDN paths',()=>{
+  for(const cdn of ['https://mmbiz.qpic.cn/mmbiz_png/id/0','https://i-blog.csdnimg.cn/direct/test.png']){
+    const batch=articleImageBatch('图片',4)
+    const first={url:cdn+'?expires=9000000000000'}
+    batch.record('same',first,1)
+    assert.equal(batch.get('same'),first)
+    batch.record('same',{url:cdn+'?visit=2'},2)
+    assert.throws(()=>batch.record('different',{url:cdn+'?visit=3'},3),/第 3\/4 张图片与第 1 张地址重复/)
+    assert.equal(batch.get('different'),undefined)
+    assert.doesNotThrow(()=>articleImageBatch('图片',1).record('different',first,1))
+  }
+  const group=articleImageBatch('图片',2)
+  for(const url of ['https://user@i-blog.csdnimg.cn/image','https://mmbiz.qpic.cn/photo?expires=5','data:test','https://example.org/'])
+    assert.throws(()=>group.record('image',{url},1),/地址无效/)
+  group.record('a',{url:'https://cdn.example/image?file=1'},1)
+  group.record('b',{url:'https://cdn.example/image?file=2'},2)
+  assert.throws(()=>group.record('b',{url:'https://cdn.example/image?file=1&signature=new'},2),/地址重复/)
+  assert.throws(()=>group.record('a',{url:'https://cdn.example/image?X-Amz-Signature=other&file=2'},1),/地址重复/)
+})
 
 test('private CDN links check every original and delivery deadline and never cache signed parameters',async t=>{
   const db=setup(t)
@@ -243,11 +263,12 @@ for(const [name,deliver] of Object.entries({aliyunDraft,primebotDraft,baijiahaoD
       const [action,payload]=args
       if(func.name==='prepareToutiaoHtml')return frame(action)
       if(func.name==='verifyInWriter')return frame({verified:true})
+        if(action==='slots')return frame({slots:[...payload.html.matchAll(/<img src="([^"]+)"/g)].map(m=>m[1])})
       if(func.name==='inspectEditor')return frame(true)
       if(wechat&&!args.length)return frame(url)
       if(wechat&&action===null)return frame(readAccount())
       if(action==='session')return frame({ready:true,account:readAccount()})
-      if(action==='verify')return frame({ready:true,verified:true})
+        if(action==='verify')return frame({ready:true,verified:true,...(payload?.checkPhotos?{photos:['/first.png','/last.png']}: {})})
       if(action==='save'||func.name==='saveArticle'){
         saves.push(wechat?action:payload)
         return frame({id:'123',ok:true,code:0,mediaId:'123'})
@@ -291,6 +312,21 @@ for(const [name,deliver] of Object.entries({aliyunDraft,primebotDraft,baijiahaoD
     await assert.rejects(text(),/账号已切换/)
     await assert.rejects(text(),/账号已切换/)
     assert.equal(saves.length,1)
+    if(wechat){
+      account='sample-account'
+      const images=['a','b'].map(marker=>({marker,source:'data:image/png;base64,'+btoa('duplicate')}))
+      const again=()=>deliver({taskId:'switch-picture',title:'封面复用',html:'<p><img src="a"></p><p><img src="b"></p>',images,cover:'a'},()=>{})
+      await assert.rejects(again(),/账号已切换/)
+      assert.equal(storage['linkgo:uploads:v1:wechat:switch-picture'],undefined)
+      assert.equal(saves.length,1)
+      switchAfterRead=false
+      account='sample-account'
+      assert.equal((await again()).mediaId,'123')
+      assert.deepEqual(uploads.slice(3),['duplicate','duplicate'])
+      assert.equal(saves.length,2)
+      assert.equal(saves[1].html.match(/cdn\.example\/duplicate\.png/g).length,2)
+      assert.equal(saves[1].coverId,'cover-duplicate')
+    }
   })
 }
 
@@ -349,11 +385,40 @@ test('Tencent verifies each checkpoint before skipping it, even when image count
   assert.equal(attempts.length,5)
 })
 
+function ctoPictures(keys){
+  globalThis.FileReader=class{
+    async readAsDataURL(blob){
+      this.result='data:image/png;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+      this.onload()
+    }
+  }
+  return keys.map((key,i)=>({marker:i?'picB':'picA',source:'data:image/png;base64,'+btoa(key)}))
+}
+test('51CTO keeps two markers for an identical picture but uploads it just once',async t=>{
+  setup(t)
+  let uploads=0
+  const images=ctoPictures(['same','same'])
+  const url='https://s2.51cto.com/only.png'
+  chrome.tabs={create:async()=>({id:1}),get:async()=>({url:'https://blog.51cto.com/blogger/publish'}),remove:async()=>{}}
+  chrome.scripting={async executeScript({func,args}){
+    if(func.name==='readCtoBlock')return [{result:null}]
+    if(args[0]==='ready')return [{result:{ready:true,account:'35'}}]
+    if(args[0]==='save'){
+      assert.equal(args[2],url+' 前后 '+url)
+      return [{result:{url:'https://blog.51cto.com/blogger/draft/7812'}}]
+    }
+    uploads++
+    return [{result:{url}}]
+  }}
+  await communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'picA 前后 picB'},()=>{})
+  assert.equal(uploads,1)
+})
+
 test('51CTO renews only the expired photo on retry and never writes an expired link',async t=>{
   setup(t)
   let now=1800000000000,uploads=0,saves=0
   t.mock.method(Date,'now',()=>now)
-  globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,YQ==';this.onload()}}
+  const images=ctoPictures(['first','second'])
   chrome.tabs={create:async()=>({id:1}),get:async()=>({url:'https://blog.51cto.com/blogger/publish'}),remove:async()=>{}}
   chrome.scripting={async executeScript({func,args}){
     if(func.name==='readCtoBlock')return [{result:null}]
@@ -366,7 +431,6 @@ test('51CTO renews only the expired photo on retry and never writes an expired l
     if(++uploads===2)now+=90000
     return [{result:{url:'https://s2.51cto.com/'+uploads+'.png'+(uploads===1?'?Expires=1800000100':'')}}]
   }}
-  const images=['picA','picB'].map(marker=>({marker,source:'data:image/png;base64,AA=='}))
   const send=()=>communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'picA picB'},()=>{})
   await assert.rejects(send(),/1\/2 张图片链接已过期/)
   assert.equal(saves,0)
@@ -379,7 +443,7 @@ test('51CTO uses confirmed image addresses only when the same author resumes',as
   setup(t)
   const entry='https://blog.51cto.com/blogger/publish'
   let author='35',attempts=0
-  globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,YQ==';this.onload()}}
+  const images=ctoPictures(['first','second'])
   chrome.tabs={create:async()=>({id:1}),get:async()=>({url:entry}),remove:async()=>{}}
   chrome.scripting={async executeScript({func,args}){
     if(func.name==='readCtoBlock')return [{result:null}]
@@ -391,7 +455,6 @@ test('51CTO uses confirmed image addresses only when the same author resumes',as
     ++attempts
     return [{result:attempts===2?{error:'上传中断'}:{url:'https://s2.51cto.com/'+attempts+'.png'}}]
   }}
-  const images=['picA','picB'].map(marker=>({marker,source:'data:image/png;base64,AA=='}))
   const send=()=>communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'picA picB'},()=>{})
   await assert.rejects(send(),/2\/2/)
   author='36'

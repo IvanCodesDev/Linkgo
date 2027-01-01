@@ -4,6 +4,7 @@ import {startDelivery,deliveryStatus} from './deliveryJobs.js'
 import {usesBodyDigest,microsoftBoard} from './draftLinks.mjs'
 import {importNotionImage} from './notionImage.js'
 import {ImageBackoff} from './imageMetadata.mjs'
+import {expandTaskPictures} from './imageData.js'
 import {openLinkedDraft} from './openLinkedDraft.js'
 import {wechatDraft,openWechatEditor} from './wechat.js'
 import {startWechatJob,wechatJobStatus} from './wechatJobs.js'
@@ -87,12 +88,15 @@ async function deliverLegacy(message,origin,notify=()=>{}){
   return status.result
 }
 
-function deliverArticle(message,report=()=>{},checkpoint){
+function deliverArticle(message,report=()=>{},checkpoint,studio,expand=false){
   if(message.repair&&message.type!=='deliveryStart')return Promise.reject(new Error('请从原任务修复草稿'))
-  return enqueueDelivery(message.platform??'juejin',report,async()=>articleReceipt(message,await runArticle(message,report,checkpoint)))
+  return enqueueDelivery(message.platform??'juejin',report,async()=>{
+    const payload=expand?await expandTaskPictures(message):message
+    return articleReceipt(payload,await runArticle(payload,report,checkpoint,studio))
+  })
 }
 
-async function runArticle(message,report,checkpoint){
+async function runArticle(message,report,checkpoint,studio){
   switch(message.platform??'juejin'){
     case 'dingtalk':
     case 'tencentdocs':return driveDocument(message,report,checkpoint)
@@ -110,7 +114,7 @@ async function runArticle(message,report,checkpoint){
     case 'x':
     case 'douyin':return creatorDraft(message,report)
     case 'wechat':return wechatDraft(message,report)
-    case 'infoq':
+    case 'infoq':return socialDraft(message,report,studio)
     case 'zhihu':
     case 'xiaohongshu':return socialDraft(message,report)
     case 'tencent':return communityDraft(message,report,undefined,checkpoint)
@@ -139,7 +143,10 @@ async function runArticle(message,report,checkpoint){
 chrome.tabs.onUpdated.addListener((_id,change,tab)=>{
   if(change.status!=='complete')return
   onCtoPageLoaded(tab,(job,writer)=>startDelivery(job.message,job.origin,
-    (message,report)=>communityDraft(message,report,writer),{resume:true})).catch(()=>{})
+    async(message,report)=>{
+      const payload=bundled&&job.origin===bundled?await expandTaskPictures(message):message
+      return communityDraft(payload,report,writer)
+    },{resume:true})).catch(()=>{})
 })
 chrome.windows.onRemoved.addListener(windowId=>{clearCtoWindow(windowId).catch(()=>{})})
 
@@ -179,6 +186,11 @@ chrome.runtime.onMessageExternal.addListener((message,sender,reply)=>{
   return studioMessage(message,sender,reply)
 })
 function studioMessage(message,sender,reply){
+  if(Array.isArray(message?.images)&&message.images.some(row=>row?.cachedHash!==undefined)&&
+      (!internalStudio(sender)||!['deliveryStart','wechatStart'].includes(message.type))){
+    reply({error:'请从扩展内置编辑器读取本机图片'})
+    return
+  }
   if(message.type==='openAccountStates'){
     openAccountStates(message.platforms).then(states=>reply({states}),()=>reply({states:{}}))
     return true
@@ -238,15 +250,20 @@ function studioMessage(message,sender,reply){
     list.then(reply,error=>reply({error:error.message}))
     return true
   }
-  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,loginChecks:[...loginChecks],accountPlatforms:[...accountPlatforms],reviewPlatforms:[...reviewPlatforms],platforms:['dingtalk','tencentdocs','reddit','stackoverflow','yuque','feishu','notion','weibo','bilibili','cnblogs','modelscope','aistudio','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'],articleExcerpt:true,baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,notionOutline:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
+  if(message.type==='capabilities'){reply({version:chrome.runtime.getManifest().version,...(internalStudio(sender)?{cachedPictures:true}:{}),loginChecks:[...loginChecks],accountPlatforms:[...accountPlatforms],reviewPlatforms:[...reviewPlatforms],platforms:['dingtalk','tencentdocs','reddit','stackoverflow','yuque','feishu','notion','weibo','bilibili','cnblogs','modelscope','aistudio','oschina','douyin','x','wechat','csdn','juejin','tencent','51cto','infoq','xiaohongshu','zhihu','aliyun','huawei','huaweidev','googledev','microsoft','sohu','netease','volcengine','primebot','toutiao','baijiahao'],articleExcerpt:true,baijiahaoHint:true,baijiahaoReadback:true,deliveryJobs:true,infoqReadback:true,redReadback:true,infoqImageRepair:true,infoqPartialImages:true,infoqHeadingOnly:true,socialRepair:true,xBlankDraft:true,yuqueResume:true,notionOutline:true,zhihuCover:false,quietDelivery:true,backgroundDelivery:true,progressStream:true,wechatJobs:true,wechatEditor:true,wechatPageSave:true});return}
   if(message.type==='ctoCancelWait'&&message.platform==='51cto'){
     startDelivery(message,sender.origin,deliverArticle,{cancelWait:true})
       .then(()=>reply({cancelled:true}),error=>reply({error:error.message}))
     return true
   }
   if(message.type==='deliveryStart'||message.type==='deliveryStatus'){
+    // Only the packaged editor that actually started this job may lend
+    // its foreground to a stalled InfoQ preview. Never trust message IDs.
+    const internal=message.type==='deliveryStart'&&internalStudio(sender)
+    const studio=internal&&message.platform==='infoq'&&sender.documentId?{tabId:sender.tab.id,documentId:sender.documentId}:undefined
+    const deliver=internal?(payload,report,checkpoint)=>deliverArticle(payload,report,checkpoint,studio,true):deliverArticle
     const operation=message.type==='deliveryStart'
-      ?startDelivery(message,sender.origin,deliverArticle,{windowId:sender.tab?.windowId}).then(()=>({accepted:true}))
+      ?startDelivery(message,sender.origin,deliver,{windowId:sender.tab?.windowId}).then(()=>({accepted:true}))
       :deliveryStatus(message,sender.origin).then(async status=>{
         if(message.platform==='zhihu'&&(status.unknown||status.result?.error)){
           const error=await openZhihuRequirement()
@@ -286,7 +303,7 @@ function studioMessage(message,sender,reply){
     return true
   }
   if(message.type==='wechatStart'){
-    try{startWechatJob(message,sender.origin);reply({accepted:true})}
+    try{startWechatJob(message,sender.origin,internalStudio(sender)?expandTaskPictures:undefined);reply({accepted:true})}
     catch(error){reply({error:error.message})}
     return
   }

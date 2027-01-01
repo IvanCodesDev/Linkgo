@@ -7,6 +7,23 @@ import {saveConfirmed,saveCheckpoint,readJobRecord} from '../extension/deliveryQ
 const origin='http://localhost:5176'
 const message={platform:'tencent',taskId:'test-task'}
 
+for(const conflict of ['返回的标题或正文与原稿不符','保存结果不一致'])
+test('Aliyun conflicting save with a real ID cannot be replayed by a stale editor: '+conflict,async()=>{
+  storage()
+  const job={platform:'aliyun',taskId:'partial-return'}
+  const failure='阿里云'+conflict+'（草稿编号 9007199254740993），请核对平台草稿箱'
+  let writes=0
+  const send=async()=>{writes++;throw Error(failure)}
+  await startDelivery(job,origin,send)
+  await new Promise(resolve=>setImmediate(resolve))
+  for(const confirmedNoDraft of [false,true]){
+    await startDelivery({...job,confirmedNoDraft},origin,send)
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal((await deliveryStatus(job,origin)).result?.error,failure)
+    assert.equal(writes,1)
+  }
+})
+
 test('Yuque cannot resume uploads after a lost save response',async()=>{
   storage()
   const job={platform:'yuque',taskId:'lost-save'}
@@ -137,6 +154,27 @@ function storage(initial={}){
   }}}
   return values
 }
+
+test('51CTO restores a lost final receipt only for the same origin, task and accepted ID',async()=>{
+  const job={platform:'51cto',taskId:'handoff'}
+  const key='delivery:'+origin+':51cto:handoff'
+  const url='https://blog.51cto.com/blogger/draft/4512'
+  const copy={url,jobKey:key,attempt:'original',accepted:true}
+  const saved=storage({'community:51cto:handoff':copy})
+  const receipt={attempt:copy.attempt,result:{url}}
+  assert.deepEqual(await deliveryStatus(job,origin),receipt)
+  assert.deepEqual(await deliveryStatus(job,'http://127.0.0.1:5176'),{unknown:true})
+  saved[key]={attempt:copy.attempt,pending:true}
+  assert.deepEqual(await deliveryStatus(job,origin),receipt)
+  saved[key].attempt='newer'
+  assert.match((await deliveryStatus(job,origin)).result.error,/中断/)
+  delete saved[key]
+  copy.url='https://other.test/blogger/draft/4512'
+  assert.deepEqual(await deliveryStatus(job,origin),{unknown:true})
+  copy.url=url
+  copy.accepted=false
+  assert.deepEqual(await deliveryStatus(job,origin),{unknown:true})
+})
 
 test('an ID recorded under quota pressure survives a retry and clears its session backup',async()=>{
   const saved=storage(),backup={}
@@ -388,6 +426,27 @@ test('a failed error log does not lock out read-only recovery after storage is r
   assert.equal(writes,1)
 })
 
+test('InfoQ heading-only repair cannot turn into an empty-body or image repair after a stale receipt',async()=>{
+  const job={...message,platform:'infoq',repair:true,headingsOnly:true}
+  const key='delivery:'+origin+':infoq:test-task'
+  const records=storage()
+  let calls=0
+  const deliver=async req=>{
+    calls++
+    assert.equal(req.emptyOnly,false)
+    return {url:'https://xie.infoq.cn/draft/123'}
+  }
+  for(const error of ['InfoQ 原稿仅有标题，正文为空，请核对草稿箱','重开草稿后图片数量不符（0/2），请核对草稿箱']){
+    records[key]={result:{error},needsCheck:true}
+    await assert.rejects(startDelivery(job,origin,deliver),/标题修复回执/)
+    assert.equal(records[key].result.error,error)
+  }
+  records[key]={result:{error:'重开草稿后标题数量不符（1/2），请核对草稿箱'},needsCheck:true}
+  await assert.rejects(startDelivery({...job,imagesOnly:true},origin,deliver),/标题修复回执/)
+  await startDelivery(job,origin,deliver,{waitForResult:true})
+  assert.equal(calls,1)
+})
+
 test('InfoQ file-only repair requires the latest zero-image receipt and every original picture slot',async()=>{
   const job={...message,platform:'infoq',repair:true,imagesOnly:true,html:'<img src="same"><p>文字</p><img src="same">'}
   const key='delivery:'+origin+':infoq:test-task'
@@ -402,6 +461,8 @@ test('InfoQ file-only repair requires the latest zero-image receipt and every or
     records[key]={result:{error},needsCheck:true}
     await assert.rejects(startDelivery(job,origin,deliver),/配图回执/)
   }
+  records[key]={result:{error:'重开草稿后已确认尾部配图（1/2），请核对草稿箱'},needsCheck:true}
+  await assert.rejects(startDelivery({...job,expectedSuffix:0},origin,deliver),/配图回执/)
   records[key]={result:{error:'重开草稿后图片数量不符（0/2），请核对草稿箱'},needsCheck:true}
   await assert.rejects(startDelivery({...job,repair:false},origin,deliver),/配图回执/)
   assert.equal(calls,0)
@@ -617,6 +678,73 @@ test('Baijiahao readback keeps the last editor receipt on errors and recovers an
   assert.deepEqual(values[key].result,{url,numbered:true})
   assert.equal(values[key].receiptId,id)
   await startDelivery(job,origin,async()=>assert.fail('already verified'))
+})
+
+for(const platform of ['weibo','bilibili','toutiao','baijiahao']){
+  test(platform+' binds image order to the stored receipt, discards malformed and caller-supplied proofs',async()=>{
+    const state=storage()
+    const id='7412345678000000011',hash='a'.repeat(64)
+    const url={
+      weibo:'https://card.weibo.com/article/v5/editor#/draft/',
+      bilibili:'https://member.bilibili.com/platform/upload/text/edit?aid=',
+      toutiao:'https://mp.toutiao.com/profile_v4/graphic/publish?pgc_id=',
+      baijiahao:'https://baijiahao.baidu.com/builder/rc/edit?type=news&article_id='
+    }[platform]+id
+    const job={platform,taskId:'picture-proof',mediaDigest:'c'.repeat(64)}
+    const key='delivery:'+origin+':'+platform+':'+job.taskId
+    const run=(options,handler)=>startDelivery({...job,...options},origin,handler,{waitForResult:true})
+    let writes=0
+    await run({},async(request,_,checkpoint)=>{
+      assert.equal(request.mediaDigest,undefined)
+      writes++
+      if(platform==='baijiahao'){
+        await checkpoint.beforeSave(hash)
+        assert.equal(state[key].pending,true)
+        assert.equal(state[key].mediaDigest,hash)
+        await checkpoint(id,{url,verificationWarning:'正文未读回'})
+        return {url,verificationWarning:'正文未读回'}
+      }
+      await checkpoint(id,undefined,hash)
+      throw Error('未确认保存，请核对草稿箱')
+    })
+    assert.equal(state[key].receiptId,id)
+    assert.equal(state[key].mediaDigest,hash)
+    const verify={verifyOnly:true,receiptId:'55',mediaDigest:'4'.repeat(64)}
+    state[key].mediaDigest='https://cdn.example.org/photo?signature=must-not-appear'
+    await assert.rejects(run(verify,async()=>assert.fail('invalid proof must not get to the adapter')),/配图校验记录不完整/)
+    state[key].mediaDigest=hash
+    const received=[]
+    for(const fail of [true,false]){
+      await run(verify,async request=>{
+        received.push([request.receiptId,request.mediaDigest,request.verifyOnly])
+        if(fail)throw Error('未读到图片')
+        return {url}
+      })
+      assert.equal(state[key].mediaDigest,fail?hash:undefined)
+    }
+    assert.equal(writes,1)
+    assert.deepEqual(received,[[id,hash,true],[id,hash,true]])
+    assert.equal(state[key].result.url,url)
+    assert.ok(!state[key].result.verificationWarning)
+  })
+}
+
+test('Baijiahao refuses to submit an illustrated article if the pre-save digest cannot be persisted',async()=>{
+  const local=storage()
+  const task={platform:'baijiahao',taskId:'presave-full'}
+  const key='delivery:'+origin+':baijiahao:presave-full'
+  const save=chrome.storage.local.set
+  chrome.storage.local.set=async row=>{
+    if(row[key]?.pending&&row[key].mediaDigest)throw Error('quota')
+    await save(row)
+  }
+  let writes=0
+  await startDelivery(task,origin,async(_,report,checkpoint)=>{
+    await checkpoint.beforeSave('c'.repeat(64))
+    writes++
+  },{waitForResult:true})
+  assert.equal(writes,0)
+  assert.match(local[key].result.error,/未提交草稿/)
 })
 
 test('Baijiahao ignores stored cover-only issues without opening an editor',async()=>{

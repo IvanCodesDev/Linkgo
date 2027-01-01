@@ -1,12 +1,19 @@
 // The Toutiao writer maps every HTML heading to its single native heading
 // style. Keep the HTML tags and carry their depth in the editable text too.
-export function prepareToutiaoHtml(html,platform='toutiao') {
+export function prepareToutiaoHtml(html,platform='toutiao',savedImages=0,checkTimers=false) {
   const article=document.createElement('template')
   article.innerHTML=html
   const headings=[...article.content.querySelectorAll('h1,h2,h3,h4,h5,h6')]
   const red=platform==='xiaohongshu'
   const single=platform==='baijiahao'
   const info=platform==='infoq'
+  if(info&&Number.isSafeInteger(savedImages)&&savedImages>0){
+    // Retain the slots for comparison, without attaching image bytes to
+    // the already saved suffix. A marker may also occur in the missing part.
+    const images=[...article.content.querySelectorAll('img')]
+    if(savedImages>=images.length)throw Error('InfoQ 配图回执已变化，请重新核对草稿箱')
+    for(const image of images.slice(-savedImages))image.removeAttribute('src')
+  }
   const number=headings.some(h=>Number(h.tagName[1])>(red?2:info?5:1))
   const section=[]
   for (const heading of headings) {
@@ -36,5 +43,9 @@ export function prepareToutiaoHtml(html,platform='toutiao') {
       pre.replaceWith(p)
     }
   }
-  return article.innerHTML
+  const prepared=article.innerHTML
+  // A newly frozen page can still run a synchronous injection while
+  // the editor's startup and upload timers have stopped completely.
+  if(info&&checkTimers)return new Promise(resolve=>setTimeout(()=>resolve(prepared),0))
+  return prepared
 }

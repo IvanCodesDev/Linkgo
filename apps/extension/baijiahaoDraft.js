@@ -1,7 +1,7 @@
-import {withDraftTab} from './draftTabs.js'
+import {draftScript,withDraftTab} from './draftTabs.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
 import {imageData} from './imageData.js'
-import {uploadCache,verifyDraftAccount} from './uploadCache.js'
+import {checkedArticleUploads,imageDigest,uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {draftLink} from './draftLinks.mjs'
 
 const editor='https://baijiahao.baidu.com/builder/rc/edit?type=news'
@@ -12,7 +12,7 @@ async function openEditors(){
   const tabs=await chrome.tabs.query({url:'https://baijiahao.baidu.com/builder/rc/edit*'})
   const editors=new Map()
   for(const tab of tabs){
-    if(!tab.url||tab.discarded||tab.pendingUrl||Boolean(tab.incognito)!==Boolean(chrome.extension?.inIncognitoContext))continue
+    if(!tab.url||tab.discarded||tab.frozen||tab.pendingUrl||Boolean(tab.incognito)!==Boolean(chrome.extension?.inIncognitoContext))continue
     try{
       const {id}=draftLink('baijiahao',tab.url)
       if(tab.active||!editors.has(id))editors.set(id,tab)
@@ -191,13 +191,13 @@ async function recentDrafts(title){
     }
   }
   const inspect=async(tab,visited)=>{
-    const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:draftCards,args:[title,visited]})
+    const [frame]=await draftScript({target:{tabId:tab.id},func:draftCards,args:[title,visited]},6000,'百家号草稿列表未响应')
     return frame?.result
   }
   const tabs=await chrome.tabs.query({url:home+'builder/*'})
   let listLink
   for(const tab of tabs){
-    if(!tab.url?.startsWith(home+'builder/')||tab.pendingUrl||tab.discarded||
+    if(!tab.url?.startsWith(home+'builder/')||tab.pendingUrl||tab.discarded||tab.frozen||
       tab.url.startsWith(home+'builder/rc/edit')||tab.url.includes('/preview/')||
       Boolean(tab.incognito)!==Boolean(chrome.extension?.inIncognitoContext))continue
     const found=await inspect(tab,null).catch(()=>null)
@@ -214,7 +214,10 @@ async function recentDrafts(title){
       if(page.pendingUrl||!page.url||page.url==='about:blank')continue
       if(/\/login\b|^https:\/\/passport\.baidu\.com\//.test(page.url))throw Error(login)
       if(!page.url.startsWith(home)||page.active)return
-      const found=await inspect(tab,visited).catch(()=>null)
+      const found=await inspect(tab,visited).catch(error=>{
+        if(error.pageTimeout)throw error
+        return null
+      })
       if(!found||found.loading)continue
       inspected=true
       if(found.login){
@@ -252,6 +255,8 @@ export async function baijiahaoPage(action, payload) {
   try {
     if(location.origin!=='https://baijiahao.baidu.com'||location.pathname!=='/builder/rc/edit')throw new Error('百家号编辑器未就绪')
     if(action==='verify'){
+      const hidden='[hidden],[aria-hidden=true],script,style'
+      const visible=el=>!el.closest?.(hidden)&&(!el.checkVisibility||el.checkVisibility({visibilityProperty:true}))
       const params=new URLSearchParams(location.search)
       if(params.getAll('type').length!==1||params.get('type')!=='news'||!payload.id||
         params.getAll('article_id').length!==1||params.get('article_id')!==payload.id)throw new Error('百家号未打开指定稿件')
@@ -264,14 +269,15 @@ export async function baijiahaoPage(action, payload) {
       for(const doc of documents){
         for(const frame of doc.querySelectorAll('iframe')){
           const child=frame.contentDocument
-          if(child?.body && !documents.includes(child))documents.push(child)
+          if(child?.body&&visible(frame)&&!documents.includes(child))documents.push(child)
         }
         for(const host of doc.querySelectorAll('*')){
-          if(host.shadowRoot&&!documents.includes(host.shadowRoot))documents.push(host.shadowRoot)
+          if(host.shadowRoot&&visible(host)&&!documents.includes(host.shadowRoot))documents.push(host.shadowRoot)
         }
       }
       const titles=documents.flatMap(doc=>[...doc.querySelectorAll('[data-testid="news-title-input"],[data-testid="news-title-input"] :is(p,span,[role=textbox]),[contenteditable],input,textarea,[role=textbox],[data-placeholder*="标题"],[class*="title" i] :is(p,span)')])
-      const title=titles.find(el=>[el.value,el.innerText,el.textContent].some(value=>norm(value)===norm(payload.title)))
+      const title=titles.find(el=>visible(el)&&!el.matches?.('[type=hidden],[type=search],[role=searchbox],[placeholder*="搜索"]')&&
+        [el.value,el.innerText,el.textContent].some(value=>norm(value)===norm(payload.title)))
       if(!title){
         const field=titles.find(el=>el.matches('[data-testid="news-title-input"],[placeholder*="标题"],[aria-label*="标题"]'))
         if(!field&&document.hidden)return {ready:false,loading:true,hiddenTitle:true,pending:'后台未加载标题栏，请在百家号打开原稿后再核对'}
@@ -301,7 +307,8 @@ export async function baijiahaoPage(action, payload) {
         walk(root)
         return offsets.join(',')
       }
-      const expectedPositions=payload.strict?positions(template.content):''
+      const checkPositions=payload.strict||payload.checkPhotos
+      const expectedPositions=checkPositions?positions(template.content):''
       let started=false,formatWarning='',best=-1,different=false
       let shared=-1,detail=''
       // Only compare article content. Keep the live editor intact, and use
@@ -309,14 +316,15 @@ export async function baijiahaoPage(action, payload) {
       function articleBody(live){
         const widgets='.cm-editor'
         const controls='button,[role=button],[role=toolbar],[role=status],.ProseMirror-widget,.code-toolbar'
-        if(!live.querySelector?.(controls+',p img,'+widgets))return live
+        if(!live.querySelector?.(controls+',p img,'+widgets+','+hidden))return live
         const copy=template.content.ownerDocument.importNode(live,true)
         // A native code block has a language picker and a CodeMirror 6
         // widget. A viewport can contain only part of a long program.
         const editors=live.querySelectorAll(widgets)
         for(const [i,widget] of copy.querySelectorAll(widgets).entries()){
-          const view=editors[i].querySelector('.cm-content')?.cmView
-          const doc=view?.view?.state?.doc??view?.rootView?.view?.state?.doc
+          const field=editors[i].querySelector('.cm-content')
+          const doc=field?.cmTile?.root?.view?.state?.doc??field?.cmView?.rootView?.view?.state?.doc??field?.cmView?.view?.state?.doc
+          if(!doc&&widget.querySelector('.cm-gap'))return null
           const lines=widget.querySelectorAll('.cm-content .cm-line')
           if(!doc&&!lines.length)continue
           const pre=copy.ownerDocument.createElement('pre')
@@ -328,6 +336,7 @@ export async function baijiahaoPage(action, payload) {
           const container=native?block:widget
           container.replaceWith(pre)
         }
+        for(const item of copy.querySelectorAll(hidden))item.remove()
         // Empty captions and the read-only image action are part of the
         // editor UI. Never discard authored captions or ordinary paragraphs.
         for(const img of copy.querySelectorAll('p img')){
@@ -346,8 +355,9 @@ export async function baijiahaoPage(action, payload) {
         return copy
       }
       for(const live of new Set(candidates)){
-        if(live===title||live.contains?.(title)||title.contains?.(live))continue
+        if(!visible(live)||live===title||live.contains?.(title)||title.contains?.(live))continue
         const body=articleBody(live)
+        if(!body)continue
         // The editor appends a joiner for the final caret. Never strip a
         // joiner within an emoji, authored text or a source code block.
         const raw=norm(body.textContent)
@@ -388,7 +398,7 @@ export async function baijiahaoPage(action, payload) {
           formatWarning='正文结构数量不符（'+saved.length+' / '+original.length+'）'
           continue
         }
-        if(payload.strict&&positions(body)!==expectedPositions){
+        if(checkPositions&&positions(body)!==expectedPositions){
           formatWarning='正文配图数量或位置不符（'+body.querySelectorAll('img').length+' / '+expectedImages+' 张）'
           continue
         }
@@ -405,9 +415,12 @@ export async function baijiahaoPage(action, payload) {
         if(payload.strict&&payload.existing&&!payload.checkOpenDraft)return {candidate:true}
         const images=[...live.querySelectorAll('img[src]')].filter(img=>{
           if(!payload.existing&&img.loading==='lazy')img.loading='eager'
-          return /^https:\/\//i.test(img.currentSrc||img.src)&&img.complete&&img.naturalWidth>0
+          return visible(img)&&!img.closest?.('button,[role=button],[role=toolbar],[role=status]')&&
+            /^https:\/\//i.test(img.currentSrc||img.src)&&img.complete&&img.naturalWidth>0
         })
-        if(images.length>=expectedImages)return {ready:true}
+        if(images.length===expectedImages)return payload.checkPhotos?
+          {ready:true,photos:images.map(img=>new URL(img.currentSrc||img.src).pathname)}:{ready:true}
+        if(images.length>expectedImages){formatWarning='正文配图数量不符（'+images.length+' / '+expectedImages+' 张）';continue}
         best=Math.max(best,images.length)
       }
       if(best>=0)return {ready:false,loading:true,pending:'正文图片已读到 '+best+'/'+expectedImages+' 张'}
@@ -418,30 +431,55 @@ export async function baijiahaoPage(action, payload) {
     }
     if(action!=='session'&&new URLSearchParams(location.search).has('article_id'))throw new Error('百家号当前页面已有稿件')
     async function request(path,options={}){
-      const response=await fetch(path,{credentials:'same-origin',signal:AbortSignal.timeout(45000),...options})
+      const response=await fetch(path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),...options})
       if(response.status===401||/\/login\b|passport\.baidu\.com/.test(response.url)){
         saving=false
         throw new Error('请先登录百家号后继续分发')
       }
       if(response.status===403)saving=false
-      if(!response.ok)throw new Error('百家号请求失败（HTTP '+response.status+'）')
+      if(response.headers?.has?.('retry-after'))throw Error('百家号暂时限制请求，请稍后再试')
+      if(response.headers?.has?.('content-range'))throw Error('百家号未返回完整结果')
+      if(!response.ok||response.status===206)throw new Error('百家号请求失败（HTTP '+response.status+'）')
       const raw=(await response.text()).trim().replace(/^bjhdraft\(([\s\S]*)\);?$/,'$1')
-      const result=JSON.parse(raw.replace(/("article_id"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
+      const result=JSON.parse(raw,(key,value,context)=>{
+        if((key==='article_id'||key==='userid')&&typeof value==='number')
+          return Number.isSafeInteger(value)?String(value):context?.source
+        return value
+      })
+      const issued=saving&&result.ret?.article_id!=null
       if(/未登录|请先登录|登录失效/.test(result.errmsg||'')){
+        if(issued)throw Error('百家号返回的草稿编号与登录状态冲突')
         saving=false
         throw new Error('请先登录百家号后继续分发')
       }
-      if(Number(result.errno||0)!==0||result.errmsg!=='success'){
+      if(result.error||result.errors?.length||result.success===false||result.success==='false')
+        throw Error('百家号返回的操作状态不一致')
+      if(result.errno!==undefined&&result.errno!==0&&result.errno!=='0'||result.errmsg!=='success'){
+        if(issued)throw Error('百家号返回的草稿编号与保存状态冲突')
         saving=false
         throw new Error('百家号返回：'+String(result.errmsg||result.errno||'请求失败').slice(0,120))
       }
       return result
     }
     if(action==='session'){
+      if(payload?.title){
+        const field=[...document.querySelectorAll('input[maxlength],textarea[maxlength]')].find(el=>{
+          const label=[el.placeholder,el.getAttribute('aria-label'),el.dataset.testid].join(' ')
+          return /标题|news-title-input/.test(label)&&!/副标题|搜索|查找|简介|摘要/.test(label)&&
+            !el.disabled&&!el.readOnly&&!el.closest('[hidden],[aria-hidden=true],[inert]')&&el.getClientRects().length
+        })
+        if(field?.maxLength>0&&payload.title.length>field.maxLength)throw Error('百家号标题超过编辑器长度限制（'+field.maxLength+' 个字符）')
+      }
       const info=await request('/builder/app/appinfo')
-      if(!info.data?.user?.userid)throw new Error('百家号未确认创作者身份')
+      const uid=info.data?.user?.userid
+      if(typeof uid!=='string'||!/^[1-9]\d{0,24}$/.test(uid))throw new Error('百家号未确认创作者身份')
       if(!payload?.readOnly&&!window.__BJH__INIT__AUTH__)throw new Error('百家号已登录，但写作页没有提供草稿保存凭据')
       return {ready:true,account:String(info.data.user.userid)}
+    }
+    if(action==='slots'){
+      const doc=document.createElement('template')
+      doc.innerHTML=payload.html
+      return {slots:Array.from(doc.content.querySelectorAll('img'),img=>img.getAttribute('src'))}
     }
     if(action==='upload'){
       if(!payload.data.startsWith('data:image/'))throw new Error('百家号图片格式无效')
@@ -450,7 +488,7 @@ export async function baijiahaoPage(action, payload) {
       form.append('media',blob,'article.'+blob.type.split('/')[1].split('+')[0])
       for(const [k,v] of Object.entries({type:'image',app_id:'1589639493090963',is_waterlog:'0',save_material:'1',no_compress:'0',article_type:'news'}))form.append(k,v)
       const uploaded=await request('/pcui/picture/uploadproxy',{method:'POST',body:form})
-      if(!/^https:\/\//.test(uploaded.ret?.https_url||''))throw new Error('百家号未返回已上传图片的地址')
+      if(typeof uploaded.ret?.https_url!=='string'||!/^https:\/\//.test(uploaded.ret.https_url))throw new Error('百家号未返回已上传图片的地址')
       return {url:uploaded.ret.https_url}
     }
     if(action!=='save'||!window.__BJH__INIT__AUTH__)throw new Error('百家号编辑器未就绪')
@@ -473,10 +511,13 @@ export async function baijiahaoPage(action, payload) {
     const form=new URLSearchParams({title:payload.title,content:doc.innerHTML,type:'news',len:String(doc.innerHTML.length),isBeautify:'false'})
     saving=true
     const result=await request('/pcui/article/save?callback=bjhdraft',{method:'POST',body:form,headers:{token:window.__BJH__INIT__AUTH__}})
-    const id=String(result.ret?.article_id||'')
-    if(!/^[1-9]\d{0,24}$/.test(id))throw new Error('未收到有效草稿编号')
+    const id=result.ret?.article_id
+    if(typeof id!=='string'||!/^[1-9]\d{0,24}$/.test(id))throw new Error('未收到有效草稿编号')
     return {id}
-  }catch(error){return {error:(saving?'百家号未确认保存，请先核对平台草稿箱。':'')+error.message}}
+  }catch(error){
+    const detail=error instanceof SyntaxError||error instanceof TypeError?'百家号未返回有效响应':error.message
+    return {error:(saving?'百家号未确认保存，请先核对平台草稿箱。':'')+detail}
+  }
 }
 
 export async function baijiahaoDraft(message,report,checkpoint){
@@ -490,11 +531,12 @@ export async function baijiahaoDraft(message,report,checkpoint){
       let writerReached=false
       for(let i=0;i<100;i++){
         const page=await chrome.tabs.get(tab.id)
+        if(page.pendingUrl){await new Promise(resolve=>setTimeout(resolve,300));continue}
         if(page.url && /\/login\b|^https:\/\/passport\.baidu\.com\//.test(page.url))throw new Error(login)
         if(page.status==='complete' && page.url?.startsWith('https://baijiahao.baidu.com/') && !page.url.startsWith(editor.split('?')[0])){
-          const [gate]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>
+          const [gate]=await draftScript({target:{tabId:tab.id},func:()=>
             [...document.querySelectorAll('a,button')].some(el=>el.getClientRects().length && /^(登录|立即登录|去登录)$/.test(el.textContent.trim()))
-          })
+          },5000,'百家号写作页未响应')
           throw new Error(gate?.result?login:'百家号没有进入图文编辑器，请确认创作权限')
         }
         if(page.url && new URL(page.url).origin===new URL(editor).origin && new URL(page.url).pathname==='/builder/rc/edit'){
@@ -502,20 +544,25 @@ export async function baijiahaoDraft(message,report,checkpoint){
           // Third-party resources can keep the tab loading after the writer
           // itself is interactive. Wait on its document, not the load event.
           if(page.status!=='complete'){
-            const probe=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>location.pathname==='/builder/rc/edit' && document.readyState!=='loading'}).catch(()=>[])
+            const probe=await draftScript({target:{tabId:tab.id},func:()=>location.pathname==='/builder/rc/edit' && document.readyState!=='loading'},
+              5000,'百家号写作页未响应').catch(error=>{if(error.pageTimeout)throw error;return []})
             if(!probe[0]?.result){await new Promise(resolve=>setTimeout(resolve,300));continue}
           }
           const run=async(action,payload={})=>{
             if(action==='layout'){
-              const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:prepareToutiaoHtml,args:[payload.html,'baijiahao']})
+              const [frame]=await draftScript({target:{tabId:tab.id},func:prepareToutiaoHtml,args:[payload.html,'baijiahao']},
+                15000,'百家号正文转换未响应')
               if(!frame?.result)throw new Error('无法准备百家号正文')
               return frame.result
             }
-            const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:baijiahaoPage,args:[action,payload]})
+            const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',func:baijiahaoPage,args:[action,payload]},
+              action==='verify'||action==='slots'?15000:60000,action==='save'?uncertain:'百家号编辑器未响应')
             if(!frame?.result||frame.result.error)throw new Error(frame?.result?.error||(action==='save'?uncertain:'百家号编辑器未响应'))
             return frame.result
           }
-          if(new URL(page.url).searchParams.get('article_id')!==new URL(url).searchParams.get('article_id'))throw new Error('百家号未打开指定稿件')
+          const actual=new URL(page.url)
+          if(actual.username||actual.password||actual.searchParams.getAll('article_id').length>1||
+            actual.searchParams.get('article_id')!==new URL(url).searchParams.get('article_id'))throw new Error('百家号未打开指定稿件')
           return work(run)
         }
         await new Promise(resolve=>setTimeout(resolve,300))
@@ -539,20 +586,22 @@ export async function baijiahaoDraft(message,report,checkpoint){
   const address=id=>editor+'&article_id='+id
   const receiptFor=id=>({url:address(id),...(numbered?{numbered:true}:{})})
   const original=html
+  let mediaDigest=message.mediaDigest
+  const proof=paths=>imageDigest(JSON.stringify(paths))
   async function readBack(id,existing,strict=false,compare=false){
     // Some hidden editors never mount their title. Only restart a read
     // that has never seen the field. Preserve a slow upload or mismatch.
     const canReopen=(!existing||!strict)&&!compare&&!message.openOnly&&!message.waitForCandidate
     try{return await inspectEditor(id,existing,strict,compare,canReopen)}
     catch(error){
-      if(!canReopen||!error.hiddenTitle)throw error
+      if(!canReopen||!error.hiddenTitle&&!error.pageTimeout)throw error
       report(97,'重新读取百家号原草稿')
       return inspectEditor(id,undefined,strict,false,false)
     }
   }
   async function inspectEditor(id,existing,strict,compare,canReopen){
     return inEditor(address(id),async run=>{
-      if(message.verifyOnly||strict||!canReopen)await verifyDraftAccount('baijiahao',message.taskId,async()=>{
+      await verifyDraftAccount('baijiahao',message.taskId,async()=>{
         try{return (await run('session',{readOnly:true})).account}
         catch(error){
           // Only retry a transient failure of the read-only identity GET.
@@ -568,7 +617,11 @@ export async function baijiahaoDraft(message,report,checkpoint){
       const limit=strict&&existing&&!checkOpenDraft?1:compare?30:85
       let different=0,loading=false,stable=0,formatMismatch=false
       for(let i=0;i<limit;i++){
-        const result=await run('verify',{id,title,html:expected,strict,existing:!!existing,checkOpenDraft})
+        const result=await run('verify',{id,title,html:expected,strict,existing:!!existing,checkOpenDraft,checkPhotos:!!mediaDigest})
+        if(result.ready&&mediaDigest&&(!Array.isArray(result.photos)||await proof(result.photos)!==mediaDigest)){
+          if(compare)return false
+          throw Object.assign(Error('正文图片或图片顺序与原稿不符'),{formatMismatch:true})
+        }
         if(result.ready||strict&&existing&&!checkOpenDraft&&result.candidate)return true
         if(!result.hiddenTitle)canReopen=false
         if(canReopen&&i>=29)throw Object.assign(Error(result.pending),{hiddenTitle:true})
@@ -655,17 +708,24 @@ export async function baijiahaoDraft(message,report,checkpoint){
   }
   async function write(run){
     report(34,'检查百家号登录状态')
-    const {account}=await run('session')
+    const {account}=await run('session',{title})
     if(numbered)html=await run('layout',{html})
     // Only upload assets referenced by the body, including on older workbench clients.
-    const assets=[],images=(message.images||[]).filter(img=>html.includes('src="'+img.marker+'"'))
-    const cache=await uploadCache('baijiahao',message.taskId,account)
+    const slots=message.images?.length&&/<img\b/i.test(html)?(await run('slots',{html})).slots:[]
+    const used=new Set(slots)
+    const assets=[],images=(message.images||[]).filter(img=>used.has(img.marker))
+    const cache=await uploadCache('baijiahao',message.taskId,account,false,{deferWrites:true})
+    const upload=checkedArticleUploads(cache,'百家号',images.length,(_,url)=>url.pathname)
+    async function confirmBatch(){
+      if(account&&(await run('session',{title})).account!==account)throw new Error('百家号账号已切换，请确认后重试')
+      await cache.flush()
+    }
     for(const [i,img] of images.entries()){
       report(40+Math.floor(45*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       const label='百家号第 '+(i+1)+'/'+images.length+' 张'+(img.formula?'公式图':'图片')
       try{
         const data=await imageData(img.source,img.formula?{minSide:160,formulaWidth:1000,maxSide:3000}:{portable:true})
-        const uploaded=await cache.use(data,async()=>{
+        const uploaded=await upload(data,i+1,async()=>{
           try{return await run('upload',{data})}
           catch(error){
             if(!/图片宽高|图片尺寸/.test(error.message))throw error
@@ -677,11 +737,17 @@ export async function baijiahaoDraft(message,report,checkpoint){
         })
         assets.push([img.marker,uploaded.url])
       }catch(error){
-        if(/登录/.test(error.message))throw error
+        if(/登录|未响应|限制请求/.test(error.message))throw error
+        await confirmBatch()
+        if(error.message.startsWith('百家号第 '))throw error
         throw new Error(label+'上传失败。'+error.message)
       }
     }
-    if(account&&(await run('session')).account!==account)throw new Error('百家号账号已切换，请确认后重试')
+    await confirmBatch()
+    const urls=new Map(assets)
+    if(slots.some(marker=>!urls.has(marker)))throw Error('百家号正文图片缺少上传回执')
+    mediaDigest=slots.length?await proof(slots.map(marker=>new URL(urls.get(marker)).pathname)):undefined
+    await checkpoint?.beforeSave?.(mediaDigest)
     report(90,'保存百家号草稿')
     let saved
     try{saved=await run('save',{title,html,assets})}
@@ -696,6 +762,7 @@ export async function baijiahaoDraft(message,report,checkpoint){
     id=await inEditor(editor,write)
   }catch(error){
     if(error.message.startsWith(uncertain)){
+      if(error.message.includes('暂时限制请求'))throw Object.assign(error,{needsCheck:true})
       try{return await locateDraft(error.message)}
       catch(lookupError){throw Object.assign(lookupError,{needsCheck:true})}
     }

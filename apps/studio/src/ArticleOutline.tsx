@@ -5,12 +5,16 @@ import hljs from 'highlight.js/lib/core'
 const selector='h1,h2,h3,h4,h5,h6'
 type Entry={id:string,title:string,level:number}
 
-export function useOutlinedBody(source:string,prefix:string){
+export function useOutlinedBody(source:string,prefix:string,pictures?:ReadonlyMap<string,string>){
   const html=useFormulaPreview(source)
   const body=useRef<HTMLDivElement>(null)
   const content=useMemo(()=>{
     const template=document.createElement('template')
     template.innerHTML=html
+    if(pictures?.size)for(const image of template.content.querySelectorAll('img[src]')){
+      const path=pictures.get(image.getAttribute('src')!)
+      if(path)image.setAttribute('src',path)
+    }
     // Imported code sometimes has no language tag. Highlight the preview
     // only, leaving the source and the actual distribution payload intact.
     let budget=40000
@@ -29,7 +33,7 @@ export function useOutlinedBody(source:string,prefix:string){
       return {id:node.id,title:label.textContent.trim()||'未命名小节',level:Number(node.tagName.slice(1))}
     })
     return {headings,markup:{__html:template.innerHTML}}
-  },[html,prefix])
+  },[html,prefix,pictures])
   return {body,...content}
 }
 

@@ -1,6 +1,6 @@
 import {withDraftTab} from './draftTabs.js'
 import {imageData,insertMarkdownImage} from './imageData.js'
-import {imageDigest} from './uploadCache.js'
+import {articleImageBatch,imageDigest} from './uploadCache.js'
 
 const editor='https://editor.csdn.net/md/'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -11,6 +11,22 @@ export async function csdnEditor(action,payload){
   if(location.origin!=='https://editor.csdn.net'||!/^\/md\/?$/.test(location.pathname))return {error:'请登录 CSDN'}
   const base='https://bizapi.csdn.net/blog-console-api/v3/'
   const uncertain='CSDN 未确认保存，请核对草稿箱'
+  // The editor client can expose an old data object alongside an HTTP or
+  // application error. Never use such an object as a receipt or readback.
+  const header=(res,name)=>{
+    const headers=res?.headers
+    if(typeof headers?.get==='function')return headers.get(name)!=null
+    return Object.keys(headers||{}).some(key=>key.toLowerCase()===name)
+  }
+  const backoff=res=>[429,'429'].includes(res?.status)||header(res,'retry-after')
+  const complete=res=>res?.ok!==false&&!backoff(res)&&!header(res,'content-range')&&
+    [undefined,200,'200',201,'201'].includes(res?.status)
+  const valid=body=>body&&body.success!==false&&[undefined,200,'200',0,'0'].includes(body.code)
+  const articleId=data=>{
+    const precise=value=>(typeof value==='string'||Number.isSafeInteger(value))&&/^[1-9]\d{0,24}$/.test(value)
+    const ids=[data?.id,data?.article_id].filter(value=>value!=null)
+    return ids.length&&ids.every(value=>precise(value)&&String(value)===String(ids[0]))?String(ids[0]):''
+  }
   try{
     if(action==='upload'){
       const data=payload.data
@@ -20,7 +36,8 @@ export async function csdnEditor(action,payload){
       const file=new File([blob],'linkgo-'+payload.index+'.'+ext,{type:blob.type})
       const [response]=await window.csdn.upload.uploadImg({appName:'direct_blog',file,imageTemplate:''})
       const src=response?.data?.data?.imageUrl
-      if(!src||!/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(src))return {error:'CSDN 未确认第 '+payload.index+' 张图片上传'}
+      if(!complete(response)||!valid(response?.data)||typeof src!=='string'||!/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(src))
+        return {error:'CSDN 未确认第 '+payload.index+' 张图片上传'}
       return {url:src}
     }
     // The Markdown bundle exposes its request client through this module.
@@ -41,11 +58,13 @@ export async function csdnEditor(action,payload){
     }
     if(action==='verify'&&/^[1-9]\d+$/.test(payload.id)){
       const res=await client.request({method:'GET',url:base+'editor/getArticle',withCredentials:true,params:{id:payload.id,model_type:''}})
+      if(backoff(res)||[429,'429'].includes(res?.body?.code))return {error:'CSDN 暂时限制读取，请稍后核对草稿箱'}
+      if(!complete(res)||!valid(res?.body))return {error:'CSDN 写作服务未就绪'}
       const saved=res?.body?.data
       const clean=s=>String(s??'').replace(/\r\n?/g,'\n').trimEnd()
       const compact=value=>String(value??'').trim().replace(/\s+/g,' ')
       const mismatch=payload.excerpt&&compact(saved?.description)!==compact(payload.excerpt)
-      if(!saved||String(saved.article_id??saved.id)!==payload.id||saved.title!==payload.title||
+      if(!saved||articleId(saved)!==payload.id||saved.title!==payload.title||
         typeof saved.markdowncontent!=='string')return {verified:false}
       const body=clean(saved.markdowncontent)
       let verified=body===clean(payload.markdown)
@@ -63,10 +82,13 @@ export async function csdnEditor(action,payload){
       readType:'public',type:'original',tags:'',categories:'',cover_images:[],cover_type:0
     }},false)
     const body=res?.body
-    const id=String(body?.data?.id??'')
-    if(body?.code===401)return {error:'请登录 CSDN'}
-    if(body?.code&&body.code!==200)return {error:'CSDN 拒绝保存草稿：'+String(body.message||body.msg||body.code).slice(0,100)}
-    return /^[1-9]\d+$/.test(id)?{id}:{error:uncertain}
+    const id=articleId(body?.data)
+    if(complete(res)&&valid(body)&&body.data?.id!=null&&id)return {id}
+    if(body?.data?.id!=null||body?.data?.article_id!=null||backoff(res)||header(res,'content-range'))return {error:uncertain}
+    if([401,'401'].includes(body?.code)&&(complete(res)||[401,'401'].includes(res?.status)))return {error:'请登录 CSDN'}
+    if(complete(res)&&(typeof body?.code==='string'||Number.isInteger(body?.code))&&/^4\d\d$/.test(body.code))
+      return {error:'CSDN 拒绝保存草稿：'+String(body.message||body.msg||body.code).slice(0,100)}
+    return {error:uncertain}
   }catch{
     return {error:action==='save'?uncertain:action==='upload'?'CSDN 第 '+payload.index+' 张图片上传失败':'CSDN 写作服务未就绪'}
   }
@@ -83,12 +105,18 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
   if(saved?.bodyDigest!==undefined&&!/^[a-f0-9]{64}$/.test(saved.bodyDigest))
     throw Error('CSDN 原稿校验记录不完整，请核对草稿箱')
   return withDraftTab(editor,async tab=>{
-    async function run(action,payload){
-      const [frame]=await chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:csdnEditor,args:[action,payload]})
-        .catch(()=>[])
-      const result=frame?.result
-      if(!result||result.error)throw new Error(result?.error||(action==='save'?'CSDN 未确认保存，请核对草稿箱':'CSDN 写作服务未就绪'))
-      return result
+    async function run(action,payload,timeout=25000){
+      let timer
+      try{
+        const [frame]=await Promise.race([
+          chrome.scripting.executeScript({target:{tabId:tab.id},world:'MAIN',func:csdnEditor,args:[action,payload]}).catch(()=>[]),
+          new Promise(resolve=>{timer=setTimeout(()=>resolve([]),timeout)})
+        ])
+        const result=frame?.result
+        if(!result||result.error)throw new Error(result?.error||(action==='save'?'CSDN 未确认保存，请核对草稿箱':
+          action==='upload'?'CSDN 未确认第 '+payload.index+' 张图片上传':'CSDN 写作服务未就绪'))
+        return result
+      }finally{clearTimeout(timer)}
     }
     report(35,'连接 CSDN 写作服务')
     const embedded=saved?.bodyDigest?[]:images.filter(({marker})=>markdown.includes(marker)||html.includes(marker))
@@ -96,19 +124,28 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
       saved.urls.some(url=>typeof url!=='string'||!/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(url))))
       throw Error('CSDN 原稿图片记录不完整，请核对草稿箱')
     let ready=false
-    for(let i=0;i<80;i++){
+    const until=Date.now()+24000
+    for(let i=0;i<80&&Date.now()<until;i++){
       await sleep(300)
       const page=await chrome.tabs.get(tab.id)
       if(page.pendingUrl||!page.url||page.url==='about:blank')continue
       if(!page.url.startsWith('https://editor.csdn.net/'))throw new Error('请登录 CSDN')
-      try{await run('ready',{title,upload:!!embedded.length&&!saved});ready=true;break}
+      try{await run('ready',{title,upload:!!embedded.length&&!saved},2500);ready=true;break}
       catch(error){if(error.message!=='CSDN 写作服务未就绪')throw error}
     }
     if(!ready)throw new Error('CSDN 写作服务未就绪')
+    const assets=articleImageBatch('CSDN ',embedded.length)
     for(const [i,{marker,source}] of embedded.entries()){
       report(40+Math.floor(40*i/embedded.length),'处理图片 '+(i+1)+'/'+embedded.length)
-      const url=saved?.urls?.[i]??(/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(source)?source:
-        (await run('upload',{index:i+1,data:await imageData(source)})).url)
+      let url=saved?.urls?.[i]
+      if(!url&&/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(source))url=source
+      if(!url){
+        const data=await imageData(source)
+        const digest=await imageDigest(data)
+        const asset=assets.get(digest)??await run('upload',{index:i+1,data})
+        assets.record(digest,asset,i+1)
+        url=asset.url
+      }
       // Old receipts predate Markdown escaping. Reconstruct their exact
       // submitted body when verifying, without changing the HTML or URL.
       markdown=saved?markdown.replaceAll(marker,()=>url):insertMarkdownImage(markdown,marker,url)
@@ -128,7 +165,7 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
       // The editor client can briefly disappear while the tab reloads.
       // Spend the existing read budget on the pinned ID, never replay save.
       let check
-      try{check=await run('verify',proof)}
+      try{check=await run('verify',proof,5000)}
       catch(error){
         if(error.message!=='CSDN 写作服务未就绪')throw error
         if(i===5)throw Error('CSDN 已返回编号，读取草稿超时，请核对草稿箱')
@@ -142,15 +179,9 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
       if(!saved&&excerpt){
         report(98,'复核 CSDN 文章简介')
         await sleep(1200)
-        let timer
-        try{
-          const next=await Promise.race([
-            run('verify',proof).catch(()=>null),
-            new Promise(resolve=>{timer=setTimeout(()=>resolve(null),3000)})
-          ])
-          if(next&&!next.verified)throw Error('CSDN 复核时正文或标题不一致，请核对草稿箱')
-          if(next?.verified&&!next.excerptMismatch)return {url}
-        }finally{clearTimeout(timer)}
+        const next=await run('verify',proof,3000).catch(()=>null)
+        if(next&&!next.verified)throw Error('CSDN 复核时正文或标题不一致，请核对草稿箱')
+        if(next?.verified&&!next.excerptMismatch)return {url}
       }
       return {url,excerptMismatch:true}
     }

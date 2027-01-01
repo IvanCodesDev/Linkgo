@@ -89,6 +89,58 @@ test('Yuque lists private personal books only and checkpoints before uploading a
   assert.equal(calls.filter(p=>p==='/api/docs/123/content').length,1)
 })
 
+for(const mode of ['URL alias','same bytes','switch','switch during uploads','partial attachment','partial document','public','ID only public','wrong book']){
+  test('Yuque isolated private document / '+mode,async t=>{
+    const calls=[]
+    let uid=1
+    const doc=blankYuque()
+    const second='linkgoasset'+'b'.repeat(32)
+    const different='data:image/png;base64,iVBORw0KGgoB'
+    const html='<p>始</p><img><p>中</p><img><p>尾</p>'
+    setup(t,(path,p,options)=>{
+      calls.push(path)
+      if(path==='/api/mine')return {id:uid}
+      if(path==='/api/books')return [{id:11,name:'工作笔记',public:0,user_id:1}]
+      if(path==='/api/docs'){
+        if(mode==='partial document')return Response.json({data:doc},{status:206})
+        if(mode==='public')return {...doc,public:1}
+        if(mode==='ID only public'){doc.public=1;return {id:doc.id}}
+        if(mode==='wrong book')return {...doc,book_id:12}
+        return doc
+      }
+      if(path==='/api/docs/123')return doc
+      if(path==='/api/upload/attach'){
+        const n=calls.filter(row=>row===path).length
+        if(mode==='switch during uploads')uid=2
+        const url='https://cdn.nlark.com/picture'+(mode==='URL alias'?1:n)+'.png?signature='+n
+        if(mode==='partial attachment')return Response.json({data:{url}},{status:206})
+        return {url}
+      }
+      if(path==='/api/docs/convert'){
+        if(mode==='switch')uid=2
+        return {content:html}
+      }
+      if(path==='/api/docs/123/content'){
+        assert.equal(options.method,'PUT')
+        doc.body_asl_draft=p.body_asl
+        return {id:123}
+      }
+      if(path==='/api/catalog_nodes')return []
+      assert.fail(path)
+    })
+    const {account}=await yuqueFolders()
+    const article={...draft,html,destination:{id:'11',account},images:[{marker,source},{marker:second,source:mode==='same bytes'?source:different}],
+      markdown:'始\n\n![]('+marker+')\n\n中\n\n![]('+second+')\n\n尾'}
+    const run=()=>yuqueDraft(article,noop,noop)
+    if(mode==='same bytes')assert.equal((await run()).url,documentLink('yuque','123'))
+    else await assert.rejects(run(),/未确认保存/)
+    assert.equal(calls.filter(path=>path==='/api/docs').length,1)
+    assert.equal(calls.filter(path=>path==='/api/docs/123/content').length,mode==='same bytes'?1:0)
+    assert.equal(calls.filter(path=>path==='/api/upload/attach').length,
+      ['public','ID only public','wrong book','partial document'].includes(mode)?0:['switch during uploads','same bytes','partial attachment'].includes(mode)?1:2)
+  })
+}
+
 test('Yuque reads the logged-in dashboard during slow loading and retries only safe gateway failures',async t=>{
   let checks=0,reads=0
   setup(t,path=>{
@@ -586,6 +638,72 @@ test('Feishu replaces images in their own blocks and checks the page order acros
   await assert.rejects(feishuDraft({...article,verifyOnly:true,receiptId:id},noop,noop),/未确认/)
   assert.equal(created,1)
 })
+
+for(const mode of ['shuffled','swapped','duplicate relation','same node','same media','wrong location','partial page','partial media','delayed block','gateway']){
+  test('Feishu two separate images / '+mode,async t=>{
+    const id='NewDocument12345'
+    const doc={document_id:id,title:draft.title}
+    const calls=[],applied=new Map()
+    const next='linkgoasset'+'b'.repeat(32)
+    const keys=['first','last']
+    const image=(block_id,token)=>({block_type:27,block_id,image:{token}})
+    const converted={first_level_block_ids:keys,blocks:[image('last'),image('first')],
+      block_id_to_image_urls:[{block_id:'last',image_url:'https://linkgo.invalid/'+next+'.png'},
+        {block_id:'first',image_url:'https://linkgo.invalid/'+marker+'.png'}]}
+    if(mode==='swapped')converted.block_id_to_image_urls.reverse().forEach((entry,i)=>{entry.block_id=keys[1-i]})
+    const count=part=>calls.filter(p=>p.endsWith('/'+part)).length
+    setup(t,(path,p,options)=>{
+      calls.push(path)
+      if(path.endsWith('/user_info')){
+        if(mode==='gateway'&&count('user_info')===1)return new Response(null,{status:502})
+        return {open_id:'user_test'}
+      }
+      if(path.endsWith('/blocks/convert'))return converted
+      if(path.endsWith('/documents')){
+        if(mode==='partial page')return Response.json({code:0,data:{document:doc}},{status:206})
+        if(mode==='wrong location')return {document:{...doc,folder_token:'other_private'}}
+        return {document:doc}
+      }
+      if(path.endsWith('/descendant')){
+        const relations=keys.map(key=>({temporary_block_id:key,block_id:'node_'+key}))
+        if(mode==='same node')relations[1].block_id=relations[0].block_id
+        if(mode==='duplicate relation')relations.push({temporary_block_id:'first',block_id:'third_node'})
+        return {block_id_relations:relations}
+      }
+      if(path.endsWith('/upload_all')){
+        const result={file_token:mode==='same media'?'same_file':'file_'+p.get('parent_node')}
+        return mode==='partial media'?Response.json({code:0,data:result},{status:206}):result
+      }
+      if(options.method==='PATCH'){
+        applied.set(path.split('/').at(-1),p.replace_image.token)
+        return {}
+      }
+      if(path.endsWith('/'+id))return {document:doc}
+      if(path.endsWith('/blocks')){
+        const items=keys.map(key=>image('node_'+key,applied.get('node_'+key)))
+        if(mode==='delayed block'&&count('blocks')===1)items.pop()
+        return {items}
+      }
+      assert.fail(path)
+    })
+    const account=await imageDigest('feishu:user_test')
+    const message={...draft,access:'fake',destination:{id:'folder1',account},
+      markdown:'![]('+marker+')\n\n![]('+next+')',images:[{marker,source},{marker:next,source:'data:image/png;base64,iVBORw0KGgoB'}]}
+    const run=()=>feishuDraft(message,noop,noop)
+    if(['shuffled','delayed block','gateway'].includes(mode)){
+      assert.equal((await run()).url,documentLink('feishu',id))
+      assert.equal(applied.size,2)
+      assert.equal(count('upload_all'),2)
+      assert.equal(count('descendant'),1)
+      assert.equal(count('documents'),1)
+    }else{
+      await assert.rejects(run(),/图片|未确认保存/)
+      assert.equal(applied.size,mode==='same media'?1:0)
+      assert.equal(count('upload_all'),mode==='partial media'?1:mode==='same media'?2:0)
+      assert.equal(count('documents'),mode==='swapped'?0:1)
+    }
+  })
+}
 
 test('Feishu local OAuth binds callback to browser and origin, shares one refresh, and disconnects',async()=>{
   const host='127.0.0.1:5176',origin='http://'+host

@@ -53,7 +53,7 @@ function ReceiptMonitor({task,platform,restore}:{task:LocalTask|TaskSummary,plat
         read=waiting?signal=>syncWaitingCto(task,signal):detachedReceiptReader(task,platform)
       }
       return read(signal)
-    },value=>restore(current=>updateProgress(current,platform,value)),waiting?0:650)
+    },value=>restore(current=>updateProgress(current,platform,value)),waiting?0:650,platform)
     return ()=>{
       stop()
       restore(current=>updateProgress(current,platform))

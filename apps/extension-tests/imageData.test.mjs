@@ -1,6 +1,40 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {imageData} from '../extension/imageData.js'
+import {imageData,expandTaskPictures} from '../extension/imageData.js'
+import {createHash} from 'node:crypto'
+
+test('task image keys can only resolve complete, byte-identical local files and never reach a writer',async t=>{
+  fixture(t,[])
+  const hash=createHash('sha256').update('image').digest('hex')
+  let reads=0,body='image',status=200
+  globalThis.caches={open:async name=>{
+    assert.equal(name,'linkgo-article-files-v1')
+    return {match:async key=>{
+      reads++
+      assert.equal(key,'https://linkgo.invalid/_linkgo/files/image/'+hash)
+      return new Response(body,{status,headers:{'Content-Type':'image/png'}})
+    }}
+  }}
+  t.after(()=>{delete globalThis.caches})
+  t.mock.method(globalThis,'fetch',()=>assert.fail('network fallback'))
+  const message={images:[{marker:'a',cachedHash:hash,source:''},{marker:'b',source:'unchanged'}]}
+  const [one,two]=await Promise.all([expandTaskPictures(message),expandTaskPictures(message)])
+  assert.equal(reads,1)
+  assert.equal(await one.images[0].source.text(),'image')
+  assert.equal(one.images[0].source,two.images[0].source)
+  assert.ok(!('cachedHash' in one.images[0]))
+  assert.equal(one.images[1].source,'unchanged')
+  assert.equal(message.images[0].source,'')
+  body='wrong'
+  await assert.rejects(expandTaskPictures(message),/已损坏/)
+  body='image'
+  status=206
+  await assert.rejects(expandTaskPictures(message),/已损坏/)
+  for(const cachedHash of ['../file','https://example.com/'+hash,hash+'0',null]){
+    await assert.rejects(expandTaskPictures({images:[{cachedHash,source:''}]}),/引用无效/)
+  }
+  assert.equal(reads,3)
+})
 
 function fixture(t,sizes){
   const frames=[],closed=[]

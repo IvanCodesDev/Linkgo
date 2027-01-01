@@ -12,7 +12,7 @@
   <main>
     <nav aria-label="面包屑"><a href="../../">LinkGo 首页</a> / <a href="../">使用文档</a></nav>
     <h1>Notion 使用指南</h1>
-    <p>LinkGo <span data-extension-version>1.1.1 Beta</span> · 先在使用 Notion 的浏览器中<a href="../../install/">安装扩展</a>，再刷新笔记页面。从笔记开始写作或分发时，在 Notion 网页操作。要把文章存回 Notion，请看<a href="#notion-delivery">分发到 Notion</a>。</p>
+    <p>LinkGo <span data-extension-version>1.2.0 Beta</span> · 先在使用 Notion 的浏览器中<a href="../../install/">安装扩展</a>，再刷新笔记页面。从笔记开始写作或分发时，在 Notion 网页操作。要把文章存回 Notion，请看<a href="#notion-delivery">分发到 Notion</a>。</p>
     <h2 id="notion">从 Notion 网页导入</h2>
     <p>打开笔记，点页面右上角的 LinkGo，选择「发送到文章编辑器」。在「内容确认」页通过大纲跳到末节，核对正文和配图，再点「继续编辑」。</p>
     <figure class="guide-shot">
@@ -140,6 +140,7 @@
       </li>
     </ol>
     <h2 id="limits">格式限制与连接失效</h2>
+    <p><strong>长文保存待确认</strong>　长文会分批写入。遇到中断时，先打开所选位置的新页面，检查标题、配图和末段，再回到任务里核对结果。如果页面编号或保存位置不符，LinkGo 会停止追加内容。请先检查新页面，避免重复新建。</p>
     <p><strong>排版和图片</strong>　公式、代码和表格会转换成 Notion 原生内容。四至六级标题会变成加粗段落，表格里的图片会移到表格下方。封面单独上传，文章简介不写入正文。单张图片和封面各自不能超过 5 MB。</p>
     <p><strong>连接失效时</strong>　令牌仅保存在本次浏览器会话中。重启浏览器或重新加载扩展后，请重新连接。令牌创建后只能查看一次，请妥善保管，不要粘贴到文章正文里。若没有创建入口，请联系工作区所有者检查连接设置，详见 <a href="https://developers.notion.com/guides/notion-api/quick-start" target="_blank" rel="noopener noreferrer">Notion 官方令牌指南</a>。</p>
   </main>
