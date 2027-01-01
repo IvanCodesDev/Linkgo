@@ -1,4 +1,4 @@
-import {draftDocumentReady,draftScript,editTab,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,editTab,withUploadTab} from './draftTabs.js'
 import {draftLink,mediaEditor,mediaManagement,sohuWriter,neteaseWriter} from './draftLinks.mjs'
 import {mediaPage} from './mediaPage.js'
 import {imageData} from './imageData.js'
@@ -21,7 +21,7 @@ function visit(message,url,read,work){
   const {name,writer}=channels[platform]
   const origin=new URL(writer).origin
   const expected=parseLink(platform,url)
-  return withDraftTab(url,async(tab,reveal)=>{
+  return withUploadTab(url,async(tab,transfers,reveal)=>{
     async function call(action,fields={}){
       const current=await chrome.tabs.get(tab.id)
       if(current.pendingUrl||current.url==='about:blank'||!current.url&&current.status!=='complete')return {waiting:true}
@@ -83,7 +83,11 @@ function visit(message,url,read,work){
       }
       throw Error(name+(last||'编辑器未就绪'))
     }
-    try{return await work({tab,reveal,call,until})}
+    const transferImages=(account,total,report)=>transfers(account,total,report,async next=>{
+      tab=next
+      return (await until('account')).account
+    })
+    try{return await work({tab,reveal,call,until,transferImages})}
     catch(error){
       if(/frame .*showing error page/i.test(error.message))
         throw Error(name+'网页加载失败，请检查网络后重试')
@@ -180,19 +184,20 @@ export async function mediaDraft(message,report,checkpoint){
           digest=found.digest
         }else fromList=false
       }
-      if(!id&&!verifyOnly)await visit(message,writer,false,async({tab,until})=>{
+      if(!id&&!verifyOnly)await visit(message,writer,false,async({tab,until,transferImages})=>{
         const pictures=[]
-        let account
+        let account,upload
         if(sohu){
           account=(await until('account')).account
           cache=await uploadCache(platform,taskId,account)
-          const upload=checkedArticleUploads(cache,name,images.length,(asset,url)=>asset.fileId||url.pathname)
+          upload=checkedArticleUploads(cache,name,images.length,(asset,url)=>asset.fileId||url.pathname)
+          const transfer=transferImages(account,images.length,report)
           if(new Set(images.map(item=>item.marker)).size!==images.length)throw Error('搜狐号配图标记重复，请重新检查文章')
           for(const [index,image] of images.entries()){
             if(!image.marker||!html.includes(image.marker))throw Error('搜狐号未找到配图位置')
             report(38+Math.floor(index*42/images.length),'上传第 '+(index+1)+'/'+images.length+' 张图片')
             const source=await imageData(image.source,{portable:true,maxBytes:5*1024*1024})
-            const {url}=await upload(source,index+1,()=>until('upload',{source,index:index+1,account}))
+            const {url}=await upload(source,index+1,()=>transfer(index,()=>until('upload',{source,index:index+1,account})))
             pictures.push([image.marker,url])
           }
         }else{
@@ -205,6 +210,7 @@ export async function mediaDraft(message,report,checkpoint){
         digest=await proof(title,prepared.body)
         if(sohu){
           mediaDigest=await referenceProof(digest,prepared.references)
+          upload.assertFresh()
           await checkpoint.beforeSave?.(mediaDigest)
           report(85,'保存搜狐号草稿')
           attempted=true

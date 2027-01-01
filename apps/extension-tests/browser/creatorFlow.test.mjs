@@ -4,15 +4,20 @@ import {browserWriter} from './browserHarness.mjs'
 
 const title='长文图文核对'
 const href='https://example.org/guide?part=7'
-function composer(x,path,redirect){
+function composer(x,path,redirect,batch,previous){
   // A local stand-in for each native paste handler. The binary file itself
   // determines the picture ID. Do not use filenames or marker text as proof.
-  history.replaceState(null,'',x?path:'/creator-micro/content/post/article?type=new')
+  history.replaceState(null,'',x||previous?path:'/creator-micro/content/post/article?type=new')
   document.body.innerHTML='<main><textarea placeholder="'+(x?'Add a title':'请输入文章标题')+'"></textarea>'+
     '<div class="ProseMirror" contenteditable="true" aria-label="Article body"></div>'+
     (x?'<span role="status">Saved</span>':'<button id="save">暂存离开</button>')+
     '<button id="publish">发布</button></main>'
   const input=document.querySelector('textarea'),editor=document.querySelector('[contenteditable]')
+  if(batch)document.body.insertAdjacentHTML('afterbegin',batch)
+  if(previous){
+    input.value=previous.title
+    editor.innerHTML=previous.html
+  }
   const post=(path,data)=>fetch(path,{method:'POST',body:data}).then(r=>r.json())
   const save=async()=>{
     await post('/save',JSON.stringify({title:input.value,html:editor.innerHTML}))
@@ -41,7 +46,8 @@ function composer(x,path,redirect){
     if(!block)editor.append(photo)
     else if(x)block.after(photo)
     else block.before(photo)
-    if(x&&editor.querySelectorAll('figure').length===2)await save()
+    if(batch)await post('/partial',JSON.stringify({title:input.value,html:editor.innerHTML}))
+    if(x&&editor.querySelectorAll('figure').length===(batch?7:2))await save()
   })
 }
 
@@ -50,7 +56,10 @@ function site(platform,log,options){
   const path=x?list+'/edit/1777573524188812098':'/creator-micro/content/post/article?creation_id=local-287'
   const origin=x?'https://x.com':'https://creator.douyin.com'
   const entry=x?path:'/creator-micro/content/post/article?type=new'
-  const mount='('+composer.toString()+')('+x+',"'+path+'",'+!!options.redirect+')'
+  const profile=options.batch?(x?'<header><a data-testid="AppTabBar_Profile_Link" href="/author">Profile</a></header>':
+    '<header><a aria-label="个人主页" href="https://www.douyin.com/user/author">个人主页</a></header>'):''
+  const render=previous=>'('+composer.toString()+')(...'+JSON.stringify([x,path,!!options.redirect,profile,previous]).replaceAll('<','\\u003c')+')'
+  const mount=render()
   return {origin,pages:url=>{
     if(url.pathname===list&&url.searchParams.has('saved'))return '<main>草稿箱</main>'
     if(url.pathname===list)return '<main><button id="start">'+(x?'New article':'我要发文')+'</button></main>'+
@@ -62,8 +71,9 @@ function site(platform,log,options){
     if(url.pathname+url.search!==path)return
     log.reads++
     const draft=log.saves.at(-1)
+    if(!draft&&log.partial)return '<main></main><script>'+render(log.partial)+'</script>'
     if(!draft)return
-    return '<main><textarea placeholder="'+(x?'Add a title':'请输入文章标题')+'">'+draft.title+'</textarea>'+
+    return profile+'<main><textarea placeholder="'+(x?'Add a title':'请输入文章标题')+'">'+draft.title+'</textarea>'+
       '<div contenteditable="true" class="ProseMirror">'+draft.html+'</div>'+
       '<span role="status">Saved</span></main><script>'+
       (options.swap?'const [a,b]=document.querySelectorAll("img");const s=a.src;a.src=b.src;b.src=s;':'')+
@@ -76,11 +86,44 @@ function site(platform,log,options){
       log.uploads.push(index)
       return {json:{src:'/image-'+index+'.png'}}
     }else if(url.pathname==='/text')log.text.push(body.toString())
+    else if(url.pathname==='/partial')log.partial=JSON.parse(body)
     else if(url.pathname==='/save')log.saves.push(JSON.parse(body))
     else assert.fail('Unexpected action '+url.pathname)
     return {json:{ok:true}}
   }}
 }
+
+// The old editor freezes before the fifth upload is accepted on Douyin and
+// after autosave on X. The writer must tell these two states apart on reload.
+for(const platform of ['douyin','x'])test(platform+' / frozen fifth native picture resumes the same seven-picture draft',async t=>{
+  const log={starts:0,reads:0,text:[],uploads:[],saves:[]}
+  const base=site(platform,log,{batch:true})
+  let frozen
+  const app=await browserWriter(t,{...base,api:async request=>{
+    const path=request.url.pathname
+    if(!frozen&&(platform==='douyin'?path==='/picture'&&log.uploads.length===4:path==='/partial'&&log.uploads.length===5)){
+      if(platform==='x')base.api(request)
+      frozen=app.context.pages().find(page=>page.url().startsWith(base.origin+'/'))
+      const channel=await app.context.newCDPSession(frozen)
+      await channel.send('Page.setWebLifecycleState',{state:'frozen'})
+      return {stall:true}
+    }
+    if(frozen&&path==='/picture')assert.ok(frozen.isClosed())
+    return base.api(request)
+  }})
+  const images=app.pictures.slice(0,7).map((pic,i)=>({...pic,marker:'linkgoasset'+String(i+1).repeat(32)}))
+  const html=images.map(({marker},i)=>'<p>段落'+i+'</p><p><img src="'+marker+'"></p>').join('')+'<p>最后一段</p>'
+  const result=await app.deliver({title,platform,images,html,markdown:'图文',taskId:'native-recovery'},215000)
+  app.assertHealthy()
+  assert.equal(result.error,undefined,JSON.stringify({result,visits:app.visits,uploads:log.uploads}))
+  assert.equal(result.mediaId,platform+'-native-recovery')
+  assert.ok(frozen?.isClosed())
+  assert.equal(log.starts,1)
+  assert.equal(log.text.length,1)
+  assert.deepEqual(log.uploads,[6,5,4,3,2,1,0])
+  assert.equal(log.saves.length,1)
+  assert.deepEqual([...log.saves[0].html.matchAll(/image-(\d)\.png/g)].map(m=>Number(m[1])),[0,1,2,3,4,5,6])
+})
 
 for(const platform of ['douyin','x'])for(const scenario of ['two inline photos and a hydrated account','swapped photos and a cold recheck','full page navigation']){
   test(platform+' / native article readback with '+scenario,async t=>{

@@ -50,6 +50,7 @@ export type LocalTask = {
   baijiahaoSnapshot?: string
   contentSnapshot?: string
   excerptHashes?: Record<string,string>
+  lastProblem?:Partial<Record<Target,FailureSummary>>
   pipeTables?:Partial<Record<Target,true>>
   notionOutline?:true
   variantKeys?:string[]
@@ -279,6 +280,10 @@ export async function saveTaskResult(task:LocalTask|TaskSummary,platform:Target,
         // Readback can reconstruct Markdown from the immutable article. Pin
         // the table format at handoff, merging concurrent targets atomically.
         const next={...get.result,[platform]:displayResult}
+        // Record the displaced failure only after winning the attempt.
+        // Merge against the persisted row so parallel targets cannot erase it.
+        if(current?.state==='error'&&(displayResult?.state==='sending'||displayResult?.state==='created'||displayResult?.state==='waitingEditor'))
+          next.lastProblem={...next.lastProblem,[platform]:summarizeFailure(current)}
         if(displayResult?.state==='sending'&&!displayResult.preparing&&task.pipeTables?.[platform])
           next.pipeTables={...next.pipeTables,[platform]:true}
         if(platform==='notion'&&displayResult?.state==='sending'&&!displayResult.preparing&&task.notionOutline)
@@ -399,6 +404,42 @@ export function failureKind(message:string){
 export function extensionIssue(result:DeliveryResult|undefined){
   // Older saved tasks only recorded a description of the previous attempt.
   return result?.state==='error' && (result.reason==='extension'||/请安装或更新 LinkGo 浏览器扩展|请在(?:工作台|文章编辑器)所在浏览器加载 LinkGo|WECHAT_APP_(ID|SECRET)/i.test(result.message))
+}
+
+// Only these categories and bounded counts belong in a recovered task.
+// Keep article text, account information and platform replies out of history.
+const stages=['扩展连接','账号登录','手机号绑定','本地写入','内容校验','图片处理','编辑器加载','访问受限','等待回执','分发'] as const
+const details=['原图读取中断','超时','网络异常','图片地址重复','图片状态未稳定','写作页已变化'] as const
+type FailureSummary={
+  stage:typeof stages[number],detail?:typeof details[number],http?:number,image?:number,total?:number
+}
+export function summarizeFailure(result:Failure):FailureSummary{
+  const message=result.message
+  const kind=failureKind(message)
+  const stage=extensionIssue(result)?'扩展连接':kind==='login'?'账号登录':kind==='phone'?'手机号绑定':
+    /仓库|磁盘/.test(message)?'本地写入':/图片|原图|配图|封面/.test(message)?'图片处理':
+    /表格|标题|内容块|正文|公式|图注|代码块/.test(message)?'内容校验':kind==='editor'?'编辑器加载':
+    kind==='denied'?'访问受限':awaitingReceipt(result)?'等待回执':'分发'
+  const detail=message.includes('原图读取中断')?'原图读取中断':/超时|timed? ?out/i.test(message)?'超时':
+    /网络|failed to fetch|networkerror/i.test(message)?'网络异常':
+    /图片.*地址重复/.test(message)?'图片地址重复':message.includes('图片状态未稳定')?'图片状态未稳定':
+    message.includes('写作页已变化')?'写作页已变化':undefined
+  const http=/\bHTTP (4\d\d|5\d\d)\b/.exec(message)
+  const position=/第\s*(\d{1,5})\s*\/\s*(\d{1,5})\s*张图片/.exec(message)
+  return {stage,...(detail?{detail}:{}),...(http?{http:+http[1]}:{}),
+    ...(position&&+position[1]>0&&+position[1]<=+position[2]?{image:+position[1],total:+position[2]}:{})}
+}
+
+export function failureLabels(summary?:FailureSummary){
+  // Revalidate stored values before displaying or copying a report.
+  if(!summary||!stages.includes(summary.stage))return []
+  const {stage,detail,http,image,total}=summary
+  const labels:string[]=[stage]
+  if(http&&Number.isInteger(http)&&http>=400&&http<=599)labels.push('HTTP '+http)
+  if(detail&&details.includes(detail))labels.push(detail)
+  if(image&&total&&Number.isInteger(image)&&Number.isInteger(total)&&image>0&&image<=total&&total<=99999)
+    labels.push('图片 '+image+'/'+total)
+  return labels
 }
 
 // These writers fail in the image upload phase, before their first save.

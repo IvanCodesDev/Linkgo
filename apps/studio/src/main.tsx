@@ -196,7 +196,8 @@ function App({initial}:{initial:Awaited<ReturnType<typeof openWorkspace>>}){
     {editing ? <main><div className="workspace-head"><h1>文章编辑器</h1>{actions}</div>
     <div className="columns"><section className="sheet">
     <input className="title" ref={title} aria-label="文章标题" placeholder="输入文章标题" value={draft.title} onChange={e=>update({title:e.target.value})}/>
-    <CoverUpload key={'cover-'+editorKey} cover={draft.cover} onChange={cover=>update({cover})} onBusy={setCoverBusy}/>
+    <CoverUpload key={'cover-'+editorKey} cover={draft.cover} crop={draft.coverCrop} batch={{article:draft,update}}
+      onChange={(cover,coverCrop)=>update({cover,coverCrop})} onBusy={setCoverBusy}/>
     <MarkdownEditor key={editorKey} saveFailed={!!saveError} draft={draft} update={update} notify={setNotice} onBusy={setImportBusy} coverBusy={coverBusy}
       repair={repair?.key===editorKey?{checks:repair.checks,close:()=>setRepair(undefined),
         resume:repair.resume?resume:undefined}:undefined}/>

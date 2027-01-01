@@ -96,6 +96,24 @@ test('the backup includes only a valid Obsidian note identifier and no vault loc
   assert.deepEqual(plan.articles.map(row=>row.source),expected)
 })
 
+test('library backup keeps crop framing and shared originals even when no body references them',async t=>{
+  const {files,reads}=cache(t)
+  const cropped='/_linkgo/files/image/'+createHash('sha256').update('crop').digest('hex')
+  files.set(cropped,['crop','image/png'])
+  const coverCrop={original:image,ratio:'1:1',x:.3,y:.5,zoom:1.25}
+  const item={...draft,cover:cropped,coverCrop,variants:{csdn:{cover:cropped,coverCrop}}}
+  const {blob}=await backupLibrary([item],signal,noop)
+  assert.deepEqual(reads.sort(),[image,cropped].sort())
+  const plan=await inspectLibrary(blob,signal,noop)
+  const {stored}=destination(t)
+  const [copy]=await restoreLibrary(plan,signal,noop)
+  assert.deepEqual(copy.coverCrop,coverCrop)
+  assert.deepEqual(copy.variants.csdn.coverCrop,coverCrop)
+  assert.equal(await stored.get(copy.coverCrop.original).text(),'photo')
+  assert.equal(await stored.get(copy.cover).text(),'crop')
+  await assert.rejects(backupLibrary([{...item,coverCrop:{...coverCrop,zoom:0}}],signal,noop),/备份不完整/)
+})
+
 test('library ZIP keeps Markdown, shared cover, audio/video and file names across origins without network access',async t=>{
   const {reads}=cache(t)
   const code=String.fromCharCode(96)+pdf+String.fromCharCode(96)

@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {setTimeout as delay} from 'node:timers/promises'
 import {browserWriter} from './browserHarness.mjs'
+import {huaweiSite,origin as cloud,entry as cloudEntry,article as cloudArticle} from './huaweiWriter.mjs'
 import {title} from './articleFlow.mjs'
-import {logger,wechatWriter,juejinWriter,jjId,wxId} from './articleTargets.mjs'
+import {logger,wechatWriter,csdnWriter,juejinWriter,jjId,wxId,csdnId} from './articleTargets.mjs'
 
 const post={title,images:[],html:'<p>只发送一份</p>',markdown:'只发送一份',taskId:'frozen-writer'}
 const ok=data=>({json:{success:true,code:0,data}})
@@ -39,6 +40,60 @@ async function freeze(context,page){
   await channel.send('Page.setWebLifecycleState',{state:'frozen'})
   return page
 }
+
+test('Huawei Cloud / a frozen fifth picker resumes the article before assigning the native cover',async t=>{
+  let suspended
+  const client=await browserWriter(t,{...huaweiSite({mode:'freeze fifth'}),api:async({url})=>{
+    assert.equal(url.pathname,'/fifth')
+    assert.equal(suspended,undefined)
+    suspended=await freeze(client.context,client.context.pages().find(page=>page.url().startsWith(cloud+'/')))
+    return {stall:true}
+  }})
+  const images=client.pictures.slice(0,7)
+  const markdown=images.map(({marker},i)=>'段落 '+i+'\n\n![图]('+marker+')').join('\n\n')+'\n\n末段'
+  const result=await client.deliver({...cloudArticle,images,markdown,cover:images.at(-1).marker},150000)
+  client.assertHealthy()
+  assert.equal(result.url,cloud+cloudEntry+'&id=891',JSON.stringify({result,events:client.events}))
+  assert.ok(suspended?.isClosed())
+  assert.deepEqual(client.events.filter(e=>'upload' in e).map(e=>e.upload),[0,1,2,3,4,5,6])
+  assert.deepEqual(client.events.filter(e=>e.saved).map(e=>e.saved),[{
+    title:cloudArticle.title,excerpt:cloudArticle.excerpt,cover:cloud+'/image-6.png',
+    markdown:markdown.replace(/picture-(\d+)/g,cloud+'/image-$1.png')
+  }])
+})
+
+for(const platform of ['csdn','wechat'])test(platform+' / a frozen fifth picture resumes the batch in a checked replacement tab',async t=>{
+  const log=logger(),wechat=platform==='wechat'
+  const site=wechat?wechatWriter(log):csdnWriter(log)
+  let suspended
+  const client=await browserWriter(t,{...site,pages:url=>{
+    const body=site.pages(url)
+    if(wechat||!body)return body
+    return '<header id="csdn-toolbar"><div class="toolbar-btn-user"><a href="https://blog.csdn.net/author">作者</a></div></header>'+body
+  },api:async request=>{
+    if(log.uploads.length===4&&!suspended){
+      const page=client.context.pages().find(p=>p.url().startsWith(site.origin+'/'))
+      suspended=await freeze(client.context,page)
+      return {stall:true}
+    }
+    if(suspended)assert.ok(suspended.isClosed())
+    return site.api(request)
+  }})
+  const images=client.pictures.slice(0,7)
+  const html=images.map(({marker})=>'<p><img src="'+marker+'"></p>').join('')
+  const markdown=images.map(({marker})=>'![图]('+marker+')').join('\n\n')
+  const data={...post,images,html,markdown,platform}
+  const result=await (wechat?sendWechat(client,data):client.deliver(data))
+  client.assertHealthy()
+  assert.ok(suspended?.isClosed(),JSON.stringify(result))
+  assert.equal(result.error,undefined)
+  assert.deepEqual(log.uploads,[0,1,2,3,4,5,6])
+  assert.equal(log.writes.length,1)
+  const content=wechat?log.writes[0].content0:log.writes[0].markdowncontent
+  assert.deepEqual([...content.matchAll(/image-(\d)\.png/g)].map(m=>Number(m[1])),[0,1,2,3,4,5,6])
+  if(wechat)assert.equal(result.mediaId,wxId)
+  else assert.deepEqual(log.reads,[csdnId])
+})
 
 for(const platform of ['aliyun','wechat'])test(platform+' / a frozen reply after submission survives restart without another create',async t=>{
   const log=logger()

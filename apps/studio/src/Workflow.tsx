@@ -584,7 +584,7 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       <a href={extensionDownload} download>下载更新</a>
     </p>}
     {actionError&&<p role="alert">{actionError}</p>}
-    {!task.cancelledAt&&issues.length>0&&<DeliveryDiagnostics key={task.id} task={task} issues={issues} connection={connection}/>}
+    {!task.cancelledAt&&<DeliveryDiagnostics key={task.id} task={task} issues={issues} connection={connection}/>}
   </TaskSnapshot>
 }
 export function Workflow({view,articleKey,drafts,update,cover,editCopy,repairPictures,snapshot}:{snapshot?:BackupSnapshot,articleKey?:string,repairPictures?:RepairPictures,view:Route,drafts:Draft[],update:(id:string,change:Partial<Draft>)=>void,cover:CoverState,editCopy:(article:Draft)=>void}){

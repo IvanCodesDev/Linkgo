@@ -205,6 +205,7 @@ function conversionFailure(error:unknown){
 export type Inspection={
   body:string,markdown?:string,prepare:Preparation,snapshot?:Body,
   originals?:Map<string,Blob>,
+  coverDefaults?:Draft['variants'],
   completed:Map<string,{cover?:string,value:Converted}>
 }
 export function inspectionFor({body,markdown}:Draft,prepare:Preparation,previous?:Inspection):Inspection{

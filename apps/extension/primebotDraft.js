@@ -1,4 +1,4 @@
-import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {checkedArticleUploads,uploadCache} from './uploadCache.js'
 
@@ -159,7 +159,7 @@ export async function primebotDraft(message,report,checkpoint) {
   const title=message.title.trim()
   if (!title || Array.from(title).length>80) throw new Error('启元学堂标题需为 1 至 80 个字')
   let pinned,owner
-  const work=async tab=>{
+  const work=async(tab,transfers)=>{
     async function run(action,payload=null) {
       const [frame]=await draftScript({target:{tabId:tab.id},world:'MAIN',func:primebotEditor,args:[action,payload]},
         action==='session'?10000:65000,'启元投稿页未响应').catch(error=>{
@@ -172,18 +172,23 @@ export async function primebotDraft(message,report,checkpoint) {
       return frame.result
     }
     report(34,'检查启元学堂登录状态')
-    let ready,guests=0
-    for (let i=0;i<100;i++) {
-      await new Promise(resolve=>setTimeout(resolve,300))
-      const page=await chrome.tabs.get(tab.id)
-      if (page.url!==writer||!await draftDocumentReady(tab.id,page,origin)){guests=0;continue}
-      try {ready=await run('session');break} catch(error) {
-        if(error.message.startsWith('请登录启元')&&++guests<9)continue
-        if (error.message!=='启元投稿页未就绪') throw error
-        guests=0
+    async function connect(next){
+      tab=next
+      let ready,guests=0
+      for (let i=0;i<100;i++) {
+        await new Promise(resolve=>setTimeout(resolve,300))
+        const page=await chrome.tabs.get(tab.id)
+        if (page.url!==writer||!await draftDocumentReady(tab.id,page,origin)){guests=0;continue}
+        try {ready=await run('session');break} catch(error) {
+          if(error.message.startsWith('请登录启元')&&++guests<9)continue
+          if (error.message!=='启元投稿页未就绪') throw error
+          guests=0
+        }
       }
+      if (!ready?.ready||!ready.account) throw new Error('启元投稿页未就绪')
+      return ready
     }
-    if (!ready?.ready||!ready.account) throw new Error('启元投稿页未就绪')
+    const ready=await connect(tab)
     if(owner&&owner!==ready.account)throw Error('启元账号已切换，请切回原账号后重试')
     owner=ready.account
     if(pinned)return check(pinned)
@@ -191,18 +196,20 @@ export async function primebotDraft(message,report,checkpoint) {
     const images=message.verifyOnly?[]:message.images||[]
     const cache=await uploadCache('primebot',message.taskId,ready.account,message.verifyOnly)
     const upload=checkedArticleUploads(cache,'启元',images.length)
+    const transfer=transfers(owner,images.length,report,async next=>(await connect(next)).account)
     for (const [i,{marker,source}] of images.entries()) {
       const isCover=marker===message.cover
       if (!isCover && !html.includes(marker)) throw new Error('启元稿件缺少图片位置')
       report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       const data=await imageData(source,{portable:true,maxBytes:isCover?3*1024*1024:undefined})
-      const image=await upload(data,i+1,()=>run('upload',{marker,data,cover:isCover,account:ready.account}),isCover?'cover':'body')
+      const image=await upload(data,i+1,()=>transfer(i,()=>run('upload',{marker,data,cover:isCover,account:ready.account})),isCover?'cover':'body')
       html=html.replaceAll('src="'+marker+'"',()=> 'src="'+image.url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"')
       if (isCover) cover=image
     }
     if (!message.verifyOnly&&/linkgoasset[0-9a-f]{32}/.test(html))throw Error('启元稿件还有未上传的图片，请检查原图')
     if (message.cover && !cover && !message.verifyOnly) throw new Error('启元未收到文章封面')
     if(!message.verifyOnly&&ready.account&&(await run('session')).account!==ready.account)throw new Error('启元账号已切换，请确认后重试')
+    upload.assertFresh()
     report(92,message.verifyOnly?'核对启元学堂草稿':'保存启元学堂草稿')
     const {id,mediaDigest}=message.verifyOnly?{id:message.receiptId,mediaDigest:message.mediaDigest}:
       await run('save',{title,html,excerpt:message.excerpt,cover:cover||null,account:ready.account})
@@ -223,7 +230,7 @@ export async function primebotDraft(message,report,checkpoint) {
       }
     }
   }
-  try{return await withDraftTab(writer,work)}
+  try{return await withUploadTab(writer,work)}
   catch(error){
     if(!pinned||!error.pageTimeout)throw error
     report(95,'重新载入启元学堂并核对原稿')

@@ -1,4 +1,4 @@
-import {draftScript,withDraftTab} from './draftTabs.js'
+import {draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
 import {imageData} from './imageData.js'
 import {checkedArticleUploads,imageDigest,uploadCache,verifyDraftAccount} from './uploadCache.js'
@@ -563,7 +563,7 @@ export async function baijiahaoDraft(message,report,checkpoint){
           const actual=new URL(page.url)
           if(actual.username||actual.password||actual.searchParams.getAll('article_id').length>1||
             actual.searchParams.get('article_id')!==new URL(url).searchParams.get('article_id'))throw new Error('百家号未打开指定稿件')
-          return work(run)
+          return run
         }
         await new Promise(resolve=>setTimeout(resolve,300))
       }
@@ -571,7 +571,8 @@ export async function baijiahaoDraft(message,report,checkpoint){
       throw Error('百家号未进入图文写作页，请检查是否已完成账号登录和入驻')
     }
     // Never close, navigate or write to the user's own editor.
-    return existing?visit(existing):withDraftTab(url,visit)
+    if(existing)return work(await visit(existing))
+    return withUploadTab(url,async(tab,transfers)=>work(await visit(tab),transfers,visit))
   }
   const title=message.title.trim()
   let html=message.html
@@ -706,7 +707,7 @@ export async function baijiahaoDraft(message,report,checkpoint){
       if(existing)return existing
     }catch(error){throw Object.assign(error,{needsCheck:true})}
   }
-  async function write(run){
+  async function write(run,transfers,visit){
     report(34,'检查百家号登录状态')
     const {account}=await run('session',{title})
     if(numbered)html=await run('layout',{html})
@@ -720,24 +721,29 @@ export async function baijiahaoDraft(message,report,checkpoint){
       if(account&&(await run('session',{title})).account!==account)throw new Error('百家号账号已切换，请确认后重试')
       await cache.flush()
     }
+    const transfer=transfers(account,images.length,report,async next=>{
+      run=await visit(next)
+      await confirmBatch()
+      return account
+    })
     for(const [i,img] of images.entries()){
       report(40+Math.floor(45*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       const label='百家号第 '+(i+1)+'/'+images.length+' 张'+(img.formula?'公式图':'图片')
       try{
         const data=await imageData(img.source,img.formula?{minSide:160,formulaWidth:1000,maxSide:3000}:{portable:true})
         const uploaded=await upload(data,i+1,async()=>{
-          try{return await run('upload',{data})}
+          try{return await transfer(i,()=>run('upload',{data}))}
           catch(error){
             if(!/图片宽高|图片尺寸/.test(error.message))throw error
             report(40+Math.floor(45*i/images.length),'调整'+label+'尺寸')
             const adjusted=await imageData(data,{minSide:320,maxSide:2400,formulaWidth:img.formula?1000:0,maxBytes:5*1024*1024})
             if(adjusted===data)throw error
-            return run('upload',{data:adjusted})
+            return transfer(i,()=>run('upload',{data:adjusted}))
           }
         })
         assets.push([img.marker,uploaded.url])
       }catch(error){
-        if(/登录|未响应|限制请求/.test(error.message))throw error
+        if(error.stopReads||error.pageTimeout||/登录|未响应|限制请求/.test(error.message))throw error
         await confirmBatch()
         if(error.message.startsWith('百家号第 '))throw error
         throw new Error(label+'上传失败。'+error.message)
@@ -747,6 +753,7 @@ export async function baijiahaoDraft(message,report,checkpoint){
     const urls=new Map(assets)
     if(slots.some(marker=>!urls.has(marker)))throw Error('百家号正文图片缺少上传回执')
     mediaDigest=slots.length?await proof(slots.map(marker=>new URL(urls.get(marker)).pathname)):undefined
+    upload.assertFresh()
     await checkpoint?.beforeSave?.(mediaDigest)
     report(90,'保存百家号草稿')
     let saved

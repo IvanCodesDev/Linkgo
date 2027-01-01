@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import {crc32} from 'node:zlib'
 import {browserWriter} from './browserHarness.mjs'
 import {chooseTargets,title} from './articleFlow.mjs'
-import {csdnWriter,wechatWriter,juejinWriter,logger} from './articleTargets.mjs'
+import {csdnWriter,wechatWriter,juejinWriter,zhihuWriter,logger} from './articleTargets.mjs'
+import {infoqSite} from './infoqWriter.mjs'
+import {huaweiSite} from './huaweiWriter.mjs'
 
 const images=Array.from({length:8},(_,i)=>i)
 const blocked='https://pictures.linkgo.test'
@@ -39,10 +41,10 @@ test('An image visible in preview but blocked for upload stops ten destinations 
   app.assertHealthy()
 })
 
-async function targets(t){
+async function targets(t,extraSites=[]){
   const logs={csdn:logger(),wechat:logger(),juejin:logger()}
   const app=await browserWriter(t,{...csdnWriter(logs.csdn),options:{bundled:true},
-    otherSites:[wechatWriter(logs.wechat),juejinWriter(logs.juejin)]})
+    otherSites:[wechatWriter(logs.wechat),juejinWriter(logs.juejin),...extraSites]})
   return {app,logs}
 }
 
@@ -75,10 +77,11 @@ test('A fresh installation repairs eight blocked links in one confirmed edit and
   assert.equal(log.writes.length,1)
   app.assertHealthy()
 })
-async function distribute({app,logs}){
+async function distribute({app,logs},additional=[]){
   const {page}=app
-  await chooseTargets(page,Object.keys(logs))
-  await page.locator('.delivery-status').filter({hasText:'已建稿'}).nth(2).waitFor({timeout:35000}).catch(async err=>{
+  const selected=[...Object.keys(logs),...additional]
+  await chooseTargets(page,selected)
+  await page.locator('.delivery-status').filter({hasText:'已建稿'}).nth(selected.length-1).waitFor({timeout:additional.length?130000:35000}).catch(async err=>{
     app.assertHealthy()
     throw Error(await page.locator('.delivery-list').innerText(),{cause:err})
   })
@@ -89,6 +92,42 @@ async function distribute({app,logs}){
   }
   app.assertHealthy()
 }
+
+test('A cold, empty CDN response recovers once for six writers before signed links expire',async t=>{
+  const zhihu=logger()
+  const job=await targets(t,[zhihuWriter(zhihu),infoqSite({interruptAt:5}),huaweiSite({mode:'late picker'})])
+  job.logs.zhihu=zhihu
+  const {page,events,visits}=job.app
+  const reads=[]
+  await page.route(cdn+'/**',route=>{
+    const req=route.request()
+    if(req.resourceType()!=='fetch'||!req.url().includes('sig=private'))return route.continue()
+    const path=new URL(req.url()).pathname
+    const attempt=reads.filter(item=>item===path).length+1
+    reads.push(path)
+    const empty=path==='/image-0.png'
+    if(empty&&attempt===1)return route.fulfill({status:200,contentType:'image/png',body:''})
+    if(attempt>(empty?2:1))return route.fulfill({status:403,body:'expired'})
+    return route.continue()
+  })
+  await article(page,cdn)
+  await distribute(job,['infoq','huawei'])
+  await page.reload()
+  await page.locator('.delivery-status').filter({hasText:'已建稿'}).nth(5).waitFor({timeout:15000})
+  assert.deepEqual(reads.sort(),['/image-0.png',...images.map(i=>'/image-'+i+'.png')])
+  assert.deepEqual(events.filter(e=>'upload' in e&&'hidden' in e).map(e=>e.upload),images.toReversed())
+  assert.deepEqual(events.filter(e=>e.method==='picker').map(e=>e.upload),images)
+  assert.equal(visits.filter(path=>path==='/draftbox').length,1)
+  assert.equal(events.filter(e=>e.autosave).length,1)
+  const saved=events.filter(e=>e.saved).map(e=>e.saved)
+  assert.equal(saved.length,2)
+  for(const item of saved){
+    const source=item.markdown??item
+    assert.deepEqual(Array.from(source.matchAll(/image-(\d+)\.png/g),m=>Number(m[1])),images)
+    assert.doesNotMatch(source,/sig=private|_linkgo|blob:/)
+  }
+  job.app.assertHealthy()
+})
 
 test('One source read per picture across review, confirmation and three uploaders',async t=>{
   const job=await targets(t)
@@ -216,6 +255,11 @@ test('A failed writer can retry all eight original images after a browser restar
   assert.deepEqual(widths,images.map(i=>128+i))
   await page.getByRole('button',{name:'重试此平台'}).click()
   await page.locator('.delivery-row').filter({hasText:'已建稿'}).waitFor({timeout:30000})
+  await page.reload()
+  await page.locator('.delivery-row').filter({hasText:'已建稿'}).waitFor()
+  const report=await page.locator('.delivery-diagnostics pre').textContent({timeout:4000})
+  assert.match(report,/CSDN · 已恢复 · 图片处理 · 图片地址重复/)
+  assert.doesNotMatch(report,/private|https?:|_linkgo/)
   assert.deepEqual(reads,[])
   assert.deepEqual(log.uploads,[0,1,...images])
   assert.equal(log.writes.length,1)
@@ -276,7 +320,18 @@ test('Offline ZIP transfers eight pictures between fresh profiles without the or
   await page.getByText('导入并查看',{exact:true}).click()
   await page.getByRole('link',{name:'继续编辑'}).click()
   await page.getByLabel('文章标题').waitFor()
+  // Only the worker needs inline bytes. Count actual Base64 conversions
+  // in the recipient's editor after import, including the review phase.
+  await page.evaluate(()=>{
+    window.inlinePhotos=0
+    const read=FileReader.prototype.readAsDataURL
+    FileReader.prototype.readAsDataURL=function(blob){
+      if(blob.type.startsWith('image/'))window.inlinePhotos++
+      return read.call(this,blob)
+    }
+  })
   await distribute(job)
+  assert.equal(await page.evaluate(()=>window.inlinePhotos),0)
   assert.deepEqual(leaked,[])
   author.assertHealthy()
 })

@@ -67,6 +67,7 @@ function fixture(t,blocked,options={}){
         func.name==='watchExcerpt'?'excerpt':
         page.url.includes('/creator/content/')?'list':page.status==='loading'?'probe':'home'
       calls.push(action)
+      if(action==='imageReceipt'&&blocked==='image')return arrival.promise
       if(action===blocked&&(options.always||calls.filter(a=>a===action).length===1))return arrival.promise
       const account=options.switch&&tabId>1?'second':'first'
       const frame=result=>[{documentId:'doc'+tabId,result}]
@@ -116,6 +117,7 @@ for(const [platform,stages] of [['51cto',['block','ready','image','save']],['ten
     assert.equal(f.pages.length,stage==='write'?2:1)
     if(stage==='write')assert.deepEqual(f.calls.slice(-2),['probe','lookup'])
     assert.equal(f.calls.filter(a=>a==='image').length,Number(stage==='image'))
+    assert.equal(f.calls.filter(a=>a==='imageReceipt').length,Number(platform==='tencent'&&stage==='image'))
     assert.equal(f.calls.filter(a=>a==='save'||a==='write').length,Number(saving))
     if(platform==='tencent')assert.equal(!!f.data['community:tencent:suspended']?.writing,saving)
   })

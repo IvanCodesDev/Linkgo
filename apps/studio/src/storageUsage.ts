@@ -19,11 +19,11 @@ export function references(article:TaskArticle){
   const paths=new Set<string>()
   if(article.savedPictures instanceof Map)
     for(const path of article.savedPictures.values())if(canRestoreImage(path))paths.add(path)
-  const cover=filePath(article.cover)
-  if(cover)paths.add(cover)
-  for(const variant of Object.values(article.variants??{})){
+  for(const variant of [article,...Object.values(article.variants??{})]){
     const path=filePath(variant.cover)
     if(path)paths.add(path)
+    const original=filePath(variant.coverCrop?.original)
+    if(original)paths.add(original)
   }
   function collect(body:string){
     if(!body.includes('/_linkgo/files/'))return

@@ -178,7 +178,11 @@ for(const url of [dy,x]){
   })
   test(new URL(url).hostname+' inserts adjacent media before the existing photo at the beginning, middle and end',async t=>{
     const {editor,input,invoke,photo,picture,w}=photoFixture(t,url)
-    const plan=await invoke('plan',{html:'<img src="a"><img src="b"><p>甲</p><img src="c"><img src="d"><p>乙</p><img src="e"><img src="f">'})
+    editor.ownerDocument.body.insertAdjacentHTML('afterbegin',url===x?
+      '<header><a data-testid="AppTabBar_Profile_Link" href="/only_me">Profile</a></header>':
+      '<header><a aria-label="个人主页" href="https://www.douyin.com/user/only_me">个人主页</a></header>')
+    const html='<img src="a"><img src="b"><p>甲</p><img src="c"><img src="d"><p>乙</p><img src="e"><img src="f">'
+    const plan=await invoke('plan',{html})
     assert.deepEqual([...plan.offsets],[0,0,1,1,2,2])
     input.value=title
     editor.innerHTML='<p>甲</p><p>乙</p>'
@@ -186,14 +190,31 @@ for(const url of [dy,x]){
       event.preventDefault()
       const range=w.getSelection().getRangeAt(0)
       const node=photo(event.clipboardData.files[0].name)
+      node.querySelector('img').src='https://cdn.example/'+node.dataset.id
       if(range.startContainer===editor)range.insertNode(node)
       else if(url===x)range.startContainer.parentNode.after(node)
       else range.startContainer.parentNode.before(node)
     })
+    let recovery
+    const resume=()=>invoke('resume',{html,url,hash:plan.hash,owner:plan.owner,recovery})
     for(let i=5;i>=0;i--){
-      const result=await invoke('picture',{...picture,index:i,inserted:5-i,offset:plan.offsets[i],offsets:plan.offsets,hash:plan.hash})
+      const result=await invoke('picture',{...picture,index:i,inserted:5-i,offset:plan.offsets[i],offsets:plan.offsets,hash:plan.hash,trackBatch:true})
       assert.equal(result.ok,true,result.error)
+      if(i===2)recovery={count:4,order:result.batchOrder}
+      if(i===2||i===1){
+        const check=await resume()
+        assert.equal(check.recovered,true,check.error)
+        assert.equal(check.inserted,6-i)
+        const [a,b]=[...editor.querySelectorAll('img')].slice(-2)
+        const prior=a.src
+        a.src=b.src
+        b.src=prior
+        assert.match((await resume()).error,/配图数量、地址或顺序/)
+        b.src=a.src
+        a.src=prior+'?renewed=1'
+      }
     }
+    assert.match((await resume()).error,/配图数量、地址或顺序/)
     assert.deepEqual(Array.from(editor.querySelectorAll('[data-id]'),node=>node.dataset.id),[1,2,3,4,5,6].map(i=>'picture-'+i+'.png'))
     assert.equal((await invoke('verify',{url,count:6,hash:plan.hash})).ok,true)
   })

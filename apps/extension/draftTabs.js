@@ -12,8 +12,8 @@ export async function editTab(change){
 }
 
 // Keep the worker's clock independent of a frozen page. A timeout cannot
-// cancel an already dispatched edit. The caller may only reopen a known
-// read-only step, or confirm the original receipt after an uncertain save.
+// cancel an already dispatched edit. Never infer that a write failed from
+// this timeout. Only resume isolated files or verify the original receipt.
 export async function pageDeadline(request,ms,message){
   const signal=AbortSignal.timeout(ms)
   let expired
@@ -97,21 +97,37 @@ export async function draftDocumentReady(tabId,current,origin){
 // Work in an inactive tab in the existing browser window. Creating even a
 // minimized window briefly shows a separate taskbar item on Windows.
 export async function withDraftTab(url, work) {
-  const tab = await editTab(()=>chrome.tabs.create({url, active:false}))
-  let revealed = false
+  const open=()=>editTab(()=>chrome.tabs.create({url, active:false}))
+  let tab = await open()
+  let cleanup = true
   try {
     async function reveal(windowId) {
       if (!Number.isInteger(windowId) || windowId < 0) throw new Error('找不到文章编辑器窗口')
       if (tab.windowId !== windowId) await editTab(()=>chrome.tabs.move(tab.id,{windowId,index:-1}))
       await editTab(()=>chrome.tabs.update(tab.id,{active:true}))
-      revealed = true
+      cleanup = false
     }
     // A text composer without a confirmed server receipt may still hold
     // the only editable copy. Keep it open in the background on request.
-    function retain(){revealed=true}
-    return await work(tab,reveal,retain)
+    function retain(){cleanup=false}
+    // A suspended upload must be retired before its replacement starts.
+    // Unlike best-effort cleanup below, a failed close blocks that replay.
+    async function closeBeforeRetry(replace=false){
+      const message='未能关闭原写作页，已停止自动重试'
+      if(!cleanup)throw Error(message)
+      // A timeout does not cancel tabs.remove. Do not submit a second one.
+      cleanup=false
+      try{await pageDeadline(editTab(()=>chrome.tabs.remove(tab.id)),4000,message)}
+      catch{throw Error(message)}
+      if(replace){
+        tab=await open()
+        cleanup=true
+        return tab
+      }
+    }
+    return await work(tab,reveal,retain,closeBeforeRetry)
   } finally {
-    if (!revealed) {
+    if (cleanup) {
       // A native beforeunload prompt can hold tabs.remove indefinitely.
       // Cleanup must never swallow an already returned result.
       let timer
@@ -123,4 +139,44 @@ export async function withDraftTab(url, work) {
       } finally { clearTimeout(timer) }
     }
   }
+}
+
+// Only wrap the individual file transfer. The surrounding job, its confirmed
+// assets and any reserved remote slots stay alive. A save/import/whole-body
+// paste must never be replayed by this helper.
+export function withUploadTab(url,work){
+  return withDraftTab(url,(tab,reveal,retain,close)=>{
+    let last=-1,reopens=0
+    const transfers=(owner,total,report,connect)=>async(index,send)=>{
+      try{return await send()}
+      catch(error){
+        // A worker deadline is distinct from a server refusal or a network
+        // error. Only resume with prior progress and a verifiable identity.
+        if(!error?.pageTimeout||!Number.isInteger(total)||!Number.isInteger(index)||
+          index<1||index>=total||index<=last||reopens>=2)throw error
+        const known=typeof owner==='string'?owner.trim()&&!/^(?:0+|null|undefined)$/i.test(owner.trim()):
+          Number.isSafeInteger(owner)&&owner>0
+        if(!known)throw error
+        last=index
+        reopens++
+        report(40+Math.floor(40*index/total),'恢复上传图片 '+(index+1)+'/'+total)
+        try{
+          const next=await close(true)
+          // Never reuse a token, document ID or file input from the old tab.
+          if(await connect(next)!==owner)throw Error('当前账号已切换或无法确认，请切回原账号后重试')
+        }catch(cause){
+          // Do not probe a frozen/retired tab to flush an unverified batch,
+          // or let an outer cold-start retry restart the entire operation.
+          throw Object.assign(Error(cause.message||'写作页恢复失败，已停止重试'),{stopReads:true})
+        }
+        try{return await send()}
+        catch(retry){
+          if(!retry?.pageTimeout)throw retry
+          throw Object.assign(Error('第 '+(index+1)+'/'+total+' 张图片续传超时，已停止自动重试'),
+            {pageTimeout:true,stopReads:true})
+        }
+      }
+    }
+    return work(tab,transfers,reveal,retain)
+  })
 }

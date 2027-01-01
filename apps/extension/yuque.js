@@ -1,4 +1,4 @@
-import {draftScript,withDraftTab} from './draftTabs.js'
+import {draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {documentLink} from './documentLinks.mjs'
 import {imageDigest,bindDraftAccount,checkedArticleUploads,uploadCache} from './uploadCache.js'
 import {imageData} from './imageData.js'
@@ -370,19 +370,22 @@ export async function yuquePage(action,p={}){
 }
 
 async function inWorkspace(work){
-  return withDraftTab(dashboard,async tab=>{
-    for(let i=0;i<90;i++){
-      const page=await chrome.tabs.get(tab.id)
-      // Dashboard images and help widgets can still be downloading when
-      // authenticated same-origin requests are already available.
-      if(!page.pendingUrl&&page.url?.startsWith('https://www.yuque.com/')){
-        const path=new URL(page.url).pathname
-        if(/^\/login(?:\/|$)/.test(path))throw Error(login)
-        if(page.status==='complete'||i>=4&&/^\/dashboard\/?$/.test(path))break
+  return withUploadTab(dashboard,async(tab,transfers)=>{
+    async function ready(){
+      for(let i=0;i<90;i++){
+        const page=await chrome.tabs.get(tab.id)
+        // Dashboard images and help widgets can still be downloading when
+        // authenticated same-origin requests are already available.
+        if(!page.pendingUrl&&page.url?.startsWith('https://www.yuque.com/')){
+          const path=new URL(page.url).pathname
+          if(/^\/login(?:\/|$)/.test(path))throw Error(login)
+          if(page.status==='complete'||i>=4&&/^\/dashboard\/?$/.test(path))break
+        }
+        if(i===89)throw Error('语雀页面未就绪')
+        await new Promise(resolve=>setTimeout(resolve,250))
       }
-      if(i===89)throw Error('语雀页面未就绪')
-      await new Promise(resolve=>setTimeout(resolve,250))
     }
+    await ready()
     const call=async(action,params={})=>{
       // A read includes its transient retries. Save additionally converts
       // content, rechecks ownership and reads back the resulting version.
@@ -397,7 +400,17 @@ async function inWorkspace(work){
     }
     const {uid,folders,routes}=await call('folders')
     const account=await imageDigest('yuque:'+uid)
-    return work({account,uid,folders,routes,call})
+    const resume=(book,id,title,total,report)=>transfers(uid,total,report,async next=>{
+      tab=next
+      await ready()
+      const current=await call('folders')
+      if(current.uid!==uid)return current.uid
+      if(!current.folders.some(item=>item.id===book))throw Error('语雀原知识库不可用，已停止续传')
+      const check=await call('empty',{id,book,title})
+      if(!check.empty)throw Error('语雀文档已变化，已停止续传')
+      return current.uid
+    })
+    return work({account,uid,folders,routes,call,resume})
   })
 }
 
@@ -572,9 +585,10 @@ export function yuqueDraft(article,progress,checkpoint){
       const url=documentLink('yuque',id)
       const cache=await uploadCache('yuque',article.taskId,uid)
       const upload=checkedArticleUploads(cache,'语雀',prepared.length)
+      const transfer=ctx.resume(book,id,title,prepared.length,progress)
       for(const [i,item] of prepared.entries()){
         progress(55+Math.floor(30*i/prepared.length),'上传第 '+(i+1)+'/'+prepared.length+' 张图片')
-        const image=await upload(item.data,i+1,()=>call('upload',{id,book,uid,data:item.data}),book+'/'+id,
+        const image=await upload(item.data,i+1,()=>transfer(i,()=>call('upload',{id,book,uid,data:item.data})),book+'/'+id,
           ()=>progress(55+Math.floor(30*i/prepared.length),'复用第 '+(i+1)+' 张已上传配图')).catch(e=>{
           if(e.message===login)throw e
           throw Error('第 '+(i+1)+'/'+prepared.length+' 张配图，'+e.message)
@@ -582,6 +596,7 @@ export function yuqueDraft(article,progress,checkpoint){
         markdown=markdown.replaceAll(item.marker,()=>image.url)
         html=html?.replaceAll(item.marker,()=>image.url.replaceAll('&','&amp;'))
       }
+      upload.assertFresh()
       progress(88,'转换并保存语雀正文')
       // Close the write window before the first possible PUT. A lost save
       // response can only be recovered with a read, never another PUT.

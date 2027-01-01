@@ -1,4 +1,4 @@
-import {draftScript,pageDeadline,withDraftTab} from './draftTabs.js'
+import {draftScript,pageDeadline,withDraftTab,withUploadTab} from './draftTabs.js'
 import {checkExcerpt,prepareExcerpt} from './draftExcerpt.js'
 import {draftLink} from './draftLinks.mjs'
 import {uploadCto} from './upload51cto.js'
@@ -46,7 +46,7 @@ async function pageCall(tab,platform,func,args){
   // requests and a transfer. Chromium can suspend all in-page clocks.
   const budget=func===uploadCto?100000:
     func===saveCtoDraft?(enteringCto?12000:42000):
-    func===markdownForm?({image:95000,verify:95000,write:48000}[args[1]]??36000):15000
+    func===markdownForm?({image:95000,imageReceipt:4500,verify:95000,write:48000}[args[1]]??36000):15000
   const checkBlock=async stage=>{
     const [block]=await draftScript({target,func:readCtoBlock,args:[stage]},6500,waiting)
     if(!block?.result)return
@@ -78,7 +78,8 @@ async function pageCall(tab,platform,func,args){
       if(func===markdownForm && !(platform==='tencent'?/^(?:\/developer)?\/article\/write-new\/?$/:/^\/blogger\/(?:publish\/?|draft\/[1-9]\d*\/?)$/).test(url.pathname))throw new Error('已离开文章编辑器，分发已停止')
       let run
       try{
-        [run]=await draftScript({target,world:func===saveCtoDraft?'ISOLATED':'MAIN',func,args},budget,waiting)
+        [run]=await draftScript({target,world:func===saveCtoDraft?'ISOLATED':'MAIN',func,args,
+          injectImmediately:platform==='tencent'&&func===markdownForm&&args[1]==='imageReceipt'},budget,waiting)
       }catch(error){
         if(platform==='tencent'&&func===markdownForm&&args[1]==='write')
           throw Object.assign(Error('腾讯云写入回执中断，请核对平台草稿箱'),{code:'TENCENT_WRITE_INTERRUPTED'})
@@ -113,8 +114,32 @@ async function pageCall(tab,platform,func,args){
   throw new Error(sites[platform].name+'写作页加载超时')
 }
 
+// The worker can outlive the page clock. Never replay in a document where
+// the original picker callback may still be running. A read-only probe uses
+// only the file's MIME prefix and unique name, never its bytes.
+async function uploadTencentImage(tab,data,method,account,closeBeforeRetry){
+  const id=crypto.getRandomValues(new Uint32Array(2)).join('')
+  const invoke=(mode,file)=>pageCall(tab,'tencent',markdownForm,['tencent',mode,'','',file,method,account||false,id])
+  try{return await invoke('image',data)}
+  catch(error){if(!error.pageTimeout)throw error}
+  const inspect=()=>invoke('imageReceipt',data.slice(0,data.indexOf(',')+1))
+  const first=await inspect().catch(error=>{
+    if(!error.pageTimeout)throw error
+    return {pending:true}
+  })
+  if(first.url){
+    await wait(250)
+    // A single observed URL is neither a stable receipt nor a blank page.
+    // If confirmation fails, don't start another upload for that file.
+    const second=await inspect()
+    if(first.url!==second.url)throw Error('图片回执已变化，尚未提交正文')
+  }
+  await closeBeforeRetry()
+  return {stalled:true,url:first.url}
+}
+
 // Runs in the site's authoring document. Do not submit or publish an article.
-export async function markdownForm(platform,mode,title,markdown,fileData,preferPaste=false,requireAuthor=false){
+export async function markdownForm(platform,mode,title,markdown,fileData,preferPaste=false,requireAuthor=false,uploadId){
   const visible=el=>el&&el.getClientRects().length>0&&
     !el.closest?.('[aria-hidden=true],[hidden],[inert]')&&getComputedStyle(el).visibility!=='hidden'
   const sleep=ms=>new Promise(r=>setTimeout(r,ms))
@@ -255,10 +280,11 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
   const initialAccount=typeof requireAuthor==='string'?requireAuthor:newDraft?author().account:undefined
   const invalid=checkWriter(initialAccount)
   if(invalid)return invalid
-  if(getTitle().trim()||getBody().trim())return {error:'编辑器已恢复其他稿件，已停止写入'}
+  const inspecting=platform==='tencent'&&mode==='imageReceipt'
+  if(getTitle().trim()||!inspecting&&getBody().trim())return {error:'编辑器已恢复其他稿件，已停止写入'}
   if(mode==='ready'&&heading.maxLength>0&&title.length>heading.maxLength)return {error:'标题超过'+label+'长度限制'}
   if(mode==='ready'||mode==='probe')return {ready:true,...author()}
-  if(mode==='image'){
+  if(mode==='image'||inspecting){
     // Only this empty, extension-owned Markdown document is used for uploads.
     // The image picker can be hidden. Never use the MD import or cover inputs.
     const input=cm?.getInputField()||field
@@ -267,10 +293,29 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
     const format=fileData.match(/^data:(image\/[\w.+-]+)(?:;[^,]*)?;base64,/i)
     if(!format)return {error:'无法识别图片格式'}
     const mime=format[1].toLowerCase()
+    const ext=mime==='image/jpeg'?'jpg':mime.split('/')[1].split('+')[0]
+    const filename='linkgo-'+(uploadId??Date.now())+'.'+ext
+    function uploadError(){
+      const alert=find('[role=alert],.tea-toast,.el-message--error,.ant-message-error')
+      const reason=alert?.textContent?.trim()
+      if(reason&&/上传失败|不支持.*格式|图片.*(?:过大|超出|限制)|请先登录/.test(reason))return {error:reason.slice(0,100)}
+    }
+    if(inspecting){
+      // A delayed picker callback may have finished while the polling
+      // clock was suspended. Only read an insertion for this exact file.
+      const rejection=uploadError()
+      if(rejection)return rejection
+      const body=getBody().trim()
+      if(!body)return {pending:true}
+      const prefix='!['+filename+']('
+      if(!uploadId||!body.startsWith(prefix))return {error:'编辑器内容已变化，未能确认当前图片，已停止写入'}
+      const url=uploadedUrl(body)
+      if(url)return {url}
+      if(/^(?:上传中|blob:|data:image\/)[^()\n]*\)$/i.test(body.slice(prefix.length)))return {pending:true}
+      return {error:'未确认当前图片的上传结果，尚未提交正文'}
+    }
     const bytes=Uint8Array.from(atob(fileData.slice(format[0].length)),c=>c.charCodeAt(0))
     const transfer=new win.DataTransfer()
-    const ext=mime==='image/jpeg'?'jpg':mime.split('/')[1].split('+')[0]
-    const filename='linkgo-'+Date.now()+'.'+ext
     transfer.items.add(new win.File([bytes],filename,{type:mime}))
     const candidates=[...doc.querySelectorAll('input[type=file]')].filter(el=>
       !el.disabled&&!el.closest('[role=dialog],[class*="cover" i]')&&
@@ -387,9 +432,8 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
       }
       previous=url
       previousBody=body
-      const alert=find('[role=alert],.tea-toast,.el-message--error,.ant-message-error')
-      const reason=alert?.textContent?.trim()
-      if(reason&&/上传失败|不支持.*格式|图片.*(?:过大|超出|限制)|请先登录/.test(reason))return {error:reason.slice(0,100)}
+      const rejection=uploadError()
+      if(rejection)return rejection
       await sleep(250)
     }while(Date.now()-began<45000)
     const last=heading&&(cm||field)?getBody().trim():''
@@ -619,13 +663,31 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     const found=await recover(receipt.urls,confirmedNoDraft===true)
     if(found)return found
   }
-  let failedImage=-1
+  let failedImage=-1,stalledImage=-1
   let writing=false
-  const work=async (tab,preferPaste=false,resuming=false)=>{
+  // A replacement page may only continue the batch this worker recorded.
+  // Losing the record must not silently reset the author or start at image 1.
+  let checkpoint
+  const resumeReceipt=async()=>{
+    const current=(await chrome.storage.local.get(key))[key]
+    const sameList=field=>Array.isArray(current?.[field])&&current[field].length===checkpoint[field].length&&
+      checkpoint[field].every((value,i)=>value===current[field][i])
+    if(current?.url||current?.urls||current?.writing||checkpoint&&
+      (current?.startedAt!==checkpoint.startedAt||current?.owner!==checkpoint.owner||!sameList('pendingUrls')||!sameList('digests')))
+      throw Error('腾讯云图片续传记录已变化，已停止自动重试，请核对草稿箱')
+    return current
+  }
+  const work=async (tab,preferPaste=false,resuming=false,closeBeforeRetry,transfers)=>{
     report(34,'打开'+site.name+'写作页')
     const checkEditor=()=>platform==='51cto'?pageCall(tab,platform,saveCtoDraft,['ready',title]):
       pageCall(tab,platform,markdownForm,[platform,'ready',title,'','',false,!!receipt?.owner])
     const ready=await checkEditor()
+    // A user-supplied 51CTO editor (after a site challenge) isn't ours to
+    // close. Only the ordinary private upload tab can be replaced.
+    const transfer=transfers?transfers(ready.account,embedded.length,report,async next=>{
+      tab=next
+      return (await checkEditor()).account
+    }):(_i,send)=>send()
     const owner=await fingerprint(ready.account)
     if(receipt?.owner&&receipt.owner!==owner)throw new Error(switched)
     if(owner&&!receipt?.owner){
@@ -650,6 +712,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     }
     const prior=resume&&(receipt.pendingUrls||receipt.urls)
     if(Array.isArray(prior)&&Array.isArray(receipt.digests)&&owner===receipt.owner){
+      if(platform==='tencent'&&receipt.pendingUrls)checkpoint=receipt
       const previous=new Map()
       for(const [i,link] of prior.entries()){
         const digest=receipt.digests[i]
@@ -684,8 +747,16 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
           continue
         }
         report(percent,'上传图片 '+position)
-        const uploaded=platform==='51cto'?await pageCall(tab,platform,uploadCto,[data,i,[...reserved],ready.account||null]):
-          await pageCall(tab,platform,markdownForm,[platform,'image','','',data,preferPaste,ready.account||false])
+        const uploaded=platform==='51cto'?await transfer(i,()=>pageCall(tab,platform,uploadCto,[data,i,[...reserved],ready.account||null])):
+          await uploadTencentImage(tab,data,preferPaste,ready.account,closeBeforeRetry)
+        if(uploaded.stalled&&!uploaded.url){
+          // Only resume a batch with confirmed progress. A second worker
+          // timeout at the same position must not start a third transfer.
+          const error=Error('写作页未响应，尚未提交正文，请重试此平台')
+          if(i>0&&i>stalledImage)error.code='TENCENT_IMAGE_TIMEOUT'
+          stalledImage=i
+          throw error
+        }
         if(platform==='51cto'&&owner&&(await checkEditor()).account!==ready.account)throw Error(switched)
         if(platform==='51cto'&&!reusableImage(uploaded.url,platform))throw Error('图片地址无效或已过期，请重试此平台')
         if(platform==='tencent'&&!reusableImage(uploaded.url))
@@ -697,7 +768,11 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
         if(platform==='51cto')reserved.add(imageObject(uploaded.url,platform))
         resolved.set(digest,uploaded.url)
         urls.push(uploaded.url)
-        if(owner||platform==='tencent')await remember({pendingUrls:[...urls],digests:[...digests],startedAt,owner})
+        if(owner||platform==='tencent'){
+          checkpoint={pendingUrls:[...urls],digests:[...digests],startedAt,owner}
+          await remember(checkpoint)
+        }
+        if(uploaded.stalled)return {resumeAt:i+1}
       }catch(error){
         if(platform==='51cto')throw Object.assign(new Error('51CTO 第 '+(i+1)+'/'+embedded.length+' 张图片上传失败：'+(error.message.includes('未收到编辑器回执')?'图片服务未响应，尚未提交正文':error.message)),{code:error.code})
         failedImage=i
@@ -783,11 +858,19 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     catch{if(!recordId)throw Error('腾讯云草稿回执未保存，请核对草稿箱')}
     return checked??verify(url,body)
   }
-  if(platform==='51cto'&&writer)return work(writer)
+  if(platform==='51cto')return writer?work(writer):withUploadTab(site.entry,(tab,transfers)=>work(tab,false,false,null,transfers))
   let previousFailure=-1,method=false
   const tried=new Set()
   for(let attempt=0;;attempt++){
-    try{return await withDraftTab(site.entry,tab=>work(tab,method,attempt>0))}
+    try{
+      const result=await withDraftTab(site.entry,(tab,_reveal,_retain,close)=>work(tab,method,attempt>0,close))
+      if(!result?.resumeAt)return result
+      // A completed upload was recovered from a stalled page. Resume on a
+      // blank page and revalidate the account, digests and link expiry.
+      receipt=await resumeReceipt()
+      if(attempt>=2*embedded.length)throw Error('腾讯云写作页多次未响应，尚未提交正文，请重试此平台')
+      report(40+Math.floor(40*result.resumeAt/embedded.length),'已核对图片 '+result.resumeAt+'/'+embedded.length+'，正在恢复写作页')
+    }
     catch(error){
       if(writing){
         if(!/核对.*草稿箱/.test(error.message))throw Error('腾讯云未确认保存，请核对平台草稿箱。'+error.message)
@@ -804,8 +887,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
       else if(!tried.has('picker'))method=false
       else if(!tried.has('drop')&&error.via)method='drop'
       else throw error
-      receipt=(await chrome.storage.local.get(key))[key]
-      if(receipt?.url||receipt?.urls)throw error
+      receipt=await resumeReceipt()
       previousFailure=failedImage
       report(40+Math.floor(40*failedImage/embedded.length),'恢复上传图片 '+(failedImage+1)+'/'+embedded.length)
     }

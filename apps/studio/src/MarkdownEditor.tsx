@@ -28,6 +28,7 @@ import {clipboardPictureTag,platformPaste} from './platformClipboard'
 import {ToolGroup} from './ToolGroup'
 import {lineFormat,inlineFormat,headingLevel} from './editorCommands'
 import {Resources,type PictureRepair} from './Resources'
+import {usePasteAccess} from './ImageHostAccess'
 import {renameResource,replaceResource,saveLinkedPictures,saveMatchedOriginals,type PictureMatch,type Resource} from './editorResources'
 import {incomingFile,pictureInput,storeFile,kindOf,fileMarkup,type FileKind} from './articleFiles'
 
@@ -105,6 +106,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
   }
   const replacement=useRef<{item:Resource,group?:Resource[]}|null>(null)
   const [uploadStatus,setUploadStatus]=useState('')
+  const access=usePasteAccess()
   const exporting=useRef<AbortController|null>(null)
   const [exportStatus,setExportStatus]=useState('')
   useLayoutEffect(()=>()=>exporting.current?.abort(),[])
@@ -321,9 +323,11 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
             const dingTalk=html&&/data-(?:clipboard-cangjie|cangjie-content|cangjie-leaf-block)\b/i.test(html)
             const tencentDocs=html&&/tdoc-data-src/i.test(html)
             void imports.enqueue(v.state.selection.main,'正在保存粘贴的图片…',async(signal,progress)=>{
-              const {source,missing,linked,unloadedYuque}=await paste(signal,(done,total)=>progress('正在保存粘贴的图片 '+done+'/'+total))
+              const {source,missing,linked,unloadedYuque,deniedCount,deniedProvider}=await paste(signal,
+                (done,total)=>progress('正在保存粘贴的图片 '+done+'/'+total),undefined,undefined,access.ask)
               signal.throwIfAborted()
-              if(unloadedYuque&&unloadedYuque===missing)callbacks.current.notify('语雀有 '+unloadedYuque+' 张图未加载。请在原文滚动查看图片后重新复制，或在「管理文件」中补图。')
+              if(deniedCount)callbacks.current.notify((deniedProvider==='图床'?'图床':deniedProvider+' ')+'拒绝读取 '+deniedCount+' 处图片，请更新链接后重新复制，或在「管理文件」中补选原图。')
+              else if(unloadedYuque&&unloadedYuque===missing)callbacks.current.notify('语雀有 '+unloadedYuque+' 张图未加载。请在原文滚动查看图片后重新复制，或在「管理文件」中补图。')
               else if(missing&&dingTalk)callbacks.current.notify('钉钉文档有 '+missing+' 处图片未导入。请在原文加载后重新复制，或在「管理文件」中补图。')
               else if(missing&&tencentDocs)callbacks.current.notify('腾讯文档有 '+missing+' 处图片未导入。请等原文加载完成后重新复制，或在「管理文件」中补图。')
               else if(missing)callbacks.current.notify(missing+' 处图片未导入，可在「管理文件」中按行号补选原图。')
@@ -467,6 +471,7 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
       {mode==='分栏'&&<button aria-label="同步滚动" aria-pressed={linked} onClick={()=>setLinked(!linked)}><ArrowDownUp/></button>}
       {modes.map(([name,Icon])=><button key={name} aria-label={name} aria-pressed={mode===name} onClick={()=>{if(name==='预览')setPanels(p=>({...p,find:undefined}));setMode(name)}}><Icon/></button>)}</div></div>
     {tool&&<BlockDialog initial={tool.block} close={closeBlock} save={saveBlock}/>}
+    {access.prompt}
     {managing&&<Resources images={initial.images} source={cm.current?.state.doc.toString()??initial.source} close={closeFiles} localize={localize}
       repair={repair} progress={uploadStatus} message={fileMessage} batch={batch}
       locate={item=>{if(mode==='预览')setMode('编辑');locationRequest.current=item;closeFiles()}}

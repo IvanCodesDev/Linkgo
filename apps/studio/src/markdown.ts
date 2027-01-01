@@ -21,7 +21,7 @@ import xml from 'highlight.js/lib/languages/xml'
 import bash from 'highlight.js/lib/languages/bash'
 import {cleanBody,cleanBodyElement,type Draft} from './data'
 import {articleHtmlBlock,figureBlock,renderedBlockPictures,pictureTag} from './htmlPictures'
-import {pictureLabel} from './articleFiles'
+import {markdownFileAddress,pictureLabel} from './articleFiles'
 export {pictureLabel} from './articleFiles'
 
 // Match CodeMirror's Markdown dialect without loading the editor for imports or delivery.
@@ -829,7 +829,12 @@ export function replacePictures(source:string,plan:ReturnType<typeof sourcePictu
     if(html){
       edits.push({from,to,insert:pictureTag(src,image.alt)})
     }else{
-      const dest=escapeAddress(src).replaceAll('(','%28').replaceAll(')','%29')
+      // Leave an author's existing public link byte-for-byte intact when
+      // no local copy replaced it, including angle brackets and entities.
+      if(address&&/^https:\/\//i.test(src)&&markdownFileAddress(source.slice(address.from,address.to))===src)return
+      // Markdown escaping preserves literal parentheses in an object key.
+      // Replacing them with %28/%29 can invalidate a signed image URL.
+      const dest=escapeAddress(src).replace(/[()]/g,'\\$&')
       if(address)edits.push({from:address.from,to:address.to,insert:dest})
       else edits.push({from,to,insert:'!['+pictureLabel(image.alt)+']('+dest+')'})
     }

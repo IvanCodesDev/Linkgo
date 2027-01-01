@@ -1,0 +1,87 @@
+/* Match the article settings dialog. Only the image area captures drags. */
+.studio-options.cover-crop[open] {
+  width:min(568px,94vw); max-height:93dvh; display:flex; flex-direction:column; overflow:hidden
+}
+.cover-crop .modal-head { flex:none; margin-bottom:16px }
+.cover-crop .modal-head button { padding-inline:4px }
+.crop-content { overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#c3d3e1 transparent }
+.crop-head,.crop-head>span,.crop-head .choice button { display:flex; align-items:center; gap:9px }
+.crop-head { justify-content:space-between; min-height:30px }
+.cover-crop .crop-head .choice { margin:0; width:auto; min-width:0; min-height:0 }
+.cover-crop .crop-head .choice>button { padding:4px 0; font-size:14px; color:inherit; justify-content:flex-start }
+.crop-head .choice-menu { max-height:min(215px,32dvh); scrollbar-width:thin }
+.crop-head .choice-menu button { justify-content:flex-start; background:transparent }
+.crop-head .choice-menu button[aria-selected=true] { font-weight:400 }
+.crop-head .choice-menu svg { margin-left:auto; color:#009ede }
+.crop-head .choice-menu button:is(:hover,:focus-visible) { color:#007cac }
+.crop-head img { object-fit:contain; flex:none }
+.crop-head>button { padding:4px 0 4px 6px }
+.crop-head>button svg { width:15px; height:15px }
+.crop-spec {
+  display:flex; align-items:center; gap:3px 14px; flex-wrap:wrap; margin:2px 0 13px;
+  font-size:12px; line-height:1.6; color:#627386; font-variant-numeric:tabular-nums
+}
+.cover-crop button:focus-visible,.crop-frame:focus-visible { outline:2px solid var(--action-blue); outline-offset:-2px }
+.crop-stage {
+  height:clamp(184px,29dvh,244px); container-type:size; display:grid; place-items:center;
+  overflow:hidden; border-radius:10px; background:#eef4fa
+}
+.crop-frame { position:relative; cursor:grab; touch-action:none; user-select:none }
+.crop-frame:active { cursor:grabbing }
+.crop-frame canvas { position:absolute; pointer-events:none }
+.crop-guide,.crop-corners { position:absolute; inset:0; pointer-events:none }
+.crop-guide {
+  box-shadow:0 0 0 1px #ffffffd9,0 0 0 100vmax #15233853;
+  background:linear-gradient(90deg,transparent calc(100% - 1px),#ffffff72 0),
+    linear-gradient(transparent calc(100% - 1px),#ffffff72 0);
+  background-size:calc(100% / 3) calc(100% / 3)
+}
+.crop-corners {
+  --edge:linear-gradient(white,white); inset:-2px;
+  background:var(--edge) left top,var(--edge) left bottom,var(--edge) right top,var(--edge) right bottom,
+    var(--edge) left top,var(--edge) left bottom,var(--edge) right top,var(--edge) right bottom;
+  background-size:16px 3px,16px 3px,16px 3px,16px 3px,3px 16px,3px 16px,3px 16px,3px 16px;
+  background-repeat:no-repeat; filter:drop-shadow(0 1px 1px #23394c38)
+}
+.crop-ratios,.crop-zoom { display:flex; align-items:center; justify-content:space-between; gap:4px }
+.crop-ratios { flex-wrap:wrap; margin:14px 0 10px }
+.cover-crop .crop-ratios button {
+  padding:6px 10px; font-size:14px; line-height:20px; border-radius:18px; color:inherit; font-variant-numeric:tabular-nums
+}
+.cover-crop .crop-ratios button:is(:hover,[aria-pressed=true]) { color:#0586c5 }
+.cover-crop .crop-ratios button[aria-pressed=true] { background:#e6f6ff; font-weight:600 }
+.crop-zoom { gap:10px; color:#446584 }
+.crop-zoom button { width:26px; padding:6px 0 }
+.crop-zoom output { width:44px; text-align:right; font-variant-numeric:tabular-nums }
+.cover-crop .crop-zoom input {
+  appearance:none; flex:1; min-width:0; height:6px; border:0; padding:0; cursor:pointer;
+  background:linear-gradient(var(--action-blue),var(--action-blue)) left center no-repeat #e7eff7;
+  border-radius:6px
+}
+.crop-zoom input::-webkit-slider-thumb {
+  appearance:none; width:19px; height:19px; border-radius:50%; background:white;
+  border:1px solid #edf3f9; box-shadow:0 2px 6px #16446b30
+}
+.crop-zoom input:focus-visible::-webkit-slider-thumb { box-shadow:0 0 0 3px #bde8fb }
+.cover-crop .crop-actions { margin-top:16px; padding-top:15px; gap:18px }
+.crop-actions small { margin-right:auto }
+.crop-actions .action-btn { min-width:84px }
+.crop-loading { display:grid; place-items:center; min-height:200px; color:#627386 }
+@media(max-width:570px) {
+  .studio-options.cover-crop[open] { padding:18px 15px }
+  .crop-stage { height:clamp(158px,48vw,226px) }
+  .cover-crop .crop-ratios button { padding:5px; font-size:12px }
+  .crop-zoom { gap:6px }
+  .crop-spec { font-size:11px; column-gap:10px }
+  .cover-crop .crop-actions { gap:10px }
+}
+@media(max-width:390px) {
+  .cover-crop .crop-ratios { gap:2px }
+  .cover-crop .crop-ratios button { padding:5px 3px }
+}
+@media(max-height:620px) {
+  .studio-options.cover-crop[open] { padding-block:14px; max-height:96dvh }
+  .cover-crop .modal-head { margin-bottom:8px }
+  .crop-stage { height:clamp(172px,31dvh,184px) }
+  .cover-crop .crop-actions { margin-top:8px; padding-top:8px }
+}

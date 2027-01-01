@@ -33,10 +33,11 @@ export function wechatWriter(log,options={}){
     if(url.pathname==='/cgi-bin/filetransfer'){
       const png=body.indexOf(Buffer.from([137,80,78,71,13,10,26,10]))
       assert.ok(png>=0)
-      const index=body.readUInt32BE(png+16)-128
+      const width=body.readUInt32BE(png+16)
+      const index=width===900&&body.readUInt32BE(png+20)===383?'cover':width-128
       log.uploads.push(index)
       const object=options.collision&&index===1?0:index
-      return {json:{base_resp:{ret:0},content:String(1500+index),cdn_url:'https://mmbiz.qpic.cn/image-'+object+'.png?wx_fmt=png&x='+index}}
+      return {json:{base_resp:{ret:0},content:String(index==='cover'?2500:1500+index),cdn_url:'https://mmbiz.qpic.cn/image-'+object+'.png?wx_fmt=png&x='+index}}
     }
     assert.equal(url.pathname,'/cgi-bin/operate_appmsg')
     assert.equal(url.searchParams.get('sub'),'create')
@@ -161,8 +162,9 @@ export function juejinWriter(log,{repeat=false}={}){
       }
       if(url.hostname===node){
         assert.equal(method,'PUT')
-        const index=body.readUInt32BE(16)-128
-        assert.equal(url.pathname,'/'+object(index+1))
+        const width=body.readUInt32BE(16)
+        const index=width===1280&&body.readUInt32BE(20)===720?'cover':width-128
+        assert.equal(url.pathname,'/'+object((index==='cover'?log.uploads.length:index)+1))
         log.uploads.push(index)
         return {status:200}
       }

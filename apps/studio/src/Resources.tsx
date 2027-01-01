@@ -1,7 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react'
 import {File,Music2,Video,Image as Picture,X} from 'lucide-react'
 import {fileKinds,filePath} from './articleFiles'
-import {renderMarkdownElement} from './markdown'
+import {ImageHostAccess} from './ImageHostAccess'
 import {articleResources,isRemotePicture,matchOriginals,type PictureMatch,type Resource} from './editorResources'
 
 export type PictureRepair={checks:Map<string,boolean>,close:()=>void,resume?:()=>void}
@@ -13,18 +13,17 @@ type ResourceProps={
 }
 export function Resources({source,images,close,rename,replace,remove,locate,localize,repair,progress,message,batch}:ResourceProps){
   const items=useMemo(()=>articleResources(source).map(item=>{
-    // Preflight sees the rendered src. Resolve escaped queries and Unicode paths
-    // through the same renderer, leaving the source offsets and title intact.
-    if(item.html||!isRemotePicture(item)||!/[^\x21-\x7e]|&(?:#?\w+);/.test(item.url))return item
-    const rendered=renderMarkdownElement('![](<'+item.url+'>)',images)
-    const url=rendered.querySelector('img')?.getAttribute('src')
-    return url?{...item,url}:item
-  }),[source,images])
+    // Match the rendered src during repair, but do not reparse its already
+    // decoded query as another Markdown document.
+    if(item.html||!isRemotePicture(item))return item
+    try{return {...item,url:encodeURI(item.url).replace(/%25/g,'%')}}catch{return item}
+  }),[source])
   const remote=useMemo(()=>items.filter(isRemotePicture),[items])
   const [query,setQuery]=useState('')
   const [readable,setReadable]=useState<Map<string,boolean>|undefined>(repair?.checks)
   const [onlyProblems,setOnlyProblems]=useState(!!repair)
   const [checking,setChecking]=useState(false)
+  const [hosts,setHosts]=useState<string[]>([])
   const [error,setError]=useState(false)
   const request=useRef<AbortController|null>(null)
   const checkedFiles=useRef(new Map<string,Blob>())
@@ -51,10 +50,11 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
     request.current?.abort()
     request.current=null
   },[])
-  async function scan(){
+  async function scan(retry=false){
     if(request.current){request.current.abort();return}
     const controller=request.current=new AbortController()
-    checkedFiles.current=new Map()
+    if(!retry)checkedFiles.current=new Map()
+    setHosts([])
     setSelection(undefined)
     setChecking(true)
     setError(false)
@@ -71,7 +71,9 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
       const broken=new Set(await checkPictures([...refs.values()].filter(src=>src&&!links.has(src)),controller.signal))
       if(links.size){
         const {scanOriginals}=await import('./distributionImages')
-        const failures=await scanOriginals(links,controller.signal,checkedFiles.current)
+        const origins=new Set<string>()
+        const failures=await scanOriginals(links,controller.signal,checkedFiles.current,undefined,undefined,origins)
+        if(!controller.signal.aborted)setHosts([...origins].sort())
         for(const src of failures.keys())broken.add(src)
       }
       if(!controller.signal.aborted)setReadable(new Map([...refs].map(([url,src])=>[url,!!src&&!broken.has(src)])))
@@ -89,10 +91,11 @@ export function Resources({source,images,close,rename,replace,remove,locate,loca
   return <dialog ref={dialog} className="resources" aria-labelledby="resources-label" onCancel={close}>
     <div className="modal-head"><h2 id="resources-label">文章文件</h2><button aria-label="关闭" onClick={close}><X/></button></div>
     {!!pictures.length&&<div className="resource-check">
-      <button type="button" disabled={!!progress} onClick={scan}>{checking?'停止检查':readable?'重新检查':'检查正文图片'}</button>
+      <button type="button" disabled={!!progress} onClick={()=>scan()}>{checking?'停止检查':readable?'重新检查':'检查正文图片'}</button>
       <span role="status">{checking?'正在检查…':error?'检查中断，请重试':count?count+' 处需处理':unchecked?'有图片待检查':readable?'图片均可读取':''}</span>
       {count>0&&<button type="button" aria-pressed={onlyProblems} onClick={()=>setOnlyProblems(!onlyProblems)}>{onlyProblems?'显示全部文件':'只看需处理'}</button>}
     </div>}
+    {hosts.length>0&&<ImageHostAccess hosts={hosts} disabled={!!progress||checking} finish={granted=>{if(granted.length)void scan(true)}}/>}
     {batch&&candidates.length>1&&<div className="batch-repair">
       <input hidden ref={picker} type="file" accept="image/*" multiple aria-label="批量选择原图" onChange={event=>{
         const files=Array.from(event.target.files??[])

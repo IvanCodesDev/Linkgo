@@ -134,7 +134,7 @@ function editor({picker=true,insert='',delay=0,previews=[],profileAt=Infinity}={
     document,URL,Event,atob,getComputedStyle:()=>({pointerEvents:'auto'}),
     Date:{now:()=>now},setTimeout(fn,ms){now+=ms;queueMicrotask(fn)}
   })
-  state.run=(mode,title='',body='',file='data:image/png;base64,AA==',preferPaste=false,requireAuthor=false)=>run('tencent',mode,title,body,file,preferPaste,requireAuthor)
+  state.run=(mode,title='',body='',file='data:image/png;base64,AA==',preferPaste=false,requireAuthor=false,id)=>run('tencent',mode,title,body,file,preferPaste,requireAuthor,id)
   return state
 }
 
@@ -543,6 +543,118 @@ test('Tencent resumes separate failures at 4 and 7 without restarting or creatin
   assert.deepEqual(attempts,[1,2,3,4,4,5,6,7,7,8,9,10,11])
   assert.equal(writes,1)
   assert.equal(opens,4)
+})
+
+test('Tencent stalled upload probe is read-only and binds the exact file and profile',async()=>{
+  const e=editor({profileAt:0})
+  const inspect=(account='123')=>e.run('imageReceipt','','','data:image/png;base64,',false,account,'57')
+  const placeholder='![linkgo-57.png](blob:placeholder)'
+  const insertion='![linkgo-57.png](https://images.example/5.png)'
+  for(const body of ['',placeholder]){
+    e.body=body
+    assert.ok((await inspect()).pending)
+    assert.equal(e.body,body)
+  }
+  for(const body of [placeholder+'\n旧稿',insertion.replace('57.png','47.png'),insertion+'\n旧稿']){
+    e.body=body
+    assert.ok((await inspect()).error)
+    assert.equal(e.body,body)
+  }
+  e.body=insertion
+  assert.match((await inspect('456')).error,/账号/)
+  assert.equal((await inspect()).url,'https://images.example/5.png')
+  assert.equal(e.body,insertion)
+  assert.deepEqual(e.events,[])
+})
+
+for(const fault of ['frozen','late','account','permanent','changed','close','lost','unstable'])test('Tencent worker deadline at 5/7: '+fault,async t=>{
+  const entry='https://cloud.tencent.com/developer/article/write-new',url=entry+'?draftId=retained'
+  const images=Array.from({length:7},(_,i)=>({marker:'picture'+i,source:'data:image/png;base64,'+btoa(String(i+1))}))
+  const article={platform:'tencent',taskId:'deadline',title:'多图续传',images,markdown:images.map(i=>'![]('+i.marker+')').join('\n')}
+  const storage={},uploads=[],writes=[],checks=[],removed=[],late=Promise.withResolvers()
+  const key='community:tencent:deadline'
+  const host=i=>'https://files.example/'+i+'.png'
+  let page=0,uploadId,probes=0,closeAttempts=0
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    const timer=new AbortController()
+    if(ms===95000||ms===4500)setImmediate(()=>timer.abort())
+    return timer.signal
+  })
+  globalThis.FileReader=class{async readAsDataURL(blob){this.result='data:image/png;base64,'+btoa(await blob.text());this.onload()}}
+  globalThis.chrome={
+    storage:{local:{get:async()=>structuredClone(storage),set:async record=>Object.assign(storage,structuredClone(record))}},
+    tabs:{
+      create:async({active})=>{
+        assert.equal(active,false)
+        if(page&&!writes.length)assert.ok(removed.includes(page))
+        return {id:++page}
+      },
+      get:async()=>({url:writes.length?url:entry}),
+      remove:async id=>{
+        closeAttempts++
+        if(fault==='close')throw Error('Cannot close')
+        if(fault==='lost')delete storage[key]
+        removed.push(id)
+        // Reply from the discarded page must not become the next image.
+        late.resolve([{result:{url:'https://files.example/stale.png'}}])
+      }
+    },
+    scripting:{executeScript:async({args,target})=>{
+      const [,mode,,body,data,,,id]=args
+      const account=fault==='account'&&page>1?'456':'123'
+      assert.equal(target.tabId,page)
+      if(mode==='image'){
+        const i=Number(atob(data.split(',')[1]))
+        uploads.push(i)
+        if(i===5&&(page===1||fault==='permanent'&&page===2)){
+          uploadId=id
+          return page===1?late.promise:new Promise(()=>{})
+        }
+        return [{result:{url:host(i)}}]
+      }
+      if(mode==='imageReceipt'){
+        assert.ok(uploadId)
+        assert.equal(id,uploadId)
+        assert.equal(data,'data:image/png;base64,')
+        probes++
+        if(fault==='frozen')return new Promise(()=>{})
+        if(fault==='unstable')return probes===1?[{result:{url:host(5)}}]:new Promise(()=>{})
+        if(fault==='changed'||fault==='late')return [{result:{url:host(fault==='changed'&&probes===2?9:5)}}]
+        return [{result:{pending:true}}]
+      }
+      if(mode==='write')writes.push(body)
+      if(mode==='verify')checks.push(body)
+      return [{result:{ready:true,verified:true,account}}]
+    }}
+  }
+  t.after(()=>{delete globalThis.chrome;delete globalThis.FileReader})
+  const send=communityDraft(article,()=>{})
+  if(fault==='late'||fault==='frozen'){
+    assert.equal((await send).url,url)
+    assert.deepEqual(uploads,fault==='late'?[1,2,3,4,5,6,7]:[1,2,3,4,5,5,6,7])
+    assert.deepEqual(writes,[images.map((_,i)=>'![]('+host(i+1)+')').join('\n')])
+    assert.deepEqual(checks,writes)
+    assert.deepEqual(removed.sort(),[1,2,3])
+  }else{
+    await assert.rejects(send,{account:/账号已切换/,permanent:/第 5\/7.*写作页未响应/,changed:/回执已变化/,
+      close:/关闭原写作页/,lost:/续传记录已变化/,unstable:/第 5\/7.*未响应/}[fault])
+    assert.deepEqual(uploads,fault==='permanent'?[1,2,3,4,5,5]:[1,2,3,4,5])
+    assert.deepEqual(writes,[])
+    assert.equal(closeAttempts,page)
+    if(fault==='lost')return
+    assert.deepEqual(storage[key].pendingUrls,[1,2,3,4].map(host))
+    assert.equal(storage[key].writing,undefined)
+    if(fault==='permanent'){
+      // A later manual retry of the old task must refresh even still-valid
+      // URLs once the batch's reuse window has closed.
+      storage[key].startedAt-=30*60*1000
+      assert.equal((await communityDraft(article,()=>{})).url,url)
+      assert.deepEqual(uploads.slice(6),[1,2,3,4,5,6,7])
+      assert.equal(writes.length,1)
+      assert.deepEqual(checks,writes)
+    }
+  }
 })
 
 test('Tencent protects table syntax on new writes and restores both current and historical image mappings',async t=>{

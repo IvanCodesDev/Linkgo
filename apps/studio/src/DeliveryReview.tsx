@@ -8,6 +8,7 @@ import {forTarget,type Variant} from './variants'
 import {titleMeasure,type Preflight} from './preflight'
 import {AccountDialog} from './AccountDialog'
 import {ImageRepair} from './ArticleOptions'
+import {ImageHostAccess} from './ImageHostAccess'
 import './deliveryReview.css'
 
 type Review={article:Draft,report:Preflight,skip?:Target[],checks?:Map<string,boolean>}
@@ -76,6 +77,9 @@ function Destination({id,article,original,issues,status,change,reset,edited}:{
       {hasCover&&<label className="review-cover">
         <input type="checkbox" checked={!!outgoing.cover} onChange={e=>change({cover:e.target.checked?undefined:''})}/>
         本次带上封面
+        {outgoing.cover&&outgoing.coverCrop&&<span className="review-crop" aria-hidden="true">
+          <img src={outgoing.cover} loading="lazy" alt=""/>{outgoing.coverCrop.ratio}
+        </span>}
       </label>}
       {modified&&<button type="button" className="text-action" aria-label={'恢复'+name+'原设置'} onClick={reset}>恢复原设置</button>}
     </div>
@@ -112,6 +116,8 @@ export function DeliveryReview({review,original,close,recheck,confirm,onRepair,o
     </div>}
     <div className="review-list">
       {report.remoteIssue&&<div className="review-fields" role="status">{report.remoteIssue}
+        {report.imageHosts&&<ImageHostAccess hosts={report.imageHosts} disabled={repairing}
+          finish={granted=>{if(granted.length)recheck(copy,[...skip])}}/>}
         <button className="text-action" disabled={repairing} onClick={()=>recheck(copy,[...skip])}>重新检查原图</button>
       </div>}
       {global.map(({message})=><p key={message}>{message}</p>)}
@@ -132,7 +138,10 @@ export function DeliveryReview({review,original,close,recheck,confirm,onRepair,o
         change={patch=>setEdits(previous=>{
           const next={...(previous[id]??article.variants?.[id]),...patch}
           // A disabled cover can come from a previous round of review.
-          if(patch.cover===undefined&&'cover' in patch)next.cover=original.variants?.[id]?.cover||undefined
+          if('cover' in patch){
+            if(patch.cover===undefined)next.cover=original.variants?.[id]?.cover||undefined
+            next.coverCrop=next.cover?original.variants?.[id]?.coverCrop:undefined
+          }
           return {...previous,[id]:next}
         })}/></div>)}
     </div>

@@ -1,4 +1,4 @@
-import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {checkedArticleUploads,imageDigest,uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
@@ -273,8 +273,8 @@ export async function toutiaoDraft(message,report,checkpoint) {
       return frame.result
     }
   }
-  const {id,coverUri,mediaDigest}=message.verifyOnly?{id:message.receiptId,coverUri:message.coverUri,mediaDigest:message.mediaDigest}:await withDraftTab(writer,async tab=>{
-    const run=writerActions(tab)
+  const {id,coverUri,mediaDigest}=message.verifyOnly?{id:message.receiptId,coverUri:message.coverUri,mediaDigest:message.mediaDigest}:await withUploadTab(writer,async(tab,transfers)=>{
+    let run=writerActions(tab)
     report(34,'检查头条号登录状态')
     await loaded(tab.id,writer)
     const {localAuthor,account}=await run('session')
@@ -287,18 +287,26 @@ export async function toutiaoDraft(message,report,checkpoint) {
       if(current.localAuthor!==localAuthor)throw new Error('头条号草稿保存位置已改变，请确认后重试')
       await cache.flush()
     }
+    const transfer=transfers(account,images.length,report,async next=>{
+      tab=next
+      await loaded(tab.id,writer)
+      run=writerActions(tab)
+      await confirmBatch()
+      return account
+    })
     try{
       for (const [i,{marker,source}] of images.entries()) {
         report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
         const data=await imageData(source)
-        assets.set(marker,await upload(data,i+1,()=>run('upload',{data})))
+        assets.set(marker,await upload(data,i+1,()=>transfer(i,()=>run('upload',{data}))))
       }
     }catch(error){
-      if(error.message!==login&&!error.pageTimeout&&!/未响应|限制请求/.test(error.message))await confirmBatch()
+      if(error.message!==login&&!error.stopReads&&!error.pageTimeout&&!/未响应|限制请求/.test(error.message))await confirmBatch()
       throw error
     }
     const html=await articleHtml(tab.id)
     await confirmBatch()
+    upload.assertFresh()
     report(90,'保存头条号草稿')
     const saved=await run('save',{title,excerpt:message.excerpt,html,assets:[...assets],cover:message.cover||null,localAuthor})
     const uri=assets.get(message.cover)?.uri||''

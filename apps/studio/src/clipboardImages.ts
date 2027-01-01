@@ -3,7 +3,8 @@ import {inlinePicture,pictureBytes} from './markdownMetadata'
 import {incomingFile,pictureInput,storeFile} from './articleFiles'
 import {clipboardImageFields,clipboardImageSource,clipboardTemplate,missingPicture,pastedMarkdown} from './markdown'
 import {imageBatchReader,importImages} from './importImages'
-import {isDingTalkImage} from '../scripts/clipboardCdn.mjs'
+import {ImageDenied,isDingTalkImage} from '../scripts/clipboardCdn.mjs'
+import {ImageHostNeeded,privateImageUrl} from './imageAccess'
 import {tencentImage} from './tencentClipboard'
 
 // Desktop clipboard files often share "image.png". Reserve unambiguous
@@ -90,15 +91,6 @@ export function matchClipboardImages(urls:string[],files:File[],pairTemporary=fa
 
 const temporary=/^(file:|blob:|cid:|data:image\/|$)/i
 const embedded=/^data:image\//i
-// Read decoded parameter names as URLSearchParams does. A clipboard
-// can carry both HTML entities and encoded query keys in the same URL.
-export function privateImageUrl(url:URL){
-  if(url.username||url.password)return true
-  for(const key of url.searchParams.keys()){
-    if(/^(?:x-amz-.+|x-goog-signature|(?:x-|x-oss-|q-)?signature|x-oss-security-token|ossaccesskeyid|tmpcode|key-pair-id|access_token|token|(?:x-orig-)?(?:sign|authkey|expires)|auth_key|x-cos-security-token)$/i.test(key))return true
-  }
-  return false
-}
 
 // Match a caption only to a private resource actually used as a picture.
 // Keep ordinary links even if a different page has a signed query.
@@ -210,10 +202,15 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
   const pictures=files.filter(pictureInput)
   const matched=matchClipboardImages(resources.map(item=>item.url),pictures,true)
   const byNode=new Map(Array.from(matched,([index,file])=>[resources[index].image,file]))
-  return async(signal:AbortSignal,progress:(done:number,total:number)=>void,save=storeFile,download=readRemote)=>{
+  return async(signal:AbortSignal,progress:(done:number,total:number)=>void,save=storeFile,download=readRemote,
+    askAccess?:(hosts:string[],signal:AbortSignal)=>Promise<string[]>)=>{
     const saved=new Map<File|string,Promise<string|undefined>>()
     const fetchPicture=imageBatchReader(download)
-    let missing=0,linked=0,unloadedYuque=0
+    const blocked=new Map<string,string>()
+    const denied=new Map<string,string>()
+    const deniedProviders=new Set<string>()
+    const paths=new Map<HTMLImageElement,string>()
+    let missing=0,linked=0,unloadedYuque=0,deniedCount=0
     function cache(key:File|string,bytes:()=>Promise<File|undefined>,inner:AbortSignal){
       let local=saved.get(key)
       if(!local){
@@ -225,7 +222,7 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
       }
       return local
     }
-    await importImages(resources,signal,async({image,url},inner)=>{
+    async function resolve({image,url}:typeof resources[number],inner:AbortSignal){
       const file=byNode.get(image)
       let path=file?await cache(file,()=>incomingFile(file).catch(()=>undefined),inner):undefined
       const candidates=remote?.get(image)??[url]
@@ -233,11 +230,48 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
         if(path)break
         if(embedded.test(src))path=await cache(src,()=>embeddedFile(src,inner),inner)
         else if(remote&&/^https:\/\//i.test(src)){
-          path=await cache(src,()=>fetchPicture(src,inner).catch(()=>{inner.throwIfAborted();return undefined}),inner)
+          path=await cache(src,()=>fetchPicture(src,inner).catch(error=>{
+            inner.throwIfAborted()
+            if(error instanceof ImageHostNeeded)blocked.set(src,error.host)
+            if(error instanceof ImageDenied)denied.set(src,error.provider)
+            return undefined
+          }),inner)
         }
       }
       inner.throwIfAborted()
+      if(path)paths.set(image,path)
+    }
+    await importImages(resources,signal,resolve,progress)
+    // A successful alternative needs no extra permission. Keep private
+    // links only in this paste until the user chooses whether to retry.
+    if(askAccess&&blocked.size){
+      const hosts=new Set<string>()
+      const pending=resources.filter(({image})=>!paths.has(image))
+      for(const {image} of pending)for(const src of remote?.get(image)??[]){
+        const host=blocked.get(src)
+        if(host)hosts.add(host)
+      }
+      const granted=new Set(hosts.size?await askAccess([...hosts].sort(),signal):[])
+      if(granted.size){
+        const retry=new Set<string>()
+        for(const [src,host] of blocked)if(granted.has(host)){
+          saved.delete(src)
+          retry.add(src)
+        }
+        await importImages(pending.filter(({image})=>remote?.get(image)?.some(src=>retry.has(src))),signal,resolve,progress)
+      }
+    }
+    signal.throwIfAborted()
+    for(const {image,url} of resources){
+      const file=byNode.get(image)
+      let path=paths.get(image)
       if(!path&&remote){
+        const candidates=remote.get(image)??[url]
+        const refused=candidates.find(src=>denied.has(src))
+        if(refused){
+          deniedProviders.add(denied.get(refused)!)
+          deniedCount++
+        }
         // A document-only resource can appear to work for the author but
         // cannot be relied on by readers or other publishing platforms.
         path=candidates.find(src=>{
@@ -257,8 +291,9 @@ export function clipboardImages(html:string|HTMLTemplateElement,files:File[],bas
         if(!url&&!file&&image.closest('ne-card[data-card-name="image"]'))unloadedYuque++
         image.replaceWith(missingPicture(image.alt))
       }
-    },progress)
-    return {source:serialize?serialize():pastedMarkdown(fragment,base,undefined,!!remote),missing,linked,unloadedYuque}
+    }
+    const deniedProvider=deniedProviders.size===1?[...deniedProviders][0]:'图床'
+    return {source:serialize?serialize():pastedMarkdown(fragment,base,undefined,!!remote),missing,linked,unloadedYuque,deniedCount,deniedProvider}
   }
 }
 

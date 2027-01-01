@@ -1,4 +1,5 @@
 import {filePath,markdownFileAddress,pictureInput} from './articleFiles'
+import {publicPicture} from './imageAccess'
 import {articleAnchorId} from './articleAnchors'
 import {hasPasteDefinitions} from './editorImports'
 import {clipboardPictureTag,markdownImageTags} from './markdownImageTags'
@@ -293,8 +294,8 @@ function urls(image:HTMLImageElement,base?:string){
     if(/^data:image\//i.test(src)){values.add(src);continue}
     try{
       const url=new URL(src.startsWith('//')?'https:'+src:src,base)
-      if(!/^https?:$/.test(url.protocol)||url.username||url.password||url.port||
-        !url.hostname.includes('.')||/^(?:\d+\.|.*\.(?:local|localhost|internal)$)/i.test(url.hostname))continue
+      // Preserve display-only HTTP links without changing the scheme.
+      if(!publicPicture(url,true))continue
       values.add(url.href)
     }catch{ /* Unresolved relative path. Match a clipboard file below. */ }
   }

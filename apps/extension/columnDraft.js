@@ -1,5 +1,5 @@
 import {checkExcerpt} from './draftExcerpt.js'
-import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withUploadTab} from './draftTabs.js'
 import {imageData} from './imageData.js'
 import {checkedArticleUploads,uploadCache} from './uploadCache.js'
 import {columnLink} from './columnLinks.mjs'
@@ -356,7 +356,7 @@ export async function columnDraft(article,report,checkpoint){
   const title=article.title.trim()
   if(!title||!article.html.trim())throw Error(name+'需要标题和正文')
   const address=verifyOnly?columnLink(platform,receiptId):editors[platform]
-  return withDraftTab(address,async tab=>{
+  return withUploadTab(address,async(tab,transfers)=>{
     report(32,'检查'+name+'写作页')
     const target=new URL(address)
     const origin=target.origin
@@ -367,16 +367,19 @@ export async function columnDraft(article,report,checkpoint){
         ['id','aid','article_id','draft_id'].some(key=>url.searchParams.has(key)))
         throw Error(name+'写作地址已改变，已停止写入')
     }
-    for(let n=0;;n++){
-      const current=await chrome.tabs.get(tab.id)
-      if(!current.pendingUrl&&n>5&&(!current.url||/\/(?:passport|login|newlogin|signin)(?:[./?#]|$)/i.test(current.url)))throw Error(login)
-      if(await draftDocumentReady(tab.id,current,origin)){
-        if(!verifyOnly)checkWriter(current)
-        break
+    async function loaded(){
+      for(let n=0;;n++){
+        const current=await chrome.tabs.get(tab.id)
+        if(!current.pendingUrl&&n>5&&(!current.url||/\/(?:passport|login|newlogin|signin)(?:[./?#]|$)/i.test(current.url)))throw Error(login)
+        if(await draftDocumentReady(tab.id,current,origin)){
+          if(!verifyOnly)checkWriter(current)
+          break
+        }
+        if(n>=100)throw Error(name+'写作页未就绪')
+        await delay(250)
       }
-      if(n>=100)throw Error(name+'写作页未就绪')
-      await delay(250)
     }
+    await loaded()
     async function accountId(){
       for(let i=0;;i++){
         try{return (await invoke(tab,platform,'account',verifyOnly?{}:{title})).uid}
@@ -412,16 +415,22 @@ export async function columnDraft(article,report,checkpoint){
       await confirmAccount()
       await cache.flush()
     }
+    const transfer=transfers(uid,article.images.length,report,async next=>{
+      tab=next
+      await loaded()
+      await confirmBatch()
+      return uid
+    })
     for(const [i,item] of article.images.entries()){
       const step='第 '+(i+1)+'/'+article.images.length+' 张图片'
       report(35+Math.floor(48*i/article.images.length),'上传'+step)
       try{
         const data=await imageData(item.source,{portable:true,maxBytes:8*1024*1024})
         if(!wb&&data.startsWith('data:image/gif;')&&(await (await fetch(data)).blob()).size>8*1024*1024)throw Error('GIF 超过 8 MB，请更换原图')
-        const image=await upload(data,i+1,()=>wb?weiboImage(data):invoke(tab,platform,'upload',{uid,image:data}))
+        const image=await upload(data,i+1,()=>wb?weiboImage(data):transfer(i,()=>invoke(tab,platform,'upload',{uid,image:data})))
         images.set(item.marker,image)
       }catch(error){
-        if(/^请登录/.test(error.message))throw error
+        if(/^请登录|账号已切换/.test(error.message)||error.pageTimeout||error.stopReads)throw error
         await confirmBatch()
         if(error.message.startsWith(name+step))throw error
         throw Error(name+step+'上传失败，'+error.message)
@@ -432,6 +441,7 @@ export async function columnDraft(article,report,checkpoint){
     const plan=images.size?await invoke(tab,platform,'plan',{html:article.html,images:[...images]}):{}
     await confirmBatch()
     checkWriter(await chrome.tabs.get(tab.id))
+    upload.assertFresh()
     report(86,'保存'+name+'草稿')
     let id
     try{

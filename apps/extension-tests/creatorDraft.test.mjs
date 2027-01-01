@@ -498,6 +498,67 @@ test('X cold verification reloads only the recorded URL and never invokes Write 
   assert.ok(created.every(tab=>!tab.active&&tab.url===x))
 })
 
+for(const [platform,url] of [['douyin',dy],['x',x]]){
+  for(const mode of ['pending','accepted','switched','blank','stale','twice','unbound','close']){
+    test(platform+' / frozen fifth native photo on a pinned article / '+mode,async t=>{
+      const owner='a'.repeat(64),order='b'.repeat(64)+'.'+'c'.repeat(64)
+      const images=Array.from({length:7},(_,i)=>({marker:'linkgoasset'+String(i).repeat(32),source:'data:image/png;base64,'+btoa(String(i))}))
+      const pictures=images.map(item=>item.marker),offsets=pictures.map((_,i)=>i)
+      const before={createImageBitmap:globalThis.createImageBitmap,FileReader:globalThis.FileReader}
+      t.after(()=>{for(const [k,v] of Object.entries(before))if(v===undefined)delete globalThis[k];else globalThis[k]=v})
+      let conversions=0
+      globalThis.createImageBitmap=async()=>({width:512,height:512,close(){}})
+      globalThis.FileReader=class{async readAsDataURL(blob){
+        conversions++
+        this.result='data:image/png;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+        this.onload()
+      }}
+      t.mock.method(AbortSignal,'timeout',()=>{
+        const controller=new AbortController()
+        setImmediate(()=>controller.abort())
+        return controller.signal
+      })
+      const sent=[],closed=[]
+      const {actions,created}=mockBrowser(t,async (step,tab,[,,data])=>{
+        if(step==='new')tab.url=url
+        const plan={url,hash:'v2:fixture',owner:mode==='unbound'?undefined:owner,pictures,offsets}
+        if(step==='plan')return plan
+        if(step==='picture'){
+          sent.push(data.index)
+          assert.equal(data.file,images[data.index].source)
+          if(data.index===2&&(tab.id===1||mode==='twice'))return new Promise(()=>{})
+          return {url,batchOrder:order}
+        }
+        if(step==='resume'){
+          assert.deepEqual(closed,[1])
+          assert.equal(tab.url,url)
+          assert.deepEqual(data.recovery,{count:4,order})
+          return {...plan,owner:mode==='switched'?'d'.repeat(64):owner,hasText:mode!=='blank',
+            recovered:true,inserted:mode==='stale'?3:mode==='accepted'?5:4}
+        }
+        return {url,ok:true}
+      })
+      const remove=chrome.tabs.remove
+      chrome.tabs.remove=async id=>{
+        if(mode==='close')throw Error('关闭失败')
+        closed.push(id)
+        await remove(id)
+      }
+      const send=creatorDraft({...article,platform,images},noop)
+      const complete=mode==='pending'||mode==='accepted'
+      if(complete)await send
+      else await assert.rejects(send,/草稿箱|未能关闭/)
+      assert.equal(conversions,7)
+      assert.ok(created.slice(1).every(tab=>tab.url===url&&!tab.active))
+      assert.equal(actions.filter(s=>s==='new').length,1)
+      assert.equal(actions.filter(s=>s==='write').length,1)
+      assert.equal(actions.filter(s=>s==='resume').length,['unbound','close'].includes(mode)?0:1)
+      assert.equal(actions.filter(s=>s==='save').length,Number(complete))
+      assert.deepEqual(sent,[6,5,4,3,2,...(mode==='pending'?[2,1,0]:mode==='accepted'?[1,0]:mode==='twice'?[2]:[])])
+    })
+  }
+}
+
 test('Douyin resumes an interrupted image on its exact draft once without replaying text',async t=>{
   const marker='linkgoasset'+'f'.repeat(32)
   const before={createImageBitmap:globalThis.createImageBitmap,FileReader:globalThis.FileReader}

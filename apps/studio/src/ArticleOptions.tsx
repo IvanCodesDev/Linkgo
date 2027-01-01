@@ -110,11 +110,12 @@ export function ArticleOptions({article,images,update,onBusy,previewVersion}:{on
     <summary>简介与封面<span className="muted">{article.excerpt?.trim()||article.cover?'已设置':'选填'}</span></summary>
     <div className="option-fields">
       <ExcerptField article={article} update={update}/>
-      <div>文章封面<Choice label="文章封面" value={article.cover||''} onChange={value=>update({cover:value||undefined})} options={[
+      <div>文章封面<Choice label="文章封面" value={article.cover||''} onChange={value=>{if(value!==article.cover)update({cover:value||undefined,coverCrop:undefined})}} options={[
         ['','无封面'],...(article.cover&&!covers.has(article.cover)?[[article.cover,'当前封面']]:[]),
         ...covers
       ]}/></div>
-      <CoverUpload previewVersion={previewVersion} cover={article.cover} onChange={cover=>update({cover})} onBusy={onBusy}/>
+      <CoverUpload previewVersion={previewVersion} cover={article.cover} crop={article.coverCrop} batch={{article,update}}
+        onChange={(cover,coverCrop)=>update({cover,coverCrop})} onBusy={onBusy}/>
     </div>
   </details>
 }

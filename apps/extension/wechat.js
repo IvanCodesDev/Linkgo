@@ -1,5 +1,5 @@
 import {readUploadImage} from './imageData.js'
-import {draftScript,editTab,withDraftTab} from './draftTabs.js'
+import {draftScript,editTab,withUploadTab} from './draftTabs.js'
 import {articleImageBatch,imageDigest,uploadCache} from './uploadCache.js'
 const home = 'https://mp.weixin.qq.com/'
 const loginMessage = '请在当前浏览器登录微信公众号，再继续分发'
@@ -20,7 +20,7 @@ function inspectPage(options) {
 async function withAccountPage(action) {
   let untouched=true
   const lock=()=>{untouched=false}
-  const visit=()=>withDraftTab(home, async (tab, reveal) => {
+  const connect=async tab=>{
     let guest
     for (let i = 0; i < 150; i++) {
       await pause(250)
@@ -44,10 +44,12 @@ async function withAccountPage(action) {
       const [snapshot] = await inspectPage({target: {tabId: tab.id}, func: () => document.readyState!=='loading' && location.href})
       if (!snapshot?.documentId || snapshot.result !== current.url) continue
       const target = {tabId: tab.id, documentIds: [snapshot.documentId]}
-      return await action({target, token, tabId: tab.id, reveal, lock})
+      return {target, token, tabId:tab.id}
     }
     throw new Error('公众号页面加载超时，请稍后再试')
-  })
+  }
+  const visit=()=>withUploadTab(home,async(tab,transfers,reveal)=>
+    action({...await connect(tab),reveal,lock,connect,transfers}))
   try{return await visit()}
   catch(error){
     // Retry only a read, once. A new visit rechecks the stored owner.
@@ -149,7 +151,7 @@ const validFileId=value=>typeof value==='string'?!!value.trim()&&value!=='0':Num
 export async function wechatDraft({taskId, title, html, images, cover, excerpt}, report,
   beforeSubmit = async () => {}, onRejected = async () => {}, onConfirmed = async () => {}) {
   report(32, '检查公众号登录状态')
-  return withAccountPage(async ({target, tabId, token, lock}) => {
+  return withAccountPage(async ({target, tabId, token, lock,connect,transfers}) => {
     let coverId = '', coverUrl = ''
     const readAccount=async target=>{
       const value=(await draftScript({target,func:uploadImage,args:[null,token]},6500,'公众号账号页未响应，请稍后重试'))[0]?.result
@@ -157,6 +159,10 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
       return typeof value==='string'?value:''
     }
     const account=taskId&&await readAccount(target)
+    const transfer=transfers(account,images.length,report,async next=>{
+      ;({target,tabId,token}=await connect(next))
+      return readAccount(target)
+    })
     const cache=await uploadCache('wechat',taskId,account,false,{deferWrites:true})
     const assets=articleImageBatch('公众号',images.length)
     const sameAccount=async page=>{
@@ -176,7 +182,7 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
       const digest=await imageDigest(dataUrl)
       const known=assets.get(digest)
       const asset=known&&(cover!==marker||validFileId(known.fileId))?known:await cache.use(dataUrl,async()=>{
-        const [upload] = await draftScript({target, func: uploadImage, args: [dataUrl,token,account||null]},35000,'上传' + label + '超时')
+        const [upload] = await transfer(index,()=>draftScript({target, func: uploadImage, args: [dataUrl,token,account||null]},35000,'上传' + label + '超时'))
           .catch(error => {if(error.pageTimeout)throw error;throw new Error('上传' + label + '中断，请检查公众号连接')})
         const result = upload?.result
         if(result?.changed)throw Error('公众号账号或页面已切换，未上传' + label + '，请切回原账号后重试')
@@ -207,6 +213,7 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
     report(84, '打开公众号图文编辑器')
     const editor = await loadEditor(tabId, token)
     await sameAccount(editor)
+    assets.assertFresh()
     report(88, '保存公众号草稿')
     lock()
     await beforeSubmit()

@@ -101,7 +101,7 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
     }
     let loading=true
     try{
-      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle,pictureResults},{sendDraft,taskBodies},{canCreateAnother},{inspectConversions,inspectionFor},notion]=
+      const [{checkDistributionPictures,distributionCover,imageProblems,inspectArticle,pictureResults,plannedCovers},{sendDraft,taskBodies},{canCreateAnother},{inspectConversions,inspectionFor},notion]=
         await Promise.all([import('./preflight'),import('./sendDraft'),import('./tasks'),import('./deliveryCompatibility'),
           article.source?.platform==='notion'?import('./notionParagraphs'):undefined])
       // The user may have changed articles while the first click loaded the writers.
@@ -126,13 +126,34 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
         if(visible)display()
       }
       const files=session.originals??=new Map()
-      const prepared=await prepareOriginals(plan,article.cover,files,controller.signal,progress)
+      let prepared=await prepareOriginals(plan,article.cover,files,controller.signal,progress)
       if(controller.signal.aborted||location.hash!==path)return
       if(!prepared.allowed.length){
         const failed=prepared.failedRemote??[]
         const checks=failed.some(src=>plan.pictures.includes(src))?pictureResults(plan.pictures,failed):undefined
         setReview({session,article,locationApproved,skip:inspect?.skip,report:prepared,checks})
         return
+      }
+      if(article.cover||Object.values(prepared.covers??{}).some(Boolean)){
+        const {automaticCovers}=await import('./coverImage')
+        const fallback='自动调整封面未完成，本次将使用原封面'
+        const unchanged=approved.filter(issue=>issue.message===fallback).map(issue=>issue.platform)
+        const {copies,failed}=await automaticCovers(article,prepared.allowed.filter(id=>!unchanged.includes(id)),files,controller.signal)
+        if(controller.signal.aborted||location.hash!==path)return
+        if(failed.length){
+          prepared={...prepared,changes:prepared.changes.concat(failed.map(platform=>({platform,message:fallback})))}
+        }
+        if(Object.keys(copies).length){
+          const variants={...article.variants}
+          const defaults={...session.coverDefaults}
+          for(const [id,item] of Object.entries(copies)){
+            variants[id]={...variants[id],...item}
+            defaults[id]={...current.variants?.[id],...item}
+          }
+          session.coverDefaults=defaults
+          article={...article,variants}
+          prepared={...prepared,covers:plannedCovers(article,prepared.allowed)}
+        }
       }
       const {failed,report:ready}=await checkDistributionPictures(prepared,article.cover,!!checked,controller.signal,progress,files)
       if(controller.signal.aborted||location.hash!==path)return
@@ -206,7 +227,8 @@ export function useDistribution(current:Draft,preview?:{info:BodyInfo,reportFail
   const remaining=duplicate?.article.targets.filter(id=>isTarget(id)&&!duplicate.existing.some(e=>e.platform===id))??[]
   const ids=[...new Set(duplicate?.existing.map(e=>e.id))]
   const dialog=scan?<DistributionScan {...scan}/>:locationRequest?<DocumentDestinations article={locationRequest.article} close={()=>setLocationRequest(undefined)} confirm={article=>start(article,{approved:locationRequest.approved,locationApproved:true})}/>:review?
-    <DeliveryReview original={current} review={review} close={()=>setReview(undefined)} onRepair={onRepair} onEditTargets={onEditTargets}
+    <DeliveryReview original={review.session.coverDefaults?{...current,variants:{...current.variants,...review.session.coverDefaults}}:current}
+      review={review} close={()=>setReview(undefined)} onRepair={onRepair} onEditTargets={onEditTargets}
       onSkip={unchecked=>rememberSelection(review.article.targets,unchecked)}
       recheck={(article,skip)=>start(article,{inspect:{skip},locationApproved:review.locationApproved})}
       confirm={article=>start(article,{approved:review.report.changes,locationApproved:review.locationApproved})}/>:duplicate&&<dialog ref={modal} className="duplicate" aria-labelledby="duplicate-heading" onCancel={()=>setDuplicate(undefined)}>

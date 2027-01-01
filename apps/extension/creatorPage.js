@@ -768,7 +768,7 @@ export async function creatorPage(platform,mode,data){
       if(owner)plan.owner=owner
       if(mode==='plan')return plan
       if(mode==='resume'&&data.hash&&!data.hash.startsWith('v2:'))plan.legacyHash=await digest(expected)
-      if(!x&&mode==='resume'&&data.hash?.startsWith('v2:')&&hash!==data.hash&&data.url&&input.value===data.title){
+      if(!x&&mode==='resume'&&!data.recovery&&data.hash?.startsWith('v2:')&&hash!==data.hash&&data.url&&input.value===data.title){
         const original=prepare(false,true).root
         const old=description(original)
         const notice='该文本类型暂不支持，请替换素材'
@@ -814,6 +814,19 @@ export async function creatorPage(platform,mode,data){
           actual.offsets.some((n,i)=>n!==expected.offsets[expected.offsets.length-inserted+i])))fail('原稿内容或图片位置有变化，已停止填写')
         if(!canFillEmpty&&!await matchesLayout(layout(editor),await digest(layout(root)),root)){
           fail('原稿排版或链接有变化，已停止填写')
+        }
+        if(mode==='resume'&&data.recovery){
+          // The first photo in this tab may be the previously unanswered
+          // upload. All older positions and CDN paths must still match.
+          const {count,order}=data.recovery
+          const pics=images(editor)
+          if(!owner||!data.owner||!data.url||!order||hash!==data.hash||!actual.text||
+            !Number.isInteger(count)||count<1||count>=expected.offsets.length||
+            ![count,count+1].includes(inserted)||pics.length!==inserted||
+            !pics.every(pic=>loaded(pic)&&(pic.currentSrc||pic.src).startsWith('https://'))||
+            await photoOrder(pics.slice(-count),true)!==order)
+            fail(name+' 原稿配图数量、地址或顺序有变化，已停止补图，请核对草稿箱')
+          plan.recovered=true
         }
         if(mode==='resume')return {...plan,hasText:!!actual.text,inserted,hasCover:coverLoaded()}
         if(!canFillEmpty)fail('已保留编辑器原有内容')
@@ -1083,8 +1096,9 @@ export async function creatorPage(platform,mode,data){
       if(after.text!==before.text||before.offsets.some((n,i)=>after.offsets[i+1]!==n)||
         nextPhoto&&images(editor)[0]===nextPhoto)fail(name+' 正文或配图顺序发生变化，已停止插图')
       const photoProof=data.index===0?await photoOrder(images(editor)):undefined
+      const batchOrder=data.trackBatch&&data.index>0?await photoOrder(images(editor),true):undefined
       check()
-      return {ok:true,url:canonical(),...(photoProof?{photoOrder:photoProof}:{})}
+      return {ok:true,url:canonical(),...(photoProof?{photoOrder:photoProof}:{}),...(batchOrder?{batchOrder}:{})}
     }
     if(mode!=='save'&&mode!=='verify')fail('未知的长文操作')
     async function decode(img){
@@ -1100,15 +1114,15 @@ export async function creatorPage(platform,mode,data){
     // Text offsets cannot detect a swap between two valid photo blocks.
     // Use a set and an order digest only when stable CDN paths are available.
     // URL signatures, decoded images and temporary blob URLs stay in this tab.
-    async function photoOrder(pics){
-      if(pics.length<2)return
+    async function photoOrder(pics,partial=false){
+      if(pics.length<(partial?1:2))return
       const sources=pics.map(img=>img.currentSrc||img.src)
       if(!sources.every(src=>src.startsWith('https://')))return
       const keys=sources.map(src=>{
         const url=new URL(src)
         return url.origin+url.pathname
       })
-      if(new Set(keys).size<2)return
+      if(!partial&&new Set(keys).size<2)return
       const sign=paths=>digest([data.hash,paths])
       return (await Promise.all([sign([...keys].sort()),sign(keys)])).join('.')
     }

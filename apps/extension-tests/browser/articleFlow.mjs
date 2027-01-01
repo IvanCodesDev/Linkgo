@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 export const title='七张配图与一个代码示例'
 export const sourceOrigins={wechat:'https://mp.weixin.qq.com',csdn:'https://blog.csdn.net'}
 const paths={wechat:'/s/local-test',csdn:'/writer/article/details/2839401'}
-export const names={csdn:'CSDN',wechat:'微信公众号',juejin:'稀土掘金',zhihu:'知乎',infoq:'InfoQ',huawei:'华为云开发者社区'}
+export const names={csdn:'CSDN',wechat:'微信公众号',juejin:'稀土掘金',zhihu:'知乎',infoq:'InfoQ',huawei:'华为云开发者社区',
+  '51cto':'51CTO',oschina:'开源中国',tencent:'腾讯云开发者社区'}
 export const paragraphs=['开头段落','图间说明','收尾段落']
 export const positions=[0,1,2,3,4,5,6]
 export const code='if ready:\n    write()\n\n    finish()'
@@ -69,6 +70,22 @@ export async function importArticle(app,platform){
   assert.ok(markdown.includes(reference),markdown)
   assert.doesNotMatch(markdown,/tracking|复制代码|data:image|[?&]scene=5|qpic\.cn|csdnimg\.cn/)
   return editor
+}
+
+export async function pasteMarkdown(page,markdown,onAccess){
+  page.setDefaultTimeout(12000)
+  await page.getByText('新建文章',{exact:true}).click()
+  await page.locator('aside input[type=checkbox]:checked').first().waitFor({state:'detached'})
+  await page.getByLabel('文章标题').fill(title)
+  const field=page.locator('.md-source .cm-content')
+  await field.click()
+  await field.evaluate((el,source)=>{
+    const data=new DataTransfer()
+    data.setData('text/plain',source)
+    el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}))
+  },markdown)
+  if(onAccess)await onAccess()
+  await field.getByText('末段核对',{exact:false}).first().waitFor()
 }
 
 export async function chooseTargets(editor,targets){

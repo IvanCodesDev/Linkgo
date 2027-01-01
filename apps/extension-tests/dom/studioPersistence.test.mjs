@@ -777,9 +777,10 @@ test('two retry buttons claim one attempt and late errors cannot erase a success
   assert.equal(results.filter(Boolean).length,1)
   const receipt={...initial,x:{state:'created',mediaId:'x-test'}}
   assert.equal(await saveTaskResult(receipt,'x'),true)
-  assert.equal(await saveTaskResult(initial,'x'),false)
+  assert.equal(await saveTaskResult({...initial,x:{state:'error',message:'图片上传超时'}},'x'),false)
   assert.equal(await saveTaskResult(attempt,'x','error'),false)
-  assert.deepEqual(await readTasks(initial.id),[receipt])
+  assert.deepEqual(await readTasks(initial.id),[{...receipt,lastProblem:{x:{stage:'分发'}}}])
+  assert.deepEqual(await readTasks('other'),[{...initial,id:'other'}])
 })
 
 async function legacyTasks(rows){

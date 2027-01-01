@@ -12,7 +12,7 @@ import {unwrapLocalPictures,unwrapMarkedPictures} from './deliveryPictureLinks'
 import {hasFormula} from './formulaSyntax'
 
 type Issue={platform?:Target,message:string,provisional?:true}
-export type Preflight={compatibility?:Compatibility,blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>,restoreImages?:string[],remoteIssue?:string,failedRemote?:string[]}
+export type Preflight={compatibility?:Compatibility,blocked:Issue[],changes:Issue[],allowed:Target[],pictures:string[],missingPictures?:boolean,covers?:Partial<Record<Target,string>>,restoreImages?:string[],remoteIssue?:string,failedRemote?:string[],imageHosts?:string[]}
 
 export function distributionCover(cover:string|undefined,targets:readonly string[]=[]){
   return targets.length&&targets.every(id=>id==='baijiahao')?undefined:cover
@@ -177,8 +177,12 @@ export function inspectArticle(article:Draft,selected:Target[],info?:BodyInfo,re
     }
   }
   const allowed=selected.filter(id=>!blocked.some(item=>!item.platform||item.platform===id))
-  const covers=article.variants?Object.fromEntries(allowed.map(id=>[id,id==='baijiahao'?'':forTarget(article,id).cover||''])):undefined
+  const covers=article.variants?plannedCovers(article,allowed):undefined
   return {blocked,changes:changes.filter(item=>item.platform&&allowed.includes(item.platform)),allowed,pictures,...(info.missingClipboard||info.missingNotion?{missingPictures:true}:{}),...(covers?{covers}:{})}
+}
+
+export function plannedCovers(article:Draft,allowed:Target[]){
+  return Object.fromEntries(allowed.map(id=>[id,id==='baijiahao'?'':forTarget(article,id).cover||'']))
 }
 
 // Keep the inspection result in memory. Never put signed image URLs in the route.
@@ -321,11 +325,13 @@ export function inspectPictureChanges(plan:Preflight,cover:string|undefined,meta
       const limit=coverOnly?3:limitsMB[platform]
       const tooLarge=!!(limit&&bytes&&(bytes>limit*1024*1024||platform==='huaweidev'&&bytes===limit*1024*1024))
       const pad=platform==='douyin'&&width&&height&&Math.min(width,height)<110
-      const portable=limit||platform==='primebot'||platform==='baijiahao'
+      const convertFile=(platform==='infoq'||platform==='xiaohongshu')&&/^image\/(?:avif|bmp|x-ms-bmp)$/i.test(type)
+      const portable=limit||platform==='primebot'||platform==='baijiahao'||convertFile
       if(animated&&portable&&(tooLarge||pad||!/^image\/png$/i.test(type))){
         note('转换后会丢失动画，请换用 GIF 或静态图片',true)
         continue
       }
+      if(convertFile)note('将转换为 PNG 后上传')
       const gif=type==='image/gif'
       if(platform==='aistudio'&&isCover&&gif)note('为 GIF，飞桨封面只支持 JPG 或 PNG',true,true)
       if(platform==='huaweidev'&&gif){

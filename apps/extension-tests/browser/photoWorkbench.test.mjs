@@ -30,10 +30,13 @@ async function start(page,pictures){
   await page.locator('.delivery-status').nth(1).waitFor()
 }
 
-for(const repair of [true,false]){
-  test('Workbench / InfoQ and Huawei Cloud in one task, '+(repair?'restart before repairing the suffix':'fourth preview and late picker'),async t=>{
-    const n=repair?9:12
-    const client=await browserWriter(t,{...infoqSite({bundled:true,...(repair?{interruptAt:n-3}:{needsFrameAt:3})}),
+for(const [scenario,n,options] of [
+  ['one reload recovers without a manual retry',9,{interruptAt:6}],
+  ['restart before repairing the suffix',9,{interruptSlots:[8,7,6,5]}],
+  ['fourth preview and late picker',12,{needsFrameAt:3}]
+]){
+  test('Workbench / InfoQ and Huawei Cloud in one task, '+scenario,async t=>{
+    const client=await browserWriter(t,{...infoqSite({bundled:true,...options}),
       otherSites:[huaweiSite({mode:'late picker'})]})
     const {visits,events}=client
     const order=Array.from({length:n},(_,i)=>i)
@@ -50,9 +53,11 @@ for(const repair of [true,false]){
       await start(page,client.pictures.slice(0,n))
       await wait()
       const task=page.url()
-      if(repair){
+      if(options.interruptSlots){
+        // Each interruption persists one more photo. After three automatic
+        // continuations the user must still be able to resume the same draft.
         assert.equal(await completed().count(),1)
-        assert.deepEqual(infoq(),[n-1,n-2,n-3])
+        assert.deepEqual(infoq(),options.interruptSlots)
         assert.deepEqual(huawei(),order)
         await control().waitFor()
         page=await client.restart()
@@ -64,7 +69,8 @@ for(const repair of [true,false]){
       assert.equal(await completed().count(),2)
       assert.ok(events.some(e=>e.available))
       assert.ok(!events.some(e=>e.stuck||e.unexpected))
-      if(!repair)assert.ok(events.some(e=>e.replaced===3&&e.hidden===false))
+      if(options.needsFrameAt!==undefined)assert.ok(events.some(e=>e.replaced===3&&e.hidden===false))
+      else assert.equal(events.filter(e=>e.autosave).length,options.interruptSlots?.length??1)
       await page.reload()
       await wait()
       assert.equal(await completed().count(),2)

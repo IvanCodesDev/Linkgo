@@ -1,5 +1,5 @@
 import {checkExcerpt} from './draftExcerpt.js'
-import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {imageData,insertMarkdownImage} from './imageData.js'
 import {checkedArticleUploads,uploadCache,verifyDraftAccount} from './uploadCache.js'
 
@@ -34,8 +34,9 @@ export async function oscRequest(action,payload){
       ...(payload.excerpt?{summary:payload.excerpt}:{}),catalog:0,originUrl:'',privacy:true,disableComment:false})
   }else return {wrongPage:true}
   const response=await fetch(api+path,options)
-  if(!response.ok||response.status===206||response.headers.has('content-range')||response.headers.has('retry-after'))
-    return {status:response.status,cooldown:response.status===429||response.headers.has('retry-after')}
+  const partial=response.status===206||response.headers.has('content-range')
+  if(!response.ok||partial||response.headers.has('retry-after'))
+    return {status:response.status,cooldown:response.status===429||response.headers.has('retry-after'),partial}
   const json=JSON.parse(await response.text(),(key,value,context)=>{
     // Keep a 64-bit draft ID exact, without rewriting strings in the JSON.
     if((key==='id'||key==='userId')&&typeof value==='number'&&!Number.isSafeInteger(value))
@@ -47,6 +48,11 @@ export async function oscRequest(action,payload){
     if(json.success===false&&!value){
       const loggedOut=/未登录|请登录|尚未登录|登录过期|登录失效/.test(json.message||'')||[401,'401'].includes(json.code)
       if(loggedOut||[403,'403'].includes(json.code))return {status:loggedOut?401:403}
+      // The account endpoint can report a transient error inside HTTP 200.
+      // Only accept explicit codes from a failed, empty envelope.
+      if(action==='account'&&(typeof json.code==='number'||typeof json.code==='string')&&
+        /^(?:408|429|500|502|503|504)$/.test(json.code))
+        return {status:Number(json.code),cooldown:Number(json.code)===429}
     }
     return {invalid:true}
   }
@@ -139,7 +145,8 @@ async function request(tab,action,payload=null){
   })
   // Read-only session checks can fail while the page is reconnecting.
   // Never retry an upload or save after the request may have gone through.
-  if(action==='account'&&!result?.cooldown&&(!result||[408,500,502,503,504].includes(result.status))){
+  const incomplete=result?.partial&&result.status>=200&&result.status<300
+  if(action==='account'&&!result?.cooldown&&(!result||incomplete||[408,500,502,503,504].includes(result.status))){
     await pause(450)
     await ready(tab)
     result=await call()
@@ -191,7 +198,7 @@ export async function oschinaDraft(article,report){
   if(stored?.id)return verify(stored,title,report,article.excerpt,article.taskId)
   if(article.verifyOnly||stored?.pending&&!article.confirmedNoDraft)throw new Error(pending)
   report(33,'检查开源中国登录状态')
-  const receipt=await withDraftTab(home,async tab=>{
+  const receipt=await withUploadTab(home,async(tab,transfers)=>{
     await ready(tab)
     const user=(await request(tab,'account')).id
     if(!valid(user)||!Number.isSafeInteger(Number(user)))throw new Error('开源中国未能确认账号编号，已停止写入')
@@ -202,6 +209,11 @@ export async function oschinaDraft(article,report){
     const images=article.images||[]
     const cache=await uploadCache('oschina',article.taskId,user)
     const upload=checkedArticleUploads(cache,'开源中国',images.length)
+    const transfer=transfers(user,images.length,report,async next=>{
+      tab=next
+      await ready(tab)
+      return (await request(tab,'account')).id
+    })
     for(const [i,image] of images.entries()){
       const position=(i+1)+'/'+images.length
       if(!/^linkgoasset[\da-f]{32}$/.test(image.marker)||!content.includes(image.marker))throw new Error('开源中国稿件缺少图片位置')
@@ -209,7 +221,7 @@ export async function oschinaDraft(article,report){
       try{
         const data=await imageData(image.source,{portable:true,maxBytes:5*1024*1024})
         const asset=await upload(data,i+1,async()=>{
-          const {src}=await request(tab,'image',{data,index:i+1})
+          const {src}=await transfer(i,()=>request(tab,'image',{data,index:i+1}))
           await sameAccount()
           const link=new URL(src,home)
           if(typeof src!=='string'||!src||link.protocol!=='https:'||link.username||link.password||!src.startsWith('/')&&!/^https:\/\//i.test(src))throw new Error('图片地址无效')
@@ -225,6 +237,7 @@ export async function oschinaDraft(article,report){
     await sameAccount()
     const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content.replace(/\r\n?/g,'\n').trim()))
     const expected=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
+    upload.assertFresh()
     report(87,'保存开源中国草稿')
     await chrome.storage.local.set({[key]:{pending:true,user,expected}})
     let response

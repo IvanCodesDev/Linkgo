@@ -34,6 +34,11 @@ async function upload(file,method){
   const bitmap=await createImageBitmap(file)
   const index=bitmap.width-128
   bitmap.close()
+  if(phase==='freeze fifth'&&index===4&&!localStorage.fifthAttempt){
+    localStorage.fifthAttempt='1'
+    await fetch('/fifth',{method:'POST'})
+    throw Error('Unexpected fifth upload response')
+  }
   log({upload:index,method})
   if(phase==='different owner'&&index===0)author.firstChild.dataset.userId='writer_789'
   if(phase==='duplicate image')return location.origin+'/image-0.png?signature='+index

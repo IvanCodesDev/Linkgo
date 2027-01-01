@@ -1,5 +1,6 @@
 import {ImageBackoff,readImageResponse} from '../../extension/imageMetadata.mjs'
-import {matchClipboardImages,clipboardPictureFiles,privateImageUrl} from './clipboardImages'
+import {matchClipboardImages,clipboardPictureFiles} from './clipboardImages'
+import {privateImageUrl} from './imageAccess'
 import {removeHiddenContent,hiddenCandidates} from './visibleContent'
 import {clipboardSelection} from './clipboardSelection'
 import {normalizeClipboardMath} from './clipboardMath'

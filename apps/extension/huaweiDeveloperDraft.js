@@ -1,4 +1,4 @@
-import {draftScript,withDraftTab} from './draftTabs.js'
+import {draftScript,withUploadTab} from './draftTabs.js'
 import {imageData,markdownImageAddress} from './imageData.js'
 import {bindDraftAccount,imageDigest} from './uploadCache.js'
 import {draftLink,validDigestId} from './draftLinks.mjs'
@@ -247,7 +247,7 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
   let owner
   let committed=verifyOnly?{id:receiptId,digest:bodyDigest}:null
   const disconnected=message=>Object.assign(Error(message),{loading:true})
-  async function work(tab){
+  async function work(tab,transfers){
     let account,documentId
     async function run(action,payload){
       if(account)payload.account=account
@@ -266,7 +266,7 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
         '华为开发者社区写作页未响应').catch(error=>{
           if(!error.pageTimeout)return []
           if(action==='save')throw Error(uncertain)
-          if(action==='image')throw Error('华为开发者社区上传配图时未响应，请稍后重试')
+          if(action==='image')throw Object.assign(error,{message:'华为开发者社区上传配图时未响应，请稍后重试'})
           throw disconnected(error.message)
         })
       const result=documentId&&frame?.documentId&&documentId!==frame.documentId?undefined:frame?.result
@@ -282,21 +282,27 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
       if(action!=='ready'&&result.waiting)throw disconnected('华为开发者社区'+result.waiting+'未就绪')
       return result
     }
-    let guest=0
-    for(let i=0;i<60;i++){
-      await sleep(400)
-      const ready=await run('ready',{images:!committed&&images.length>0,verifyOnly:!!committed})
-      guest=ready.guest?guest+1:0
-      if(guest>=10)throw Error(login)
-      if(ready.ready&&ready.account){
-        account=ready.account
-        if(owner&&account!==owner)throw Error('当前账号已切换，请切回原账号后重试')
-        owner=account
-        await bindDraftAccount('huaweidev',message.taskId,account,!!committed)
-        break
+    async function connect(next){
+      tab=next
+      account=documentId=undefined
+      let guest=0
+      for(let i=0;i<60;i++){
+        await sleep(400)
+        const ready=await run('ready',{images:!committed&&images.length>0,verifyOnly:!!committed})
+        guest=ready.guest?guest+1:0
+        if(guest>=10)throw Error(login)
+        if(ready.ready&&ready.account){
+          account=ready.account
+          if(owner&&account!==owner)throw Error('当前账号已切换，请切回原账号后重试')
+          owner=account
+          await bindDraftAccount('huaweidev',message.taskId,account,!!committed)
+          return account
+        }
+        if(i===59)throw disconnected('华为开发者社区'+(ready.waiting||'写作页')+'未就绪')
       }
-      if(i===59)throw disconnected('华为开发者社区'+(ready.waiting||'写作页')+'未就绪')
     }
+    await connect(tab)
+    const transfer=transfers(owner,images.length,report,connect)
     async function verify(id,digest){
       report(95,'核对华为开发者社区草稿')
       let detail
@@ -327,7 +333,7 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
       let file=uploaded.get(i)
       if(!file){
         const data=await imageData(source,{portable:true,maxBytes:5*1024*1024-1})
-        file=await run('image',{data,index:i+1,cover:isCover})
+        file=await transfer(i,()=>run('image',{data,index:i+1,cover:isCover}))
       }
       const {url,hash}=file
       if(!/^sha256:[a-f0-9]{64}$/.test(hash)||!url)throw Error('华为开发者社区未确认图片上传')
@@ -362,7 +368,7 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
   report(34,'连接华为开发者社区')
   const retried=new Set()
   for(;;){
-    try{return await withDraftTab(writer,work)}
+    try{return await withUploadTab(writer,work)}
     catch(error){
       const stage=committed?'verify':'prepare'
       if(!error.loading||retried.has(stage)){

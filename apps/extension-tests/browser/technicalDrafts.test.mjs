@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {browserWriter} from './browserHarness.mjs'
+import {chooseTargets} from './articleFlow.mjs'
+import {infoqSite} from './infoqWriter.mjs'
+import {huaweiSite} from './huaweiWriter.mjs'
 import {title,excerpt,order,longOrder,resumedUploads,checkLongContent,technicalPost,uploadNumber} from './technicalPost.mjs'
 const primeOrigin='https://dev.primebot.com'
 const oscOrigin='https://my.oschina.net'
@@ -95,6 +98,8 @@ function oscSite(log,opts){
       assert.equal(req.method,'GET')
       log.sessions=(log.sessions||0)+1
       if(opts.busy&&log.sessions===1)return {headers:cors,status:503}
+      if(opts.partialAccount&&log.sessions===1)return respond({userId:'456'},{status:206})
+      if(opts.accountCode&&log.sessions===2)return {headers:cors,json:{success:false,code:opts.accountCode}}
       if(opts.pause)return {json:{success:true,result:{userId:'123'}},
         status:503,headers:{...cors,'Access-Control-Expose-Headers':'Retry-After','Retry-After':'60'}}
       return respond({userId:opts.switched&&log.uploads.includes(1)?'456':'123'})
@@ -141,7 +146,8 @@ function ctoSite(log,opts){
     }
   },api(req){
     const path=req.url.pathname
-    assert.equal(req.method,'POST')
+    if(req.method==='GET'&&path==='/')return {type:'text/html',text:'<main>51CTO</main>'}
+    assert.equal(req.method,'POST',path)
     if(path==='/getUploadSign')return {json:{code:0,data:{sign:'local'}}}
     if(path==='/getUploadConfig'){
       const n=config++
@@ -170,6 +176,46 @@ async function setup(t,platform,opts={}){
   const client=await browserWriter(t,site(log,opts))
   return {client,log,post:technicalPost(client,platform,opts.long)}
 }
+
+test('Workbench / fifteen pictures survive four different interruptions on the first submission',async t=>{
+  const cto={uploads:[],writes:[],reads:[]},osc={uploads:[],writes:[],reads:[]}
+  // Lost save response, partial profile, deferred preview and a remounted
+  // editor. Each writer must resolve its own state within the same job.
+  const client=await browserWriter(t,{...ctoSite(cto,{lost:true}),options:{bundled:true},
+    imageHosts:['mmbiz.qpic.cn'],otherSites:[oscSite(osc,{partialAccount:true}),
+      infoqSite({viewportSlots:[10]}),huaweiSite({mode:'remount before upload'})]})
+  const {page,events}=client
+  const order=Array.from({length:15},(_,i)=>i)
+  const images=order.map(i=>'第 '+(i+1)+' 段\n\n![图'+i+'](https://mmbiz.qpic.cn/image-'+i+'.png?sig=private)')
+  await page.getByText('新建文章',{exact:true}).click()
+  await page.locator('aside input[type=checkbox]:checked').first().waitFor({state:'detached'})
+  await page.getByLabel('文章标题').fill(title)
+  await page.locator('.md-source .cm-content').click()
+  await page.keyboard.insertText(images.join('\n\n')+'\n\n结束段落。')
+  await chooseTargets(page,['51cto','infoq','huawei','oschina'])
+  const statuses=page.locator('.delivery-status')
+  await statuses.filter({hasText:/^(已建稿|保存待确认|需要处理|需登录|平台拒绝|编辑器未就绪)$/})
+    .nth(3).waitFor({timeout:170000}).catch(async error=>{
+      client.assertHealthy()
+      throw Error(await page.locator('.delivery-list').innerText(),{cause:error})
+    })
+  assert.equal(await statuses.filter({hasText:'已建稿'}).count(),4,await page.locator('.delivery-list').innerText())
+  client.assertHealthy()
+  assert.deepEqual(cto.reads,[ctoAddress])
+  assert.deepEqual(osc.reads,[oscId])
+  assert.deepEqual(events.filter(e=>'visited' in e).map(e=>e.visited),[10])
+  assert.ok(events.some(e=>e.remount))
+  assert.deepEqual(events.filter(e=>'upload' in e&&'hidden' in e).map(e=>e.upload),order.toReversed())
+  for(const actual of [cto.uploads,osc.uploads,events.filter(e=>e.method==='picker').map(e=>e.upload)])
+    assert.deepEqual(actual,order)
+  assert.deepEqual([cto.writes.length,osc.writes.length],[1,1])
+  const drafts=events.filter(e=>e.saved).map(e=>e.saved.markdown??e.saved)
+  assert.equal(drafts.length,2)
+  for(const body of [...drafts,cto.writes[0].content,osc.writes[0].content]){
+    assert.deepEqual([...body.matchAll(/image-(\d+)\.png/g)].map(m=>Number(m[1])),order)
+    assert.doesNotMatch(body,/sig=private|_linkgo|blob:|linkgoasset/)
+  }
+})
 
 for(const platform of ['primebot','oschina','51cto'])test(platform+' / long manuscript interrupted at picture ten resumes after restarting Chromium',async t=>{
   const opts={long:true,fail:true}
@@ -262,12 +308,22 @@ test('oschina / a virtualized CodeMirror 6 shows only the top of a complete draf
   assert.deepEqual(log.uploads,[0,1,2])
   checkSaved(log,'oschina')
 })
-test('oschina / a temporary service failure on an account read can recover before the first upload',async t=>{
-  const {client,log,post}=await setup(t,'oschina',{busy:true})
+for(const opts of [{busy:true},{partialAccount:true},{accountCode:'503'}])
+test('oschina / one interrupted account read recovers without replaying a write '+JSON.stringify(opts),async t=>{
+  const {client,log,post}=await setup(t,'oschina',opts)
   const result=await client.deliver(post)
   assert.equal(result.url,oscOrigin+'/u/123/blog/ai-write/draft/'+oscId,JSON.stringify(result))
   checkSaved(log,'oschina')
+  assert.equal(log.writes.length,1)
   assert.deepEqual(log.uploads,[0,1,2])
+})
+test('oschina / an account cooldown in a successful HTTP envelope stops at the first image',async t=>{
+  const {client,log,post}=await setup(t,'oschina',{accountCode:429})
+  const result=await client.deliver(post)
+  assert.match(result.error||'',/暂时限制请求/)
+  assert.equal(log.sessions,2)
+  assert.deepEqual(log.uploads,[0])
+  assert.equal(log.writes.length,0)
 })
 test('oschina / an editor reload during verification can recover without uploading or saving again',async t=>{
   const {client,log,post}=await setup(t,'oschina',{reload:true})

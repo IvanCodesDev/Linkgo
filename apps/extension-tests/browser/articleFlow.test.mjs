@@ -56,7 +56,8 @@ async function crossPlatform(t,from,order){
     const data=log[id]
     // Zhihu receives all the pictures via one paste. The three upload
     // APIs may reuse the same file at multiple positions in the article.
-    assert.deepEqual(data.uploads,id==='zhihu'?order:[...new Set(order)],id)
+    const unique=[...new Set(order)]
+    assert.deepEqual(data.uploads,id==='zhihu'?order:id==='csdn'?unique:[...unique,'cover'],id)
     assert.equal(data.writes.length,1)
     const saved=data.writes[0]
     assert.equal(saved.title??saved.title0,title)
@@ -66,8 +67,8 @@ async function crossPlatform(t,from,order){
       [...body.matchAll(/image-(\d+)\.png/g)].map(m=>Number(m[1]))
     assert.deepEqual(images,order,id)
     if(id==='csdn')checkText(saved.content)
-    if(id==='wechat')assert.match(saved.cdn_url0,/image-0\.png/)
-    if(id==='juejin')assert.match(saved.cover_image,/73owjymdk6\/1~/)
+    if(id==='wechat')assert.match(saved.cdn_url0,/image-cover\.png/)
+    if(id==='juejin')assert.ok(saved.cover_image.includes('73owjymdk6/'+(unique.length+1)+'~'))
   }
   await editor.reload()
   await allDone()
@@ -98,7 +99,7 @@ for(const target of ['csdn','wechat'])test(target+' / two different uploads retu
   await chooseTargets(editor,[target])
   const row=editor.locator('.delivery-row').filter({hasText:names[target]})
   await row.filter({hasText:/已建稿|地址重复|保存待确认|需要处理/}).waitFor({timeout:25000})
-  assert.match(await row.innerText(),/第 2\/7 张图片.*第 1 张.*地址重复/)
+  assert.match(await row.innerText(),new RegExp('第 2/'+(target==='wechat'?8:7)+' 张图片.*第 1 张.*地址重复'))
   assert.deepEqual(log.uploads,[0,1])
   assert.equal(log.writes.length,0)
   problem.collision=false
@@ -107,7 +108,7 @@ for(const target of ['csdn','wechat'])test(target+' / two different uploads retu
     app.assertHealthy()
     throw Error(await row.innerText(),{cause:err})
   })
-  assert.deepEqual(log.uploads,[0,1,...positions])
+  assert.deepEqual(log.uploads,[0,1,...positions,...(target==='wechat'?['cover']:[])])
   assert.equal(log.writes.length,1)
   const saved=log.writes[0].content0??log.writes[0].content
   assert.deepEqual([...saved.matchAll(/image-(\d+)\.png/g)].map(m=>Number(m[1])),positions)
@@ -169,7 +170,7 @@ for(const from of ['wechat','csdn'])test(from+' / conflicting receipts and Zhihu
       const action=id==='csdn'?'核对原稿':'核对分发结果'
       assert.equal(await row(id).getByRole('button',{name:action,exact:true}).count(),1)
       assert.equal(log[id].writes.length,1)
-      assert.deepEqual(log[id].uploads,positions)
+      assert.deepEqual(log[id].uploads,id==='wechat'?[...positions,'cover']:positions)
     }
   }
   await uncertain()
@@ -185,7 +186,7 @@ for(const from of ['wechat','csdn'])test(from+' / conflicting receipts and Zhihu
   if(target==='wechat')await waitFor('wechat',/尚未确认结果|保存待确认/)
   for(const id of [target,'zhihu']){
     assert.equal(log[id].writes.length,1)
-    assert.deepEqual(log[id].uploads,positions)
+    assert.deepEqual(log[id].uploads,id==='wechat'?[...positions,'cover']:positions)
   }
   app.assertHealthy()
 })

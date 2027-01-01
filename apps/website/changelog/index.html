@@ -12,9 +12,20 @@
   <main class="release-notes">
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>更新记录</h1>
-    <h2 id="beta">LinkGo <span data-extension-version>1.2.0 Beta</span></h2>
+    <h2 id="beta">LinkGo <span data-extension-version>1.2.1 Beta</span></h2>
     <p class="release-actions"><a class="guide-action" href="../install/#download">下载扩展</a><a href="../install/#update">更新已有版本</a><a href="#history">历史版本 ↓</a></p>
-    <p>本版重点改进多图文章的首次分发和草稿核对。仍支持 <a href="../platforms/">35 个分发目标</a>，公开发布由你在目标平台完成。</p>
+    <p>同一篇文章可以为不同平台保留不同的封面构图。LinkGo 支持 <a href="../platforms/">35 个分发目标</a>，公开发布由你在目标平台完成。</p>
+    <ul class="release-changes">
+      <li><strong>自动裁剪封面</strong>　支持独立封面且有尺寸预设的平台，会在分发前自动生成居中裁剪的副本。用作正文首图的封面默认保留完整画面。</li>
+      <li><strong>单独调整构图</strong>　点<a href="../docs/distribution/#options">「调整封面」</a>，选择平台即可查看默认尺寸，拖动或缩放图片。点「重置」只恢复当前平台的默认构图。<a href="../docs/editor/#backup">文章库备份</a>会保留原图和各平台的裁剪设置。</li>
+      <li><strong>外链配图</strong>　扩展新增对常用云存储图片域名的访问权限。遇到其他图床的读取限制，可按域名<a href="../docs/editor/#check-images">允许读取原图</a>，也可以手动补图。</li>
+      <li><strong>多图分发与诊断</strong>　改进 InfoQ 长文图片核对和腾讯云图片上传中断后的处理。重试成功后，在任务详情展开<a href="../docs/distribution/#recovery">「分发诊断」</a>，仍可查看上次的问题类型和图片序号。</li>
+    </ul>
+
+    <h2 id="history">历史版本</h2>
+    <h3 class="release-entry" id="v1.2.0-beta">1.2.0 Beta</h3>
+    <p class="release-meta"><time datetime="2027-01-01">2027 年 1 月 1 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.0-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.0-beta/linkgo-extension.zip">下载 1.2.0</a></p>
+    <details><summary>多图分发、离线图文包与草稿核对</summary>
     <ul class="release-changes">
       <li><strong>图片与迁移</strong>　分发前先读取需要上传的外链原图。同一轮分发可复用已读取的图片，缺图时可<a href="../docs/editor/#check-images">批量补图</a>。换电脑时，用<a href="../docs/editor/#export">离线图文包</a>带走正文、封面和配图。</li>
       <li><strong>首次分发</strong>　<a href="../docs/distribution/#infoq">InfoQ</a> 会等待长文中的图片加载，核对原稿后可按提示补齐缺图。<a href="../docs/distribution/#huawei">华为云</a>写作页重新加载时，先等上传入口就绪。开源中国按完整的 Markdown 正文核对长文。</li>
@@ -23,7 +34,8 @@
       <li><strong>文档与笔记</strong>　加强飞书、语雀和 Notion 的保存核对。Obsidian 写入中断后，重试时沿用原文件名，遇到已改动的文件会停止覆盖。</li>
     </ul>
 
-    <h2 id="history">历史版本</h2>
+    </details>
+
     <h3 class="release-entry" id="v1.1.1-beta">1.1.1 Beta</h3>
     <p class="release-meta"><time datetime="2026-12-29">2026 年 12 月 29 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.1.1-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.1.1-beta/linkgo-extension.zip">下载 1.1.1</a></p>
     <p>修复知乎图片下方的空图注被计入正文，导致草稿误报「保存待确认」的问题。旧任务有草稿地址时，可直接<a href="../docs/distribution/#zhihu">核对知乎原稿</a>。</p>

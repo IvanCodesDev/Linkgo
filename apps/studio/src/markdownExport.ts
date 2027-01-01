@@ -1,7 +1,7 @@
 import {Zip,ZipPassThrough} from 'fflate'
 import {assetFragment,canRestoreFile,completeCachedFile,digest,filePath,matchesAsset,openFileCache,originalName} from './articleFiles'
 import {blockLinks} from './htmlPictures'
-import {articleResources,unescapeText} from './editorResources'
+import {articleResources,resourceAddress} from './editorResources'
 import {checkConvertedMarkdown,clipboardTemplate,compactDeliveryTables,linkDestination,markdownFormulaRanges,markdownParser,openMarkdown,protectTableCells,renderMarkdown} from './markdown'
 import type {Draft} from './data'
 import {formulaIndent,isDisplay} from './formulaSyntax'
@@ -304,7 +304,7 @@ export async function exportMarkdown(snapshot:Snapshot,signal:AbortSignal,progre
     const parent=node.node.parent
     if(snapshot.offline&&/^https:\/\//i.test(url)&&parent?.name!=='Image'&&parent?.name!=='LinkReference')return
     if((parent?.name==='Image'||parent?.name==='Link')&&linkDestination(parent)?.from!==node.from)return
-    const path=outputPath(unescapeText(url),url)
+    const path=outputPath(resourceAddress(url),url)
     if(!path)return
     const bare=standalone.get(node.from)
     if(bare){

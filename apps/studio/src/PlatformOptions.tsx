@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react'
 import {X} from 'lucide-react'
 import {Choice} from './Choice'
 import {CoverUpload} from './CoverUpload'
+import {coverPresets} from './coverGeometry'
 import type {Draft} from './data'
 import type {Variant} from './variants'
 import {articleExcerpt,excerptCounter,excerptGroup} from './articleExcerpt'
@@ -76,6 +77,7 @@ export function PlatformOptions({article,update,close}:{article:Draft,update:(ch
     }catch{setError('无法保存组合，请检查浏览器存储')}
   }
   const current=variants[active]??{}
+  const preset=isTarget(active)&&coverPresets[active]
   function change(patch:Variant){
     setVariants(all=>{
       const next={...all}
@@ -114,9 +116,10 @@ export function PlatformOptions({article,update,close}:{article:Draft,update:(ch
     {error&&<p role="alert">{error}</p>}
     {isTarget(active)?<>
       <div className="option-line"><h3>单独设置</h3>
-        <button disabled={!variants[active]||busy} onClick={()=>change({title:undefined,excerpt:undefined,cover:undefined})}>恢复通用设置</button></div>
+        <button disabled={!variants[active]||busy} onClick={()=>change({title:undefined,excerpt:undefined,cover:undefined,coverCrop:undefined})}>恢复通用设置</button></div>
       <div inert={busy}><Choice label="选择平台" options={ids.map(id=>[id,targets[id].name+(variants[id]?' · 已调整':'')])}
         value={active} onChange={setActive}/></div>
+      {active!=='baijiahao'&&<small>{preset?'LinkGo 封面预设 '+preset.width+' × '+preset.height+' px':'封面默认保留原比例'}</small>}
       <label>文章标题<input placeholder={article.title||'使用通用标题'} value={current.title??''} onChange={e=>change({title:e.target.value||undefined})}/></label>
       {title&&<small role="status">{title.invalid?'标题需为 '+title.min+' 至 '+title.max+' 个'+title.unit+'，当前 '+title.size:title.size+' / '+title.max}</small>}
       {intro&&<><label>文章简介<textarea rows={3} placeholder={current.excerpt===''?'不发送简介':article.excerpt||'使用通用简介'} value={current.excerpt??''}
@@ -125,8 +128,10 @@ export function PlatformOptions({article,update,close}:{article:Draft,update:(ch
         <button onClick={()=>change({excerpt:current.excerpt===''?undefined:''})}>{current.excerpt===''?'恢复通用简介':'不发送简介'}</button></div>
         {intro.truncated&&intro.value&&<details><summary>查看将发送的简介</summary><p>{intro.value}</p></details>}</>}
       {active!=='baijiahao'&&<div className="option-line">
-        <CoverUpload key={active} cover={(current.cover??article.cover)||undefined} onBusy={setBusy} onChange={cover=>change({cover:cover??''})}/>
-        {current.cover!==undefined&&<button disabled={busy} onClick={()=>change({cover:undefined})}>恢复通用封面</button>}
+        <CoverUpload key={active} platform={active} cover={(current.cover??article.cover)||undefined} onBusy={setBusy}
+          crop={current.coverCrop} inheritedCrop={current.cover===undefined?article.coverCrop:undefined}
+          onChange={(cover,coverCrop)=>change({cover:cover??'',coverCrop})}/>
+        {current.cover!==undefined&&<button disabled={busy} onClick={()=>change({cover:undefined,coverCrop:undefined})}>恢复通用封面</button>}
       </div>}
     </>:<p>先在目标平台勾选平台，或使用已保存的组合。</p>}
     <ExtensionStatus/>

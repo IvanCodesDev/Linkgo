@@ -26,11 +26,14 @@ def files(*args):
     return sorted(name for name in names.decode().split("\0") if name)
 
 
-def check_permissions(manifest):
+def check_permissions(manifest, *, bundled=False):
     allowed = {"activeTab", "scripting", "storage"}
     if set(manifest.get("permissions", [])) - allowed:
         raise SystemExit("Review new extension permissions before packaging")
-    if manifest.get("optional_permissions") or manifest.get("optional_host_permissions"):
+    # Only the packaged editor can ask the user for an individual HTTPS
+    # image host. Never give the localhost connector that capability.
+    optional = ["https://*/*"] if bundled else []
+    if manifest.get("optional_permissions") or manifest.get("optional_host_permissions", []) != optional:
         raise SystemExit("Review optional permissions before packaging")
     expected = {"http://127.0.0.1/*", "http://localhost/*"}
     external = manifest.get("externally_connectable", {})
@@ -131,7 +134,17 @@ def standalone(connector):
     # Replace the localhost image reader for published CSDN and WeChat posts.
     manifest["host_permissions"] += ["https://" + host + "/*" for host in
         ("img-blog.csdn.net", "mmbiz.qpic.cn", "mmbiz.qlogo.cn", "mmbiz.qpic.com")]
-    check_permissions(manifest)
+    # Only the embedded editor needs direct access to these regional object
+    # endpoints. Keep vendor consoles, API domains and custom hosts out.
+    stores = json.loads((studio / "scripts/objectStorage.json").read_text(encoding="utf-8"))
+    for endpoints in stores.values():
+        for host in endpoints:
+            if not re.fullmatch(r"(?:(?:oss|img)-[a-z0-9-]+\.aliyuncs\.com|obs\.[a-z0-9-]+\.myhuaweicloud\.com|"
+                                r"tos-(?:s3-)?(?:cn|ap)-[a-z0-9-]+\.volces\.(?:com|cn)|[a-z]{2,3}\.bcebos\.com)", host) or "internal" in host:
+                raise SystemExit("Review public image endpoint: " + host)
+            manifest["host_permissions"].append("https://*." + host + "/*")
+    manifest["optional_host_permissions"] = ["https://*/*"]
+    check_permissions(manifest, bundled=True)
     entries["manifest.json"] = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
     entries["bundledWorker.js"] = b"import './article-files.js'\nimport './worker.js'\n"
     raw = subprocess.check_output(["git", "ls-files", "-z", "--", "assets", "article-files.js"],

@@ -23,6 +23,8 @@
 .review-fields :is(textarea,input:not([type=checkbox])) { display:block; width:100%; font:inherit; line-height:1.65; padding:7px 10px; margin-top:6px; border-radius:8px; border:1px solid #d6e4f2; resize:vertical; max-height:24dvh; background:white }
 .review-preview { line-height:1.7; color:#435e77; overflow-wrap:anywhere }
 .review-cover { display:flex; align-items:center; gap:6px; cursor:pointer; accent-color:var(--action-blue) }
+.review-crop {display:flex;align-items:center;gap:7px;margin-left:auto;font-size:12px;color:#55728e}
+.review-crop img {width:74px;height:42px;object-fit:contain}
 .review :is(button,summary,input[type=checkbox]):focus-visible { outline:2px solid #138bc0; outline-offset:-2px }
 .review-fields .text-action { justify-self:end; font-size:13px }
 .review-fields :is(textarea,input:not([type=checkbox])):focus { outline:none }

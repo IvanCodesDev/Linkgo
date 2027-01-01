@@ -1,6 +1,6 @@
 import {desktopImageUrl, isNotionMedia} from '../../extension/notionAttachment.mjs'
 import {isArticleCdn} from '../../extension/articleCdn.mjs'
-import {isClipboardCdn} from './clipboardCdn.mjs'
+import {ImageDenied, isClipboardCdn, storageProvider} from './clipboardCdn.mjs'
 import {ImageBackoff, IncompleteImage, MissingImage, readImageResponse} from '../../extension/imageMetadata.mjs'
 
 // Desktop attachment URLs redirect to short-lived media. Retry only the
@@ -25,7 +25,12 @@ async function requestNotionImage(url,signal){
 async function fetchImage(url, allowed, rasterOnly) {
   const signal = AbortSignal.timeout(18000)
   for (let hop = 0; hop < 4; hop++) {
-    const response = rasterOnly ? await fetch(url, {redirect:'manual', signal}) : await requestNotionImage(url,signal)
+    const provider=rasterOnly&&storageProvider(url)
+    const response = rasterOnly ? await fetch(url, {redirect:'manual',credentials:'omit',referrerPolicy:'no-referrer',signal}) : await requestNotionImage(url,signal)
+    if(provider&&[401,403].includes(response.status)&&!response.headers.has('retry-after')){
+      await response.body?.cancel()
+      throw new ImageDenied(provider)
+    }
     if(rasterOnly&&[404,410].includes(response.status)&&!response.headers.has('retry-after')){
       await response.body?.cancel()
       throw new MissingImage()
@@ -33,12 +38,14 @@ async function fetchImage(url, allowed, rasterOnly) {
     const location = response.headers.get('location')
     if (response.status >= 300 && response.status < 400 && location) {
       await response.body?.cancel()
+      // Never replay a storage signature on a redirect.
+      if(provider)break
       url = new URL(location, url)
       if (!allowed(url)) break
       continue
     }
     try {
-      const blob=await readImageResponse(response,{signal,localReader:true,rasterOnly})
+      const blob=await readImageResponse(response,{signal,localReader:true,rasterOnly,upload:!!provider})
       return {mime:blob.type,bytes:Buffer.from(await blob.arrayBuffer())}
     } catch (error) {
       if(error instanceof ImageBackoff||error instanceof IncompleteImage||error instanceof TypeError||signal.aborted)throw error
@@ -71,6 +78,7 @@ function install(server) {
         res.setHeader('Content-Type', image.mime)
         res.end(image.bytes)
       } catch (error) {
+        if(error instanceof ImageDenied)return fail(403)
         if(error instanceof MissingImage){
           res.setHeader('X-LinkGo-Image','missing')
           return fail(404)

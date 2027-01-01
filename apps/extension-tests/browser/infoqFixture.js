@@ -61,7 +61,7 @@ function mount(){
             URL.revokeObjectURL(src)
           })
           log({replaced:index,hidden:document.hidden})
-          if(!saved&&window.options.interruptAt===index){
+          if((!saved&&window.options.interruptAt===index)||window.options.interruptSlots?.includes(index)){
             const article={title:title.value,body:editor.getHTML()}
             localStorage.setItem('saved',JSON.stringify(article))
             log({autosave:article.body})
@@ -70,7 +70,7 @@ function mount(){
             location.reload()
           }
         }
-        if(lazy){
+        if(lazy||window.options.viewportSlots?.includes(index)){
           const pending=[...view.dom.querySelectorAll('img')].find(img=>img.src===src)
           pending.scrollIntoView=()=>{
             log({visited:index})

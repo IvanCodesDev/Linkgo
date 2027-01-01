@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {origin,draft,article,photo,writer} from './infoqWriter.mjs'
+import {origin,draft,article,photo,writer,infoqSite} from './infoqWriter.mjs'
+import {browserWriter} from './browserHarness.mjs'
 
 test('InfoQ / Tiptap completes consecutive frame-bound previews within one visible phase',async t=>{
   const {deliver,pictures,events,visits,page,assertHealthy}=await writer(t,{needsFrame:true,bundled:true})
@@ -44,6 +45,48 @@ test('InfoQ / the eleventh of fifteen photos becomes available only when the nat
   assert.deepEqual(events.filter(e=>'upload' in e).map(e=>e.upload).reverse(),order)
   assert.equal(events.filter(e=>e.saved).length,1)
   assert.deepEqual(Array.from(events.at(-1).opened.matchAll(/image-(\d+)\.png/g),m=>Number(m[1])),order)
+  assert.deepEqual(visits,['/draftbox',draft,draft])
+})
+
+test('InfoQ / plain blob previews without lazy attributes wait for their own viewport only',async t=>{
+  const {deliver,pictures,events,visits,assertHealthy}=await writer(t,{viewportSlots:[3,1],bundled:true})
+  const order=[0,1,2,3,4]
+  const html=order.map(i=>'<p>段落 '+i+'</p>'+photo(i)).join('')+'<p>结束</p>'
+  const result=await deliver(article(html,pictures.slice(0,5)),130000)
+  assertHealthy()
+  assert.equal(result.url,origin+draft,JSON.stringify({result,events,visits}))
+  assert.deepEqual(events.filter(e=>'visited' in e).map(e=>e.visited),[3,1])
+  assert.deepEqual(events.filter(e=>'upload' in e).map(e=>e.upload).reverse(),order)
+  assert.equal(events.filter(e=>e.saved).length,1)
+  assert.deepEqual(visits,['/draftbox',draft,draft])
+})
+
+for(const location of ['local','CSDN'])
+test('InfoQ / a single BMP cannot switch a mixed manuscript to inline data URLs: '+location,async t=>{
+  // Real 24-bit bitmap, 129 pixels wide like the second test photo.
+  const pixels=388*120
+  const bmp=Buffer.alloc(54+pixels)
+  bmp.write('BM')
+  for(const [offset,value] of [[2,bmp.length],[10,54],[14,40],[18,129],[22,120],[34,pixels]])
+    bmp.writeUInt32LE(value,offset)
+  bmp.writeUInt16LE(1,26)
+  bmp.writeUInt16LE(24,28)
+  bmp.fill(128,54)
+  let reads=0
+  const cdn='https://img-blog.csdnimg.cn'
+  const {deliver,pictures,events,visits,assertHealthy}=await browserWriter(t,{
+    ...infoqSite({bundled:true}),otherSites:[{origin:cdn,pages:()=>'',api:()=>{
+      reads++
+      return {type:'image/bmp',text:bmp}
+    }}]})
+  pictures[1].source=location==='local'?'data:image/bmp;base64,'+bmp.toString('base64'):cdn+'/original.bmp'
+  const html='<p>开头</p>'+photo(0)+photo(1)+'<p>正文</p>'+photo(1)+photo(2)+'<p>结尾</p>'
+  const result=await deliver(article(html,pictures.slice(0,3)))
+  assertHealthy()
+  assert.equal(result.url,origin+draft,JSON.stringify({result,visits}))
+  assert.deepEqual(events.filter(e=>'upload' in e).map(e=>e.upload),[2,1,1,0])
+  assert.equal(reads,location==='local'?0:1)
+  assert.equal(events.filter(e=>e.saved).length,1)
   assert.deepEqual(visits,['/draftbox',draft,draft])
 })
 

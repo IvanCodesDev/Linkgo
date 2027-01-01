@@ -73,9 +73,16 @@ export function mediaLinkReady(url){
 // callback for a *different* file must not silently duplicate a previous
 // photo. Restrict path-only comparisons to the known object CDNs.
 export function articleImageBatch(name,total,objectId){
-  const files=new Map(),objects=new Map()
+  const files=new Map(),objects=new Map(),timed=new Map()
   return {
     get:digest=>files.get(digest),
+    // A slow later upload can outlive an earlier signed receipt. Check the
+    // original URLs just before committing the body, without logging them.
+    assertFresh(){
+      for(const [position,src] of timed){
+        if(!mediaLinkReady(new URL(src)))throw Error(name+'第 '+position+'/'+total+' 张图片地址即将失效，请重试此平台')
+      }
+    },
     record(digest,asset,position){
       const label=name+'第 '+position+'/'+total+' 张图片'
       let url
@@ -83,6 +90,7 @@ export function articleImageBatch(name,total,objectId){
       if(typeof asset.url!=='string'||!url||!['http:','https:'].includes(url.protocol)||
         url.username||url.password||url.pathname==='/'||!mediaLinkReady(url))
         throw Error(label+'地址无效或已过期，请重试此平台')
+      const hasQuery=!!url.search
       url.hash=''
       // A different expiry or temporary signature does not indicate a
       // different file. Preserve identifiers on query-based image services.
@@ -105,6 +113,8 @@ export function articleImageBatch(name,total,objectId){
           throw Error(label+'与第 '+prior.position+' 张地址重复，已停止写入')
       }
       for(const value of keys)if(!objects.has(value))objects.set(value,{digest,position})
+      if(hasQuery)timed.set(position,asset.url)
+      else timed.delete(position)
       files.set(digest,asset)
     }
   }
@@ -115,7 +125,7 @@ export function articleImageBatch(name,total,objectId){
 export function checkedArticleUploads(cache,name,total,objectId){
   const batch=articleImageBatch(name,total,objectId)
   const completed=new Map()
-  return async (data,position,upload,role='body',onHit)=>{
+  const transfer=async (data,position,upload,role='body',onHit)=>{
     const digest=await imageDigest(data)
     const key=role+':'+digest
     const prior=completed.get(key)
@@ -138,6 +148,7 @@ export function checkedArticleUploads(cache,name,total,objectId){
     completed.set(key,asset)
     return asset
   }
+  return Object.assign(transfer,{assertFresh:batch.assertFresh})
 }
 
 function reusable(image,platform){

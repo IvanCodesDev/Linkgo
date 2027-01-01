@@ -1,5 +1,5 @@
 import {checkIdentity} from './accountStatus.js'
-import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {techSites} from './techSites.mjs'
 import {draftLink,validDigestId} from './draftLinks.mjs'
 import {bindDraftAccount,checkedArticleUploads,imageDigest,mediaLinkReady,uploadCache} from './uploadCache.js'
@@ -157,7 +157,7 @@ function pictureLabel(image,cover){
   return parts.join('和')
 }
 
-async function prepare(tab,message,site,{owner,request,identity},report){
+async function prepare(message,site,{owner,request,identity,transferImages,convert},report){
   const {platform,taskId,images=[],html,cover}=message
   const rich=platform==='modelscope'
   let content=rich?html:message.markdown
@@ -185,6 +185,7 @@ async function prepare(tab,message,site,{owner,request,identity},report){
     checkedAt=Date.now()
     await cache.flush()
   }
+  const transfer=transferImages(confirmOwner)
   // A CNBlogs new-post template may not expose an account ID. Reuse a
   // matching image in this attempt only. No cross-task references.
   const checkedUpload=checkedArticleUploads(cache,site.name,images.length)
@@ -204,7 +205,7 @@ async function prepare(tab,message,site,{owner,request,identity},report){
       if(renew?.digest&&await imageDigest(data)!==renew.digest)throw Error('原图已更改，请重新确认稿件')
       const saved=await checkedUpload(data,i+1,async()=>{
         if(unconfirmed>=6||Date.now()-checkedAt>=30000)await confirmOwner()
-        const file=await request('image',{data,index:i+1,...(reserved?{reserved:[...reserved]}:{})})
+        const file=await transfer(i,()=>request('image',{data,index:i+1,...(reserved?{reserved:[...reserved]}:{})}))
         if(file.duplicate)throw Error('上传地址重复，已停止上传')
         unconfirmed++
         if(reserved&&file.objectDigest)reserved.add(file.objectDigest)
@@ -236,7 +237,7 @@ async function prepare(tab,message,site,{owner,request,identity},report){
   // links, once, before substituting all their occurrences and the cover.
   const expired=({i})=>!mediaLinkReady(new URL(files.get(images[i].marker).url))
   for(const link of timed)if(expired(link))await upload(link.i,link)
-  if(rich)content=await execute(tab,modelscopeContent,[html,[...files.values()]])
+  if(rich)content=await convert(html,[...files.values()])
   else if(files.size){
     const embedded=new Map([...files].map(([key,file])=>[key,markdownImageAddress(file.url)]))
     content=content.replace(bodyMarker,key=>embedded.get(key)??key)
@@ -299,8 +300,10 @@ export async function techDraft(message,report,checkpoint){
   let committed=verifyOnly?{id:receiptId,digest:bodyDigest}:null
   let originalOwner
   const address=site.origin+site.home
-  const work=async tab=>{
-    const {request,identity}=await session(tab,platform,site)
+  const work=async(tab,transfers)=>{
+    let current=await session(tab,platform,site)
+    const request=(...args)=>current.request(...args)
+    const identity=()=>current.identity()
     const owner=await identity()
     if(originalOwner!==undefined&&originalOwner!==owner)throw Error(site.name+'账号已切换，请切回原账号后重试')
     originalOwner=owner
@@ -308,9 +311,20 @@ export async function techDraft(message,report,checkpoint){
       await bindDraftAccount(platform,taskId,owner,true)
       return verify(platform,site,request,committed.id,title,committed.digest,excerpt,report)
     }
-    if(platform==='aistudio'&&!(await request('permission')).allowed)
-      throw Error('当前飞桨 AI Studio 账号没有博客创作权限，请在平台开通后重试')
-    const {content,cover,cache,confirmOwner,linksExpired}=await prepare(tab,message,site,{owner,request,identity},report)
+    const checkPermission=async()=>{
+      if(platform==='aistudio'&&!(await request('permission')).allowed)
+        throw Error('当前飞桨 AI Studio 账号没有博客创作权限，请在平台开通后重试')
+    }
+    await checkPermission()
+    const transferImages=confirmBatch=>transfers(owner,message.images?.length,report,async next=>{
+      tab=next
+      current=await session(tab,platform,site)
+      await confirmBatch()
+      await checkPermission()
+      return owner
+    })
+    const convert=(html,files)=>execute(tab,modelscopeContent,[html,files])
+    const {content,cover,cache,confirmOwner,linksExpired}=await prepare(message,site,{owner,request,identity,transferImages,convert},report)
     const digest=await fingerprint(platform,title,content,cover)
     if(!digest)throw Error('正文转换失败，请检查稿件内容')
     await confirmOwner()
@@ -339,7 +353,7 @@ export async function techDraft(message,report,checkpoint){
     if(deferred)throw pending(site.name,'草稿编号 '+id+'，请稍后核对')
     return verify(platform,site,request,id,title,digest,excerpt,report)
   }
-  try{return await withDraftTab(address,work)}
+  try{return await withUploadTab(address,work)}
   catch(error){
     // A suspended tab cannot perform the normal in-page consistency reads.
     // Only reopen with a pinned draft ID. No uploads or saves on this path.

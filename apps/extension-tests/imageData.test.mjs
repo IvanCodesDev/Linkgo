@@ -17,13 +17,15 @@ test('task image keys can only resolve complete, byte-identical local files and 
   }}
   t.after(()=>{delete globalThis.caches})
   t.mock.method(globalThis,'fetch',()=>assert.fail('network fallback'))
-  const message={images:[{marker:'a',cachedHash:hash,source:''},{marker:'b',source:'unchanged'}]}
+  const message={images:[{marker:'a',cachedHash:hash,source:''},{marker:'b',source:'unchanged'},
+    {marker:'c',cachedHash:hash,source:'',bodyPositions:[3,5]}]}
   const [one,two]=await Promise.all([expandTaskPictures(message),expandTaskPictures(message)])
   assert.equal(reads,1)
   assert.equal(await one.images[0].source.text(),'image')
   assert.equal(one.images[0].source,two.images[0].source)
   assert.ok(!('cachedHash' in one.images[0]))
   assert.equal(one.images[1].source,'unchanged')
+  assert.deepEqual(one.images[2],{marker:'c',source:one.images[0].source,bodyPositions:[3,5]})
   assert.equal(message.images[0].source,'')
   body='wrong'
   await assert.rejects(expandTaskPictures(message),/已损坏/)
@@ -98,7 +100,7 @@ test('a disrupted body, HTTP 206 or empty image retries only the source read wit
   const headers={'content-type':'image/png'}
   const read=[]
   const responses=[]
-  t.mock.method(globalThis,'fetch',async(url,options)=>{read.push(options.signal);return responses.shift()})
+  t.mock.method(globalThis,'fetch',async(url,options)=>{read.push(options);return responses.shift()})
   for(const first of [
     {ok:true,blob:async()=>{throw new TypeError('network stream closed')}},
     new Response('part',{status:206,headers}),new Response('',{headers})
@@ -106,7 +108,9 @@ test('a disrupted body, HTTP 206 or empty image retries only the source read wit
     responses.push(first,new Response('whole',{headers}))
     const image=await imageData('https://cdn.example/image.png')
     assert.equal(await image.text(),'whole')
-    assert.equal(read.at(-1),read.at(-2))
+    assert.equal(read.at(-1).signal,read.at(-2).signal)
+    assert.equal(read.at(-2).cache,undefined)
+    assert.equal(read.at(-1).cache,'reload')
   }
   assert.equal(read.length,6)
   responses.push(new Response('partial',{status:206,headers:{...headers,'retry-after':'60'}}))
@@ -129,6 +133,7 @@ test('canvas conversion never silently turns WebP, AVIF or APNG animations into 
     await assert.rejects(imageData(source,{maxBytes:4}),/丢失动画/)
   }
   await assert.rejects(imageData(webp,{portable:true}),/丢失动画/)
+  assert.equal((await imageData(webp,{portable:true,allowWebp:true})).type,'image/webp')
   assert.equal((await imageData(png,{portable:true})).type,'image/png')
   assert.equal(frames.length,0)
   const still=data('webp','524946462000000057454250565038580a00000010')

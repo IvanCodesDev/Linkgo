@@ -43,6 +43,14 @@ async function receive(file,via){
   const index=image.width-128
   image.close()
   log({picked:index,via})
+  if(index===4&&options.suspended&&!localStorage.suspended){
+    localStorage.suspended='yes'
+    // The editor can finish inserting the asset while the extension's next
+    // in-page poll is throttled past the independent worker deadline.
+    const schedule=window.setTimeout.bind(window)
+    window.setTimeout=(fn,ms,...args)=>schedule(fn,ms===250?180000:ms,...args)
+    if(options.suspended==='pending')return
+  }
   if(index===1&&via==='picker'&&options.interrupt!=='input'&&options.interrupt&&!localStorage.interrupted){
     localStorage.interrupted='yes'
     if(options.interrupt==='reload')location.reload()

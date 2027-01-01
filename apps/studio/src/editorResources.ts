@@ -1,6 +1,7 @@
-import {fileLabel,fileMarkup,filePath,imageFile,pictureInput,storeFile,type FileKind} from './articleFiles'
+import {fileLabel,fileMarkup,filePath,imageFile,markdownFileAddress,pictureInput,storeFile,type FileKind} from './articleFiles'
 import {pictureMime} from './markdownMetadata'
 import {readRemote} from './clipboardImages'
+import {publicPicture} from './imageAccess'
 import {imageBatchReader,importImages} from './importImages'
 import {referenceKey,tableCoordinates} from './tablePipes'
 import {linkDestination,markdownParser} from './markdown'
@@ -12,6 +13,9 @@ export type Resource={
 }
 
 export const unescapeText=(text:string)=>text.replace(/\\([!-/:-@[-\x60{-~])/g,'$1')
+// Markdown preview decodes &amp; once. Match that request in the file
+// manager and ZIP, without rebuilding signed query strings via URLSearchParams.
+export const resourceAddress=(raw:string)=>/^https:\/\//i.test(raw)?markdownFileAddress(raw):unescapeText(raw)
 const imageLabel=(raw:string)=>raw.replace(/\\([!-/:-@[-\x60{-~])|&#(91|93);/g,
   (_,escaped,n)=>escaped??String.fromCharCode(Number(n)))
 
@@ -87,7 +91,7 @@ function collectResources(source:string,tree:ReturnType<typeof markdownParser.pa
     const address=linkDestination(node.node)
     const target=address?source.slice(address.from,address.to):definitions.get(referenceKey(ref||raw,node.node))
     if(!target)return
-    const url=unescapeText(target.replace(/^<(.+)>$/,'$1'))
+    const url=resourceAddress(target.replace(/^<(.+)>$/,'$1'))
     const local=filePath(url)
     if(!image&&!local)return
     // Expand shorthand when renaming so the old reference still resolves.
@@ -161,12 +165,7 @@ export function replaceResource(item:Resource,url:string):string{
 
 export function isRemotePicture(item:Pick<Resource,'url'|'kind'>){
   if(item.kind!=='image'||!/^https:\/\//i.test(item.url)||filePath(item.url))return false
-  try{
-    const url=new URL(item.url)
-    const host=url.hostname.replace(/\.$/,'')
-    return !url.port&&!url.username&&!url.password&&host.includes('.')&&
-      !/^(?:[\d.]+$|.*\.(?:local|localhost|internal)$)/i.test(host)
-  }catch{return false}
+  try{return publicPicture(new URL(item.url))}catch{return false}
 }
 
 export type PictureMatch={file:File,items:Resource[]}

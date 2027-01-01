@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify'
 import {normalizeListStarts} from './orderedLists.ts'
 import {normalizeTableSections} from './tableSections.ts'
 import type {Variants} from './variants'
+import type {SavedCrop} from './coverGeometry'
 
 export const platforms = [
   ['wechat','微信公众号','wechat.svg'],
@@ -43,7 +44,7 @@ export const platforms = [
 export type ArticleSource = {platform:'csdn'|'wechat'|'notion',url:string}
 export type DocumentPlatform='dingtalk'|'tencentdocs'|'yuque'|'feishu'|'notion'
 export type Destination={account:string,id:string,label:string,parent?:string}
-export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft'|'reddit'|'obsidian',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian',noteId?:string}, recovered?:boolean }
+export type Draft = { variants?:Variants, destinations?:Partial<Record<DocumentPlatform|'microsoft'|'reddit'|'obsidian',Destination>>, id: string, title: string, body: string, markdown?: string, targets: string[], modified?: number, excerpt?: string, cover?: string, coverCrop?:SavedCrop, source?:ArticleSource|{platform:'markdown'}|{platform:'obsidian',noteId?:string}, recovered?:boolean }
 const bodyPolicy={ALLOWED_TAGS:['p','div','br','strong','b','em','i','u','ul','ol','li','blockquote','h1','h2','h3','h4','h5','h6','del','s','hr','pre','code','details','summary','figure','figcaption','table','thead','tbody','tr','th','td','a','img','span','video','audio','mark','sup','sub'], ALLOWED_ATTR:['href','src','alt','class','align','start','colspan','rowspan','data-local-image','controls','preload','download']}
 const tableParts=/<(?:caption|tfoot|thead)\b|\browspan\s*=/i
 const sizedTableImages=(html:string)=>/<table[\s>]/i.test(html)&&/<img\b[^<>]*\s(?:width|height)\s*=/i.test(html)

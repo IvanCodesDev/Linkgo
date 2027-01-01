@@ -912,6 +912,44 @@ test('task diagnostics copy only the preview, omit raw data and fall back to man
   assert.ok(calls.every(type=>type==='capabilities'))
 })
 
+test('recovered targets keep only the last safe failure category across tabs and reloads',async t=>{
+  const id='recovered-diagnostics'
+  const {show,saveTask,preparingDelivery}=await setup(t,id)
+  const {readTasks,saveTaskResult,needsAttention}=await import('../../studio/src/tasks.ts')
+  const article={id:'a',title:'私人标题',body:'<p>私人内容</p>',targets:['oschina','tencent','csdn','juejin']}
+  const task={id,created:1,article,
+    oschina:{state:'error',message:'请先登录，user-secret'},
+    tencent:{state:'error',message:'正文第 4/11 张图片上传失败 HTTP 504 https://private.invalid?q=secret'},
+    csdn:{state:'created'},juejin:{state:'created'},
+    lastProblem:{juejin:{stage:'private',detail:'secret',http:'hidden',image:4,total:3}}}
+  await saveTask(task)
+  const writer=async platform=>{
+    const start=preparingDelivery({},task[platform])
+    assert.ok(await saveTaskResult({...task,[platform]:start},platform,task[platform]))
+    assert.equal(await saveTaskResult({...task,[platform]:start},platform,task[platform]),false)
+    return start
+  }
+  const [first,other]=await Promise.all([writer('oschina'),writer('tencent')])
+  assert.ok(await saveTaskResult({...task,oschina:{state:'error',message:'写作页未就绪，网络异常 user-secret'}},'oschina',first))
+  const [next]=await readTasks(id)
+  const retry=preparingDelivery({},next.oschina)
+  assert.ok(await saveTaskResult({...next,oschina:retry},'oschina',next.oschina))
+  for(const [platform,attempt] of [['oschina',retry],['tencent',other]])
+    assert.ok(await saveTaskResult({...task,[platform]:{state:'created'}},platform,attempt))
+  const [saved]=await readTasks(id)
+  assert.ok(article.targets.every(platform=>!needsAttention(saved[platform])))
+  assert.doesNotMatch(JSON.stringify([saved.lastProblem.oschina,saved.lastProblem.tencent]),/secret|private|https|登录/)
+  show('task')
+  await t.waitFor(()=>assert.equal(document.querySelectorAll('.delivery-row').length,4))
+  const panel=document.querySelector('.delivery-diagnostics')
+  assert.equal(panel?.open,false)
+  const report=panel.querySelector('pre').textContent
+  assert.match(report,/开源中国 · 已恢复 · 编辑器加载 · 网络异常/)
+  assert.match(report,/腾讯云开发者社区 · 已恢复 · 图片处理 · HTTP 504 · 图片 4\/11/)
+  assert.doesNotMatch(report,/private|secret|hidden|https|私人|登录|CSDN|掘金|4\/3/)
+  assert.equal(document.querySelector('.task-toggle'),null)
+})
+
 test('a failed writer identifies an old installed extension without blocking readback or replaying a submission',async t=>{
   const id='old-writer'
   const {show,saveTask}=await setup(t,id)

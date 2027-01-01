@@ -129,7 +129,12 @@ export async function readImageResponse(response,{signal,localReader=false,raste
     // size only on uncompressed responses whose headers we can see.
     if((localReader||upload)&&incompleteLength(response,size))
       throw new IncompleteImage('图片未传输完整')
-    if(!size)throw new Error('图片内容为空')
+    // An image CDN can reply 200 with an empty stream during a cold read.
+    // Only retry the read, never an upload or a response asking for backoff.
+    if(!size){
+      if(status===200)throw new IncompleteImage('图片内容为空')
+      throw new Error('图片内容为空')
+    }
     const blob=new Blob(chunks,{type})
     const actual=await rasterType(blob)
     signal?.throwIfAborted()

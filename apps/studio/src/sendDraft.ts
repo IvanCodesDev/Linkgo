@@ -8,6 +8,7 @@ import {isTarget,targets} from './deliveryTargets'
 import {bundledStudio,extensionId,isStudioPage,runtimeApi,sendExtensionMessage,type Reply} from './extensionClient'
 import type {Draft} from './data'
 import {fetchSourceImage,needsSourceReader} from './sourceArticle'
+import {ImageDenied} from '../scripts/clipboardCdn.mjs'
 import {pinOriginals} from './distributionImages'
 import {readIntegrity} from '../../extension/deliveryIntegrity.mjs'
 import {deliveryFormat} from './deliveryFormats'
@@ -61,19 +62,32 @@ async function imageSource(src:string,scale:ImageScale){
   const path=filePath(src)
   const blob=path?await checkedLocalImage(response,path,signal):await completeImageBlob(response)
   if(!blob.type.startsWith('image/')||!blob.size)throw new Error('稿件包含无法读取的图片')
+  // The worker validates the same key and bytes. Keep the verified Blob
+  // available for Word export without eagerly building a Base64 copy here.
+  if(!scale&&path&&canRestoreImage(path)&&blob.size<=24*1024*1024&&
+    /^image\/(?:png|jpeg|webp|gif|avif|bmp)$/.test(blob.type))return {path,blob}
   return readImage(blob)
 }
 // Share only byte-identical outputs within one immutable task. Keep original
 // SVGs, natural-size formulas and double-size PNGs in separate caches.
 export function taskImages(read=imageSource,originals?:ReadonlyMap<string,Blob>,saved?:ReadonlyMap<string,string>){
-  const variants=Array.from({length:3},()=>new Map<string,Promise<string>>())
+  const variants=Array.from({length:3},()=>new Map<string,ReturnType<typeof imageSource>>())
+  const encoded=new WeakMap<Blob,Promise<string>>()
   // One limit for the whole task, including platform-specific SVG canvases.
   const waiting:Array<()=>void>=[]
   let active=0
-  async function prepare(src:string,scale:ImageScale){
+  async function limited<T>(work:()=>Promise<T>){
     if(active===imageConcurrency)await new Promise<void>(resume=>waiting.push(resume))
     else active++
-    try{
+    try{return await work()}
+    finally{
+      const next=waiting.shift()
+      if(next)next()
+      else active--
+    }
+  }
+  function prepare(src:string,scale:ImageScale){
+    return limited(async()=>{
       // Only retry a read, before the extension receives the article. Keep
       // the same queue slot and promise for all platforms sharing the image.
       const original=!scale&&originals?.get(src)
@@ -85,13 +99,9 @@ export function taskImages(read=imageSource,originals?:ReadonlyMap<string,Blob>,
         await new Promise(resolve=>setTimeout(resolve,400))
         return await read(src,scale)
       }
-    }finally{
-      const next=waiting.shift()
-      if(next)next()
-      else active--
-    }
+    })
   }
-  function cached(src:string,scale:ImageScale){
+  async function cached(src:string,scale:ImageScale,compact=false){
     const files=variants[scale]
     // Only the built-in reader returns the same bytes for all fragments
     // of a local file. Preserve the original references in the manuscript.
@@ -104,25 +114,31 @@ export function taskImages(read=imageSource,originals?:ReadonlyMap<string,Blob>,
       })
       files.set(key,pending)
     }
-    return pending
+    const result=await pending
+    if(typeof result==='string')return result
+    if(compact)return result.path
+    let data=encoded.get(result.blob)
+    if(!data){
+      data=limited(()=>readImage(result.blob)).catch(error=>{
+        encoded.delete(result.blob)
+        throw error
+      })
+      encoded.set(result.blob,data)
+    }
+    return data
   }
   return async (src:string,platform:Target,formula:boolean,compact=false)=>{
     const scale=imageScale(src,platform,formula)
     const pinned=saved?.get(src)
     if(compact&&pinned&&canRestoreImage(pinned)&&!scale)return pinned
     const path=originals?.has(src)?undefined:pinned
-    const source=await cached(path??src,scale)
+    const source=await cached(path??src,scale,compact)
     // Local image URLs are content hashes without an extension. The real
     // MIME type is known only after reading the file. Release the original
     // read slot before queueing a conversion, even with four SVGs in flight.
     if(!scale&&source!==src){
       const actual=imageScale(source,platform,formula)
       if(actual)return cached(source,actual)
-      // Only reference unchanged raster bytes. A rasterized SVG/formula
-      // does not have the original file's digest.
-      const local=compact&&filePath(src)
-      if(local&&canRestoreImage(local)&&source.length<=32*1024*1024&&
-        /^data:image\/(?:png|jpeg|webp|gif|avif|bmp);base64,/i.test(source))return local
     }
     return source
   }
@@ -707,6 +723,7 @@ async function runDelivery(task:LocalTask,platform:Target,claim:ReturnType<typeo
       const source=textPost?postImageLink(src):readSavedImages?'':await read(src,platform,formulas.has(src),compact).catch(error=>{
         const label=positions.has(src)?'正文第 '+positions.get(src)!.join('、')+' 张图片':formulas.has(src)?'公式图片':'封面'
         if(error instanceof ChangedImage)throw new Error(label+error.message)
+        if(error instanceof ImageDenied)throw new Error(label+'（'+error.provider+'）'+error.message)
         throw new Error(label+'读取失败，请检查原图后重试')
       })
       progress({percent:10+Math.floor(15*++prepared/needed.size),label:(readSavedImages?'核对图片位置 ':'准备图片 ')+prepared+'/'+needed.size})

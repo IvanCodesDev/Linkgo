@@ -5,6 +5,7 @@ import {markdownParser} from './markdown'
 import {inlinePicture,isObsidianNoteId} from './markdownMetadata'
 import {archive} from './markdownExport'
 import {references} from './storageUsage'
+import {validCrop,type SavedCrop} from './coverGeometry.ts'
 import {articleSource} from '../../extension/articleSource.js'
 
 const invalid='文章库备份不完整或格式不受支持。请使用 LinkGo 生成的原始备份。'
@@ -22,6 +23,12 @@ function validCover(src?:string){
   return !src||!!filePath(src)||src==='/assets/city-walk.webp'||/^https?:\/\//i.test(src)||inlinePicture.test(src)
 }
 
+function copyCrop(c:SavedCrop,cover?:string):SavedCrop{
+  if(!validCrop(c)||!cover||!filePath(cover)?.startsWith('/_linkgo/files/image/'))throw new Error(invalid)
+  const {original,ratio,x,y,zoom}=c
+  return {original,ratio,x,y,zoom}
+}
+
 function articleCopy(value:Saved):Saved{
   if(typeof value?.title!=='string'||typeof value.body!=='string'||!Array.isArray(value.targets)||
     [value.markdown,value.excerpt,value.cover].some(v=>v!==undefined&&typeof v!=='string'))throw new Error(invalid)
@@ -30,6 +37,7 @@ function articleCopy(value:Saved):Saved{
     targets:[...new Set(value.targets.filter(id=>known.has(id)))]}
   if(modified!==undefined&&Number.isSafeInteger(modified)&&Math.abs(modified)<=8.64e15)article.modified=modified
   if(!validCover(cover))throw new Error(invalid)
+  if(value.coverCrop!==undefined)article.coverCrop=copyCrop(value.coverCrop,cover)
   if(value.variants!==undefined){
     if(!value.variants||typeof value.variants!=='object'||Array.isArray(value.variants))throw new Error(invalid)
     article.variants={}
@@ -38,6 +46,7 @@ function articleCopy(value:Saved):Saved{
         [v.title,v.excerpt,v.cover].some(field=>field!==undefined&&typeof field!=='string')||
         !validCover(v.cover))throw new Error(invalid)
       article.variants[id]={title:v.title,excerpt:v.excerpt,cover:v.cover}
+      if(v.coverCrop!==undefined)article.variants[id].coverCrop=copyCrop(v.coverCrop,v.cover)
     }
   }
   if(source?.platform==='markdown')article.source={platform:'markdown'}
@@ -198,6 +207,9 @@ function remap(article:Saved,resolve:(path:string)=>string):Saved{
   if(draft.cover)draft.cover=restored(draft.cover)
   if(article.variants)draft.variants=Object.fromEntries(Object.entries(article.variants).map(([id,v])=>
     [id,{...v,cover:v.cover?restored(v.cover):v.cover}]))
+  for(const item of [draft,...Object.values(draft.variants??{})]){
+    if(item.coverCrop)item.coverCrop={...item.coverCrop,original:restored(item.coverCrop.original)}
+  }
   function html(text:string){
     if(!text.includes('/_linkgo/files/'))return text
     const content=document.createElement('template')

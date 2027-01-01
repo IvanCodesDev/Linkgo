@@ -1,4 +1,4 @@
-import {draftScript,withDraftTab} from './draftTabs.js'
+import {draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {uploadCache,imageDigest} from './uploadCache.js'
 import {imageData} from './imageData.js'
 
@@ -157,9 +157,10 @@ export async function googleForumDraft(message,report,checkpoint){
   if(!verifyOnly&&(!title?.trim()||!message.markdown?.trim()))throw Error('请填写谷歌论坛标题和正文')
   if(!verifyOnly&&message.receiptId)throw Error('已有谷歌论坛草稿编号，请先核对草稿箱')
   let recovery
-  return withDraftTab(home,async tab=>{
+  return withUploadTab(home,async(tab,transfers)=>{
     report(33,'连接谷歌开发者社区')
-    const {account,call,canWrite,canOpen}=await session(tab,!verifyOnly)
+    const {account,call:initial,canWrite,canOpen}=await session(tab,!verifyOnly)
+    let call=initial
     const cache=await uploadCache('googledev',taskId,account,verifyOnly)
     let {receiptId:id,bodyDigest:digest}=message
     const proof=(subject,body)=>imageDigest(JSON.stringify([subject,body]))
@@ -167,6 +168,12 @@ export async function googleForumDraft(message,report,checkpoint){
     if(!verifyOnly){
       if(!canWrite)throw Error('当前账号没有创建论坛主题的权限')
       if(!canOpen)throw Error('谷歌论坛编辑器未就绪，请稍后再试')
+      const transfer=transfers(account,images.length,report,async next=>{
+        const current=await session(next)
+        if(!current.canWrite||!current.canOpen)throw Error('谷歌论坛编辑器未就绪，请稍后再试')
+        call=current.call
+        return current.account
+      })
       let body=message.markdown
       const markers=new Set(),uploads=new Map()
       for(const {marker} of images){
@@ -190,7 +197,7 @@ export async function googleForumDraft(message,report,checkpoint){
         const {url}=await cache.use(data,async()=>{
           if(i)await delay(1200)
           for(let attempt=0;;attempt++){
-            const {src,retryAfter}=await call('upload',{source:data,index:i+1})
+            const {src,retryAfter}=await transfer(i,()=>call('upload',{source:data,index:i+1}))
             if(src){remember(src);return {url:src}}
             if(!retryAfter||retryAfter>120||attempt>=2)throw Error('谷歌论坛上传限流，已保留成功的图片，请稍后重试')
             for(let seconds=Math.ceil(retryAfter)+1;seconds>0;seconds-=10){

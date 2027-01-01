@@ -1,4 +1,4 @@
-import {editTab,pageDeadline,withDraftTab} from './draftTabs.js'
+import {editTab,pageDeadline,withUploadTab} from './draftTabs.js'
 import {imageData,markdownImageAddress} from './imageData.js'
 import {articleImageBatch,bindDraftAccount,imageDigest,mediaLinkReady,verifyDraftAccount} from './uploadCache.js'
 import {draftLink} from './draftLinks.mjs'
@@ -376,7 +376,7 @@ export async function huaweiDraft(message,report,checkpoint) {
     if(markers.some(key=>key!==message.cover&&!found.has(key)))throw Error('华为云正文缺少图片位置')
   }
   const entry=verifyOnly?writer+'&id='+receiptId:writer
-  return withDraftTab(entry,async tab=>{
+  return withUploadTab(entry,async(tab,transfers)=>{
     let account
     function receipt(address){
       try{return draftLink('huawei',address)}catch{return null}
@@ -461,6 +461,13 @@ export async function huaweiDraft(message,report,checkpoint) {
     const uploaded=articleImageBatch('华为云',images.length)
     const links=new Map()
     let cover='',usedPaste=false
+    const transfer=transfers(account,images.length,report,async next=>{
+      tab=next
+      usedPaste=false
+      await loaded(writer)
+      const ready=await run('ready')
+      return ready.ready&&ready.account
+    })
     for (const [i,{marker,source}] of images.entries()) {
       report(40+Math.floor(45*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       try{
@@ -469,7 +476,7 @@ export async function huaweiDraft(message,report,checkpoint) {
         const digest=await imageDigest(data)
         let image=!isCover&&uploaded.get(digest)?.url
         if(!image){
-          const result=await run('image',{marker,data,cover:isCover,usedPaste,trackMethod:true})
+          const result=await transfer(i,()=>run('image',{marker,data,cover:isCover,usedPaste,trackMethod:true}))
           usedPaste=!!result.usedPaste
           image=result.image
           if(!/^https:\/\//i.test(image))throw new Error('未取得有效的图片链接')

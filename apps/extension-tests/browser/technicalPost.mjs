@@ -25,7 +25,7 @@ export function uploadNumber(req){
   const header=req.body.indexOf(Buffer.from('89504e470d0a1a0a','hex'))
   assert.ok(header>0)
   const i=req.body.readUInt32BE(header+16)-128
-  assert.ok(i>=0&&i<12)
+  assert.ok(i>=0&&i<16) // browserHarness generates 16 distinct PNGs
   return i
 }
 

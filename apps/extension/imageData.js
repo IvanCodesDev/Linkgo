@@ -60,7 +60,8 @@ export async function readUploadImage(source,timeoutMs=30000){
     const retry=remote&&attempt===0
     let delayed=false
     try{
-      const response=await fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal})
+      const response=await fetch(source,{credentials:'omit',referrerPolicy:'no-referrer',signal,
+        ...(attempt?{cache:'reload'}:{})})
       received=true
       delayed=response.headers?.has?.('retry-after')
       const partial=partialImage(response)
@@ -131,7 +132,8 @@ export async function imageData(source,options={}) {
       }
     }finally{bitmap.close()}
   }
-  if(options.portable&&!/^image\/(?:png|jpeg|gif)$/i.test(blob.type)&&(!options.maxBytes||blob.size<=options.maxBytes)){
+  const supported=/^image\/(?:png|jpeg|gif)$/i.test(blob.type)||options.allowWebp&&blob.type==='image/webp'
+  if(options.portable&&!supported&&(!options.maxBytes||blob.size<=options.maxBytes)){
     await requireStill(blob)
     const image=await createImageBitmap(blob)
     try{
@@ -178,16 +180,20 @@ async function cachedPicture(hash){
 export async function expandTaskPictures(message){
   if(!Array.isArray(message.images)||!message.images.some(row=>row?.cachedHash!==undefined))return message
   const images=[]
+  // Distinct markers (including a cover) may refer to identical bytes.
+  // Reuse only in this message. Later retries must check storage again.
+  const resolved=new Map()
   for(const row of message.images){
     if(row?.cachedHash===undefined){images.push(row);continue}
     const {cachedHash:hash,...image}=row
     if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)||image.source!=='')throw Error('本机图片引用无效')
     try{
-      let pending=loadingPictures.get(hash)
+      let pending=resolved.get(hash)??loadingPictures.get(hash)
       if(!pending){
         pending=cachedPicture(hash).finally(()=>loadingPictures.delete(hash))
         loadingPictures.set(hash,pending)
       }
+      resolved.set(hash,pending)
       images.push({...image,source:await pending})
     }catch{throw Error('第 '+(images.length+1)+' 张本机图片缺失或已损坏，请补回原图后重试')}
   }

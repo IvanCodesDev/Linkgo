@@ -3319,6 +3319,23 @@ test('task picture checks skip remote-only manuscripts and stop on navigation ev
   await assert.rejects(scan(cancel.signal),{name:'AbortError'})
 })
 
+test('InfoQ and Xiaohongshu expose static bitmap conversion without flattening animated AVIF',()=>{
+  const plan={blocked:[],changes:[],pictures:['a','b','a'],allowed:['infoq','xiaohongshu','csdn']}
+  const info={bytes:700,width:129,height:120}
+  const images=new Map([['a',{...info,type:'image/bmp'}],['b',{...info,type:'image/avif'}]])
+  const report=inspectPictureChanges(plan,undefined,images)
+  assert.deepEqual(report.allowed,plan.allowed)
+  assert.deepEqual(report.changes.map(item=>item.platform),['infoq','xiaohongshu'])
+  for(const item of report.changes)assert.match(item.message,/第 1、2、3 张图片.*PNG/)
+  images.get('b').animated=true
+  const animation=inspectPictureChanges(plan,undefined,images)
+  assert.deepEqual(animation.allowed,['csdn'])
+  assert.deepEqual(animation.changes,[])
+  for(const item of animation.blocked)assert.match(item.message,/第 2 张图片.*动画/)
+  images.get('b').type='image/webp'
+  assert.deepEqual(inspectPictureChanges(plan,undefined,images).blocked,[])
+})
+
 test('image preflight reports exact positions and applies the correct per-platform upload budget',()=>{
   const mb=1024*1024
   const png={type:'image/png',bytes:4*mb,width:800,height:600}
@@ -3479,6 +3496,21 @@ for(const legacy of [true,false])test('preflight and task reads reject incomplet
   assert.deepEqual((await checkDistributionPictures({...plan,pictures},undefined,true,signal)).failed,[])
   assert.equal(reads,1)
   assert.equal(decodes-previous,3)
+  if(!legacy){
+    const compact=await Promise.all(pictures.map(src=>read(src,'csdn',false,true)))
+    assert.deepEqual(compact,[path,path,path])
+    assert.equal(encoded,0,'the workbench should not create Base64 just to return a file key')
+    // A cancelled inline export must not poison the shared file, strand the
+    // encoder slot, or cause a compact recipient to fall back to Base64.
+    const aborted=t.mock.method(Reader.prototype,'readAsDataURL',function(){
+      queueMicrotask(()=>this.onabort())
+    },{times:1})
+    const inline=pictures.map(src=>read(src,'feishu',false))
+    const parallel=read(path,'infoq',false,true)
+    await Promise.all(inline.map(pending=>assert.rejects(pending,{name:'AbortError'})))
+    assert.equal(aborted.mock.callCount(),1)
+    assert.equal(await parallel,path)
+  }
   const urls=await Promise.all(pictures.map(src=>read(src,'csdn',false)))
   assert.deepEqual(urls,pictures.map(()=>'data:image/png;base64,cmlnaHQ='))
   assert.equal(encoded,1)
@@ -4832,6 +4864,47 @@ test('Frozen task files are checked once by stored path and attributed to their 
   assert.deepEqual(calls,[[path]])
   assert.deepEqual(result.failed,[path])
   assert.deepEqual(result.problems,['正文第 1、2 张图片无法读取','封面图片无法读取'])
+})
+
+test('preflight refreshes an empty cached 200 once and respects refusal, backoff and cancellation',async t=>{
+  const {fetchSourceImage}=await import('../../studio/src/sourceArticle.ts')
+  const {IncompleteImage,ImageBackoff}=await import('../../extension/imageMetadata.mjs')
+  const url='https://images.example.org/p.png?sig=private'
+  const headers={'content-type':'image/png'}
+  const responses=[],requests=[]
+  const signal=new AbortController()
+  t.mock.method(globalThis,'fetch',async(address,options)=>{
+    assert.equal(address.href,url)
+    requests.push(options)
+    return responses.shift()
+  })
+  const read=()=>fetchSourceImage(url,signal.signal,true,true)
+  responses.push(new Response('',{headers}),new Response('ok',{headers}))
+  assert.equal(await (await read()).text(),'ok')
+  assert.equal(requests.length,2)
+  assert.equal(requests[0].cache,undefined)
+  assert.equal(requests[1].cache,'reload')
+  assert.equal(requests[1].signal,requests[0].signal)
+  assert.equal(requests[1].credentials,'omit')
+  responses.push(new Response('',{headers}),new Response('',{headers}))
+  await assert.rejects(read(),IncompleteImage)
+  assert.equal(requests.length,4)
+  for(const [reply,expected] of [
+    [new Response('',{headers:{...headers,'retry-after':'20'}}),ImageBackoff],
+    [new Response(null,{status:403}),/无法获取原图/],
+    [new Response('<html>login</html>',{headers}),/未返回图片/],
+    [new Response(null,{status:204,headers}),/无法获取原图/]
+  ]){
+    responses.push(reply)
+    const count=requests.length
+    await assert.rejects(read(),expected)
+    assert.equal(requests.length,count+1)
+  }
+  responses.push(new Response('',{headers}))
+  const pending=read()
+  setTimeout(()=>signal.abort(),20)
+  await assert.rejects(pending,{name:'AbortError'})
+  assert.equal(requests.length,9)
 })
 
 test('A shared eight-image check isolates failed positions and retries only those originals',async t=>{

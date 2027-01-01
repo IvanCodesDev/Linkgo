@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {readFileSync} from 'node:fs'
+import {readdirSync,readFileSync} from 'node:fs'
 import {JSDOM} from 'jsdom'
 import {targets} from '../../studio/src/deliveryTargets.ts'
 import {extensionLabel,olderPackage} from '../../studio/src/extensionRelease.ts'
@@ -280,7 +280,12 @@ test('release pages share the current version and link to archived builds separa
     assert.ok(page.querySelector('a[href$="changelog/#history"]'),path)
   }
   const versions=[...history.querySelectorAll('main > .release-entry')]
-  assert.deepEqual(versions.map(h=>h.id),['v1.1.1-beta','v1.1-beta','v1.0-beta'])
+  const archived=readdirSync(new URL('../../../releases/',import.meta.url))
+    .filter(name=>/^\d+\.\d+(?:\.\d+)?-beta\.md$/.test(name))
+    .map(name=>name.slice(0,-'.md'.length))
+    .filter(tag=>olderPackage(tag.slice(0,-'-beta'.length)))
+    .sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))
+  assert.deepEqual(versions.map(h=>h.id),archived.map(tag=>'v'+tag))
   for(const heading of versions){
     const version=heading.id.slice(1,-5)
     assert.equal(heading.textContent,version+' Beta')

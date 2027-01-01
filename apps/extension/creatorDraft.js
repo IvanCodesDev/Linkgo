@@ -183,7 +183,7 @@ export async function creatorDraft(article,report){
   try{return await creatorAttempt(article,report,checkpoint)}
   catch(error){
     if(!checkpoint.url||article.repair||article.verifyOnly||article.openOnly||article.confirmedNoDraft)throw error
-    report(85,'重开抖音原稿并核对已上传配图')
+    report(85,'重开'+sites[article.platform].name+'原稿并核对已上传配图')
     return creatorAttempt({...article,repair:true},report,checkpoint)
   }
 }
@@ -198,8 +198,8 @@ async function creatorAttempt(article,report,checkpoint){
   const saved=(await chrome.storage.local.get(key))[key]
   if(saved?.owner!==undefined&&!validOwner(saved.owner))
     throw Error(site.name+' 无法核对原账号，已停止操作，请核对草稿箱')
-  if(checkpoint.url&&(!saved||saved.url!==checkpoint.url||saved.hash!==checkpoint.hash))
-    throw Error('抖音原稿回执已变化，已停止补图，请核对草稿箱')
+  if(checkpoint.url&&(!saved||saved.url!==checkpoint.url||saved.hash!==checkpoint.hash||saved.owner!==checkpoint.owner))
+    throw Error(site.name+'原稿回执已变化，已停止补图，请核对草稿箱')
   const uncertain=site.name+' 未确认保存，请核对草稿箱'
   const verify=async receipt=>{
     report(94,'重开'+site.name+'草稿并核对图文')
@@ -227,8 +227,10 @@ async function creatorAttempt(article,report,checkpoint){
   if(article.verifyOnly||article.repair&&!saved?.hash&&!pendingX||saved&&!article.repair&&!pendingX)throw new Error(uncertain)
   if(saved&&platform==='x'&&!prior)throw new Error(uncertain)
 
-  const files={}
-  for(const [i,{marker,source,formula}] of article.images.entries()){
+  // Keep the exact bytes across a single continuation. Signed source URLs
+  // may have expired by the time the editor becomes unresponsive.
+  const files=checkpoint.files||{}
+  if(!checkpoint.files)for(const [i,{marker,source,formula}] of article.images.entries()){
     if(!/^linkgoasset[a-f0-9]{32}$/.test(marker))throw new Error('配图标识无效')
     report(32+Math.floor(12*i/article.images.length),'读取配图 '+(i+1)+'/'+article.images.length)
     files[marker]=await imageData(source,{portable:true,maxBytes:5*1024*1024,
@@ -237,7 +239,7 @@ async function creatorAttempt(article,report,checkpoint){
   report(45,'检查'+site.name+'长文权限')
   let receipt
   try{
-    const fill=async (tab,retryUrl)=>{
+    const fill=async (tab,retryUrl,retire)=>{
       let url=retryUrl||prior
       if(!url){
         const page=await call(tab,platform,saved?'locate':'new',{title})
@@ -255,13 +257,17 @@ async function creatorAttempt(article,report,checkpoint){
         receipt={title,url,pending:true,requireBlank:true}
         await chrome.storage.local.set({[key]:receipt})
       }
-      const plan=await call(tab,platform,saved?.hash?'resume':'plan',{...data,hash:saved?.hash,owner:saved?.owner,url})
+      const recovery=checkpoint.recovery
+      const plan=await call(tab,platform,saved?.hash?'resume':'plan',{...data,hash:saved?.hash,owner:saved?.owner,url,recovery})
       if(saved?.owner&&plan.owner!==saved.owner||plan.owner!==undefined&&!validOwner(plan.owner))
         throw Error(site.name+' 无法核对原账号，已停止填写，请核对草稿箱')
       if(data.requireBlank&&creatorAddress('x',plan.url)!==prior)throw Error('X 草稿编号不符，已停止填写')
       if(!plan.hash||!Array.isArray(plan.pictures)||plan.pictures.some(id=>!files[id])||data.cover&&!files[data.cover])
         throw new Error(site.name+' 图片与稿件不匹配')
       if(saved?.hash&&saved.hash!==plan.hash&&saved.hash!==plan.legacyHash)throw new Error(uncertain+'。原稿内容不一致')
+      if(recovery&&(!plan.recovered||!plan.hasText||plan.hash!==saved.hash||plan.pictures.length!==saved.count||
+        ![recovery.count,recovery.count+1].includes(plan.inserted)))
+        throw Error(site.name+' 原稿配图进度未确认，已停止补图，请核对草稿箱')
       const planned=checkedAddress(platform,plan.url,url)
       if(platform==='x'&&!planned)throw Error('X 原稿地址无效，请核对草稿箱')
       receipt={title,hash:plan.hash,coverPlacement:plan.coverPlacement,count:plan.pictures.length,url:planned}
@@ -286,12 +292,15 @@ async function creatorAttempt(article,report,checkpoint){
           }
         }
       }
+      let previousOrder
+      const trackBatch=!!(retire&&!saved&&!manual&&receipt.owner&&plan.pictures.length>1)
       for(let i=plan.pictures.length-1-(plan.inserted||0);i>=0;i--){
         const count=plan.pictures.length-i
         report(60+Math.floor(26*(count-1)/plan.pictures.length),'上传第 '+count+'/'+plan.pictures.length+' 处配图')
         try{
           const picture=await call(tab,platform,'picture',{title,url:receipt.url,owner:receipt.owner,offset:plan.offsets[i],index:i,inserted:count-1,
-            offsets:plan.offsets,hash:plan.hash,file:files[plan.pictures[i]]})
+            offsets:plan.offsets,hash:plan.hash,file:files[plan.pictures[i]],trackBatch})
+          previousOrder=picture.batchOrder
           // Persist the order before Save can navigate out of the document.
           const assigned=picture.url&&checkedAddress(platform,picture.url,receipt.url)
           if(assigned&&!receipt.url||!i&&validOrder(picture.photoOrder)){
@@ -300,9 +309,15 @@ async function creatorAttempt(article,report,checkpoint){
             await chrome.storage.local.set({[key]:receipt})
           }
         }catch(error){
-          if(platform==='douyin'&&!saved&&receipt.url&&/^抖音 第 \d+ 处图片未上传完成/.test(error.message)){
-            checkpoint.url=receipt.url
-            checkpoint.hash=receipt.hash
+          // Native editors autosave while inserting files in reverse. A
+          // missing reply can mean either zero or one additional photo.
+          // Never click New again or close a manually selected editor.
+          if(error.pageTimeout&&trackBatch&&receipt.url&&count>1&&validOrder(previousOrder)){
+            await retire()
+            Object.assign(checkpoint,{url:receipt.url,hash:receipt.hash,owner:receipt.owner,files,
+              recovery:{count:count-1,order:previousOrder}})
+          }else if(platform==='douyin'&&!saved&&receipt.url&&/^抖音 第 \d+ 处图片未上传完成/.test(error.message)){
+            Object.assign(checkpoint,{url:receipt.url,hash:receipt.hash,owner:receipt.owner,files})
           }
           throw error
         }
@@ -338,7 +353,8 @@ async function creatorAttempt(article,report,checkpoint){
     if(open.length>1)throw Error('请只保留一个指定的 X 空白长文编辑页')
     if(open.length)await fill(open[0])
     else{
-      try{await withDraftTab(prior||site.list,tab=>fill(tab))}
+      const fillNew=(tab,_reveal,_retain,close)=>fill(tab,undefined,close)
+      try{await withDraftTab(prior||site.list,fillNew)}
       catch(error){
         // A cold Douyin tab can stall before any changes. Only repeat a
         // known loading failure on the identical URL, never a partial write.
@@ -347,7 +363,7 @@ async function creatorAttempt(article,report,checkpoint){
           // hasn't written anything yet. Reopen that ID once, never New.
           const reserved=receipt.url
           report(46,'重新载入同一篇 X 长文')
-          await withDraftTab(reserved,tab=>fill(tab,reserved))
+          await withDraftTab(reserved,(tab,_reveal,_retain,close)=>fill(tab,reserved,close))
         }else if(platform==='douyin'&&saved?.hash&&prior&&!receipt&&/^抖音 草稿中的配图仍在加载/.test(error.message)){
           report(46,'重新载入抖音原稿配图')
           await withDraftTab(prior,tab=>fill(tab))

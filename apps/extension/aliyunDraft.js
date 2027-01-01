@@ -1,4 +1,4 @@
-import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
+import {draftDocumentReady,draftScript,withUploadTab} from './draftTabs.js'
 import {imageData,insertMarkdownImage} from './imageData.js'
 import {imageDigest,uploadCache} from './uploadCache.js'
 import {checkIdentity} from './accountStatus.js'
@@ -187,18 +187,18 @@ export async function aliyunDraft(message,report) {
   const images=message.images||[]
   const resolved=new Map(),used=new Set(),links=new Set()
   let account,cache,markdown=message.markdown,index=0
-  async function work(tab) {
+  async function work(tab,transfers) {
     let documentId
     async function run(action,payload=null) {
       // Pin uploads and the final save to the document that proved identity.
       // Redirects and extension tab discards can invalidate it mid-upload.
       const target={tabId:tab.id,...(documentId?{documentIds:[documentId]}:{})}
       // A photo may wait for three separate upload slots and one OSS PUT.
-      // Only identity checks can be replayed after an unresponsive page.
+      // A worker deadline during a transfer needs a new, checked session.
       const [frame]=await draftScript({target,world:'MAIN',func:aliyunEditorRequest,args:[action,payload]},
         action==='image'?155000:40000,'阿里云写作页未响应').catch(error=>{
         if(error.pageTimeout&&action==='image')
-          throw Error('阿里云第 '+payload.position+' 张图片上传超时，尚未提交正文，请稍后重试')
+          throw Object.assign(error,{message:'阿里云第 '+payload.position+' 张图片上传超时，尚未提交正文，请稍后重试'})
         return []
       })
       if (!frame?.result||documentId&&frame.documentId&&frame.documentId!==documentId) {
@@ -215,6 +215,12 @@ export async function aliyunDraft(message,report) {
     if (account&&session.account!==account)throw new Error('阿里云账号已切换，请确认后重试')
     account=session.account
     cache??=await uploadCache('aliyun',message.taskId,account)
+    const transfer=transfers(account,images.length,report,async next=>{
+      tab=next
+      documentId=undefined
+      await waitForEditor(tab.id)
+      return (await run('session')).account
+    })
     for (;index<images.length;index++) {
       const {marker,source}=images[index]
       if (!marker||!markdown.includes(marker)) throw new Error('阿里云正文图片位置缺失，请重新检查稿件')
@@ -223,7 +229,7 @@ export async function aliyunDraft(message,report) {
       const hash=await imageDigest(data)
       const asset=resolved.get(hash)??await cache.use(data,async()=>{
         const position=(index+1)+'/'+images.length
-        const result=await run('image',{marker,data,position,used:[...used]})
+        const result=await transfer(index,()=>run('image',{marker,data,position,used:[...used]}))
         for(const slot of result.slots||[])used.add(slot)
         return {url:result.image}
       })
@@ -250,7 +256,7 @@ export async function aliyunDraft(message,report) {
   }
   report(34,'检查阿里云写作会话')
   for(let attempt=0;;attempt++){
-    try{return await withDraftTab(editor,work)}
+    try{return await withUploadTab(editor,work)}
     catch(error){
       if(!error.reconnect||attempt>=2)throw error
       report(40+Math.floor(48*index/Math.max(1,images.length)),'重新连接阿里云写作页并核对账号')

@@ -3,7 +3,8 @@ import {articleSource} from '../../extension/articleSource.js'
 import {normalizeClipboardMath} from './clipboardMath'
 import {isArticleCdn} from '../../extension/articleCdn.mjs'
 import {desktopImageUrl} from '../../extension/notionAttachment.mjs'
-import {isClipboardCdn} from '../scripts/clipboardCdn.mjs'
+import {ImageDenied,isClipboardCdn,isDingTalkPlaceholder,storageProvider} from '../scripts/clipboardCdn.mjs'
+import {ImageHostNeeded,missingImageAccess,publicPicture,signedStorageUrl} from './imageAccess'
 import {storeFile} from './articleFiles'
 import {imageBatchReader,importImages} from './importImages'
 import {normalizeClipboardCode,normalizeClipboardTables,pastedMarkdown,renderMarkdown} from './markdown'
@@ -36,40 +37,57 @@ function sourceRequest(url:URL){
 // A paste may retain the original link after a transient download failure.
 // Only CSDN subdomains are already handled directly by the extension.
 export function needsSourceReader(url:URL){
-  return !url.hostname.endsWith('.csdnimg.cn')&&!!sourceRequest(url)
+  return !url.hostname.endsWith('.csdnimg.cn')&&(!!sourceRequest(url)||publicPicture(url)&&signedStorageUrl(url))
 }
 
 export async function fetchSourceImage(address:string,signal:AbortSignal,retry=false,upload=false){
   signal.throwIfAborted()
   const url=new URL(address)
   if(url.protocol!=='https:'||url.port||url.username||url.password)throw new Error('图片地址无效')
+  if(isDingTalkPlaceholder(url))throw new MissingImage()
   // Only known public image CDNs can use the local cross-origin reader.
-  // Other authors' hosts must explicitly allow a browser CORS read.
+  // Read other hosts directly, with CORS or explicit user permission.
+  const provider=storageProvider(url)
+  const source=sourceRequest(url)
   const timeout=AbortSignal.timeout(22000)
-  const options:RequestInit={credentials:'omit',referrerPolicy:'no-referrer',redirect:upload&&!sourceRequest(url)?'follow':'error',signal:AbortSignal.any?AbortSignal.any([signal,timeout]):timeout}
+  const options:RequestInit={credentials:'omit',referrerPolicy:'no-referrer',redirect:upload&&!source&&!signedStorageUrl(url)?'follow':'error',signal:AbortSignal.any?AbortSignal.any([signal,timeout]):timeout}
   const bundled=globalThis.location?.protocol==='chrome-extension:'
   const attachment=bundled&&linkedAttachment(url)
   if(attachment){
     const {readImage}=await import('./notionPaste')
     return readImage(attachment.address,attachment.blockId,attachment.spaceId,signal)
   }
-  const proxy=bundled?undefined:sourceRequest(url)
-  const request=()=>proxy?
+  const proxy=bundled?undefined:source
+  const request=(repeat:boolean)=>proxy?
     fetch(proxy.path,{...options,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(proxy.payload)}):
-    fetch(url,options)
+    fetch(url,repeat?{...options,cache:'reload'}:options)
   // One retry shares the original deadline. Refusals, malformed files and
   // storage failures must never trigger a new round of requests.
   const retryRead=retry&&proxy?.path!=='/_linkgo/notion-image'
   for(let attempt=0;;attempt++){
     signal.throwIfAborted()
     timeout.throwIfAborted()
+    let response:Response|undefined
     try{
-      const response=await request()
-      return await readImageResponse(response,{signal:options.signal!,localReader:!!proxy,upload})
+      // Reusing a cached empty or partial 200 would replay the same failure.
+      response=await request(attempt>0)
+      if((provider||!source)&&[401,403].includes(response.status)&&!response.headers.has('retry-after')){
+        await response.body?.cancel().catch(()=>{})
+        throw new ImageDenied(provider)
+      }
+      // Self-hosted files and object stores can return real raster bytes
+      // as application/octet-stream. Require the upload reader's byte checks.
+      return await readImageResponse(response,{signal:options.signal!,localReader:!!proxy,upload:upload||!!provider||!source})
     }catch(error){
       signal.throwIfAborted()
       timeout.throwIfAborted()
-      if(!retryRead||attempt||!(error instanceof TypeError||error instanceof IncompleteImage))throw error
+      if(!retryRead||attempt||!(error instanceof TypeError||error instanceof IncompleteImage)){
+        if(!response&&error instanceof TypeError&&bundled&&await missingImageAccess(url)){
+          signal.throwIfAborted()
+          throw new ImageHostNeeded(url.hostname)
+        }
+        throw error
+      }
       await new Promise(resolve=>setTimeout(resolve,300))
     }
   }

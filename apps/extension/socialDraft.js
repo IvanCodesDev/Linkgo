@@ -31,9 +31,11 @@ async function zhihuRecord(taskId){
 }
 
 const csdnPicture=/^https:\/\/([\w-]+\.)*csdnimg\.cn\//i
+// The file-paste paths accept WebP, including animation, but not BMP/AVIF.
+const fileFormats={portable:true,allowWebp:true}
 
 async function infoLink(source){
-  try{return await imageData(source,{portable:true,timeoutMs:8000})}
+  try{return await imageData(source,{...fileFormats,timeoutMs:8000})}
   catch(error){
     // Only an unreadable response may have a usable native link. Never
     // fall back on an HTTP error, a login page or an incomplete file.
@@ -91,12 +93,16 @@ async function prepareImages(article,report,prepared) {
     let url=sources.get(image.marker)??image.source
     if(image.formula&&['xiaohongshu','infoq'].includes(article.platform)){
       url=await imageData(url,{portable:true,minSide:110,formulaWidth:1000})
+    }else if((info||article.platform==='xiaohongshu')&&/^data:image\/(?:avif|bmp|x-ms-bmp)[;,]/i.test(url)){
+      // One unsupported file would force InfoQ's entire article through
+      // HTML paste. Convert just that file before opening either writer.
+      url=await imageData(url,fileFormats)
     }else if(article.platform==='infoq'&&article.imagesOnly&&!/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(url)){
       // Reuse the same per-picture fallback during an explicit repair.
-      try{url=/^https:\/\//i.test(url)&&!csdnPicture.test(url)?await infoLink(url):await imageData(url,{portable:true})}
+      try{url=/^https:\/\//i.test(url)&&!csdnPicture.test(url)?await infoLink(url):await imageData(url,fileFormats)}
       catch(error){throw Error('InfoQ 补图时读取原图失败，请核对草稿箱。'+error.message)}
-    }else if(article.platform==='xiaohongshu'&&!url.startsWith('data:image/')){
-      url=await imageData(url,{portable:true})
+    }else if(info&&csdnPicture.test(url)||article.platform==='xiaohongshu'&&!url.startsWith('data:image/')){
+      url=await imageData(url,fileFormats)
     }else if(csdnPicture.test(url))url=await imageData(url)
     if(!/^(https:\/\/|data:image\/)/i.test(url))throw new Error('正文图片地址无效')
     if(url!==image.source&&/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(url))prepared?.set(image,url)
@@ -1794,8 +1800,12 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
               // loading=eager. Reveal only this slot once. The editor must
               // install the actual URL itself, without another paste.
               const first=imgs[0]
+              // A Tiptap preview can be a plain object URL with no
+              // data-original attribute. Only reveal it in a hidden writer,
+              // after confirming that every earlier upload is still in order.
               if(!ready&&Date.now()>=visitAt&&imgs.length===pictures.length-i&&
-                (first.dataset.src||first.dataset.original)&&(!visibleImage(first)||!remoteImage(first))&&
+                (first.dataset.src||first.dataset.original||document.hidden&&first.src.startsWith('blob:'))&&
+                (!visibleImage(first)||!remoteImage(first))&&
                 sameForm()&&signature(editor)===partialSignature(i)&&photoKey(imgs.slice(1))===verifiedPhotos&&
                 inScope(editor,first,i)&&!broken(editor)){
                 visitAt=Infinity

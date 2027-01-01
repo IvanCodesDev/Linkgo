@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {browserWriter} from './browserHarness.mjs'
+import {chooseTargets,pasteMarkdown,title} from './articleFlow.mjs'
 
 const origin='https://cloud.tencent.com'
 const entry='/developer/article/write-new'
 const draft=entry+'?draftId=first_7'
-const writer=(t,options)=>browserWriter(t,{origin,fixture:'./tencentFixture.js',options,pages:url=>{
+const writer=(t,options,otherSites=[])=>browserWriter(t,{origin,fixture:'./tencentFixture.js',options,otherSites,pages:url=>{
   const save='<button class="save" disabled>存草稿</button>'
   if(url.pathname===entry)return '<header><a href="/developer/user/42">作者</a></header>'+
     (options.ambiguous?'<input placeholder="另一篇标题">':'')+
@@ -30,6 +31,25 @@ for(const interrupt of ['input','remount','reload','unhandled'])test('Tencent / 
     title:article.title,markdown:markdown.replace(/picture-(\d+)/g,origin+'/image-$1.png')
   })
   assert.equal(visits.at(-1),draft)
+})
+for(const suspended of ['pending','inserted'])test('Tencent / suspended fifth upload recovers a seven-picture article: '+suspended,async t=>{
+  const cos='https://photos-1250000000.cos.ap-shanghai.myqcloud.com'
+  const {page,events,visits,assertHealthy}=await writer(t,{suspended,bundled:true},[{origin:cos,pages:()=>''}])
+  const markdown=(host,query='')=>Array.from({length:7},(_,i)=>
+    '第 '+(i+1)+' 张\n\n![图]('+host+'/image-'+i+'.png'+query+')').join('\n\n')+'\n\n末段核对'
+  await pasteMarkdown(page,markdown(cos,'?q-signature=test%2Fkey%3D&x-cos-security-token=A+B%2BC'))
+  await chooseTargets(page,['tencent'])
+  await page.locator('.delivery-status').filter({hasText:'已建稿'}).waitFor({timeout:155000}).catch(async error=>{
+    assertHealthy()
+    throw Error(JSON.stringify({task:await page.locator('body').innerText(),events,visits}),{cause:error})
+  })
+  assert.deepEqual(events.filter(e=>'picked' in e).map(e=>e.picked),
+    suspended==='pending'?[0,1,2,3,4,4,5,6]:[0,1,2,3,4,5,6])
+  assert.deepEqual(events.filter(e=>'uploaded' in e).map(e=>e.uploaded),[0,1,2,3,4,5,6])
+  assert.equal(events.filter(e=>e.saved).length,1)
+  assert.deepEqual(events.at(-1).opened,{title,markdown:markdown(origin)})
+  assert.equal(visits.at(-1),draft)
+  assertHealthy()
 })
 for(const mode of ['restoreOnTitle','redirect','switchAccount'])test('Tencent / CodeMirror 6 stops before saving on '+mode,async t=>{
   const {deliver,events}=await writer(t,{[mode]:true})
