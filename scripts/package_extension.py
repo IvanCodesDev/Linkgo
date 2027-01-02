@@ -47,7 +47,7 @@ def release_bytes(path):
     """Make release text identical on LF and CRLF checkouts. Never rewrite binary assets."""
     data = path.read_bytes()
     if path.name == "LICENSE" or path.suffix.lower() in {
-        ".css", ".html", ".js", ".json", ".md", ".mjs", ".mts", ".svg", ".ts", ".txt",
+        ".css", ".html", ".js", ".json", ".md", ".mjs", ".mts", ".sha256", ".svg", ".ts", ".txt",
     }:
         return data.replace(b"\r\n", b"\n")
     return data

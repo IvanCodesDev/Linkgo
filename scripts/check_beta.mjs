@@ -76,6 +76,24 @@ for(const app of ['studio','website']){
       assert.equal((await get('/_linkgo/feishu/session')).status,403)
     }else{
       assert.equal((await get('/install',{redirect:'manual'})).status,308)
+      if(!legacy){
+        const guide=await (await get('/install/')).text()
+        const digest=manifest.website['downloads/linkgo-extension.zip']
+        const key=manifest.version+'-'+digest.slice(0,12)
+        for(const suffix of ['zip','sha256']){
+          const path='downloads/linkgo-extension.'+suffix+'?v='+key
+          assert.ok(guide.includes('href="../'+path+'"'),path)
+          const response=await get('/'+path)
+          assert.equal(response.status,200,path)
+          if(suffix==='zip'){
+            assert.equal(response.headers.get('content-type'),'application/zip')
+            assert.equal(createHash('sha256').update(new Uint8Array(await response.arrayBuffer())).digest('hex'),digest)
+          }else{
+            assert.match(response.headers.get('content-type'),/^text\/plain/)
+            assert.equal((await response.text()).trim(),digest+'  linkgo-extension.zip')
+          }
+        }
+      }
       assert.equal((await get('/_linkgo/feishu/session')).status,404)
     }
   }finally{
