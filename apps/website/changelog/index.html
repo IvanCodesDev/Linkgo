@@ -12,9 +12,21 @@
   <main class="release-notes">
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>更新记录</h1>
-    <h2 id="beta">LinkGo <span data-extension-version>1.2.1 Beta</span></h2>
+    <h2 id="current">LinkGo <span data-extension-version>1.2.2</span></h2>
     <p class="release-actions"><a class="guide-action" href="../install/#download">下载扩展</a><a href="../install/#update">更新已有版本</a><a href="#history">历史版本 ↓</a></p>
-    <p>同一篇文章可以为不同平台保留不同的封面构图。LinkGo 支持 <a href="../platforms/">35 个分发目标</a>，公开发布由你在目标平台完成。</p>
+    <p>2027 年 1 月 2 日发布。LinkGo 支持 <a href="../platforms/">35 个分发目标</a>。本次重点改进多图文章的上传与草稿核对。</p>
+    <ul class="release-changes">
+      <li><strong>外链图片</strong>　读取原图遇到临时中断时会尝试重读。粘贴和导出时保留重复配图的位置，跳过代码示例中的图片语法。遇到失效链接，可在<a href="../docs/editor/#check-images">图片管理</a>中补回原图。</li>
+      <li><strong>多图上传</strong>　支持恢复的平台会先核对账号与上传进度，再继续处理。账号变化或原页面无法关闭时停止，避免把图片传到其他账号。</li>
+      <li><strong>草稿核对</strong>　改进公众号、CSDN、知乎、InfoQ 等平台的配图顺序核对。51CTO 返回结果较慢时会继续查找原稿。遇到「保存待确认」，请先<a href="../docs/distribution/#recovery">核对分发结果</a>。</li>
+      <li><strong>文章封面</strong>　单个平台自动裁剪失败时，其他平台仍可继续。新增<a href="../docs/distribution/#cover-crop">封面裁剪图解</a>，用同一张图片演示公众号横版和抖音竖版构图。</li>
+      <li><strong>安装与反馈</strong>　官网和 GitHub 提供同一份扩展，附 SHA-256 校验文件。可在<a href="../">官网</a>底部点「产品交流群」查看二维码。</li>
+    </ul>
+
+    <h2 id="history">历史版本</h2>
+    <h3 class="release-entry" id="v1.2.1-beta">1.2.1</h3>
+    <p class="release-meta"><time datetime="2027-01-01">2027 年 1 月 1 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.1-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.1-beta/linkgo-extension.zip">下载 1.2.1</a></p>
+    <details><summary>封面自动裁剪、外链配图与分发诊断</summary>
     <ul class="release-changes">
       <li><strong>自动裁剪封面</strong>　支持独立封面且有尺寸预设的平台，会在分发前自动生成居中裁剪的副本。用作正文首图的封面默认保留完整画面。</li>
       <li><strong>单独调整构图</strong>　点<a href="../docs/distribution/#options">「调整封面」</a>，选择平台即可查看默认尺寸，拖动或缩放图片。比例栏用蓝色短线标记当前选项，窄窗口下也能完整显示。点「重置」只恢复当前平台的默认构图。<a href="../docs/editor/#backup">文章库备份</a>会保留原图和各平台的裁剪设置。</li>
@@ -22,8 +34,9 @@
       <li><strong>多图分发与诊断</strong>　改进 InfoQ 长文图片核对和腾讯云图片上传中断后的处理。重试成功后，在任务详情展开<a href="../docs/distribution/#recovery">「分发诊断」</a>，仍可查看上次的问题类型和图片序号。</li>
     </ul>
 
-    <h2 id="history">历史版本</h2>
-    <h3 class="release-entry" id="v1.2.0-beta">1.2.0 Beta</h3>
+    </details>
+
+    <h3 class="release-entry" id="v1.2.0-beta">1.2.0</h3>
     <p class="release-meta"><time datetime="2027-01-01">2027 年 1 月 1 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.0-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.0-beta/linkgo-extension.zip">下载 1.2.0</a></p>
     <details><summary>多图分发、离线图文包与草稿核对</summary>
     <ul class="release-changes">
@@ -36,15 +49,15 @@
 
     </details>
 
-    <h3 class="release-entry" id="v1.1.1-beta">1.1.1 Beta</h3>
+    <h3 class="release-entry" id="v1.1.1-beta">1.1.1</h3>
     <p class="release-meta"><time datetime="2026-12-29">2026 年 12 月 29 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.1.1-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.1.1-beta/linkgo-extension.zip">下载 1.1.1</a></p>
     <p>修复知乎图片下方的空图注被计入正文，导致草稿误报「保存待确认」的问题。旧任务有草稿地址时，可直接<a href="../docs/distribution/#zhihu">核对知乎原稿</a>。</p>
 
-    <h3 class="release-entry" id="v1.1-beta">1.1 Beta</h3>
+    <h3 class="release-entry" id="v1.1-beta">1.1</h3>
     <p class="release-meta"><time datetime="2026-12-29">2026 年 12 月 29 日</time><a href="https://github.com/IvanCodesDev/Linkgo/commit/1a963e688221062890fda3d9d761c6a313194bb4">构建记录</a><a href="https://github.com/IvanCodesDev/Linkgo/raw/1a963e688221062890fda3d9d761c6a313194bb4/apps/website/downloads/linkgo-extension.zip">下载 1.1</a></p>
     <p>新增博客园、魔搭社区、飞桨 AI Studio、钉钉文档、腾讯文档、Reddit 和 Stack Overflow，分发目标从 28 个增至 35 个。改进 ZIP 配图匹配、Word 导入、表格粘贴和多行代码缩进。</p>
 
-    <h3 class="release-entry" id="v1.0-beta">1.0 Beta</h3>
+    <h3 class="release-entry" id="v1.0-beta">1.0</h3>
     <p class="release-meta"><time datetime="2026-12-25">2026 年 12 月 25 日</time><a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.0-beta">发布说明</a><a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.0-beta/linkgo-extension.zip">下载 1.0</a></p>
     <p id="早期版本回顾">内置 Markdown 编辑器，支持 28 个分发目标。提供多平台草稿保存、稿件管理、任务历史和本地备份。</p>
     <p class="guide-tip"><span>切换版本前，请先<a href="../docs/editor/#backup">备份文章库</a>。旧版可能无法读取新版保存的部分数据。</span></p>

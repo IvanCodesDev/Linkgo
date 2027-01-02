@@ -253,12 +253,21 @@ nav button:hover,.actions button:not(.primary):hover { color:#bf391f }
 .contact-method svg { flex:none; width:1.9em; height:1.9em }
 .contact-method small { display:block; margin-top:4px; color:#435969; font-size:clamp(12px,.9vw,14px); font-weight:400; overflow-wrap:anywhere }
 .contact-method:hover small,.contact-method:focus-visible small { text-decoration:underline; text-underline-offset:3px }
-#community-dialog { width:min(340px,90vw); border:0; border-radius:24px; padding:30px 24px; text-align:center; color:#202c37; background:#fffdf8 }
+button[aria-controls="community-dialog"] { -webkit-tap-highlight-color:transparent }
+#community-dialog { width:min(340px,90vw); border:0; border-radius:24px; padding:0; text-align:center; color:#202c37; background:#fffdf8 }
 #community-dialog::backdrop { background:#1e354c55 }
-#community-dialog h2 { margin:0; font-size:22px }
+#community-dialog form { padding:24px }
+#community-dialog h2 { position:relative; isolation:isolate; width:fit-content; margin:auto; font-size:22px }
+#community-dialog h2::after { content:""; position:absolute; z-index:-1; inset:auto -6px 1px; height:9px; background:#bcebd6; border-radius:8px; transform:rotate(-2deg) }
 #community-dialog p { margin:14px 0 0; font-size:15px; color:#435969 }
-#community-dialog img { display:block; max-width:100%; max-height:60vh; margin:16px auto 0 }
-#community-dialog button { position:absolute; top:6px; right:6px; width:42px; height:42px; font-size:24px; border-radius:50% }
+#community-dialog button { position:absolute; top:6px; right:6px; width:42px; height:42px; font-size:24px; border-radius:50%; color:#435969 }
+#community-dialog button:hover { background:#e5f2fc }
+.community-code { position:relative; width:min(100%,max(164px,100dvh - 166px)); aspect-ratio:1; margin:16px auto 0; border-radius:16px; overflow:hidden; background:white }
+/* Center the code at (630, 1010) on the 1260 × 1670 poster. Keep the full image for long presses. */
+.community-code img {
+  position:absolute; width:200%; height:auto; left:50%; top:50%;
+  transform:translate(-50%,-60.48%); clip-path:inset(44.5% 28% 23.5%);
+}
 @media(max-width:1279px) {
   .contact-links { flex-direction:column; align-items:stretch; gap:4px }
 }

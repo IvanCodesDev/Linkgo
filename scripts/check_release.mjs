@@ -1,13 +1,14 @@
 // Exercise the extracted archive on ephemeral loopback ports. No live accounts.
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
+import {existsSync,readFileSync} from 'node:fs'
 import {once} from 'node:events'
 import {resolve,sep} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {createHash} from 'node:crypto'
 
 const root=pathToFileURL(resolve(process.argv[2])+sep)
-const {loadAssets,localServer}=await import(new URL('scripts/serve-beta.mjs',root))
+const runtime=new URL('scripts/serve-release.mjs',root)
+const {loadAssets,localServer}=await import(existsSync(runtime)?runtime:new URL('scripts/serve-beta.mjs',root))
 const manifest=JSON.parse(readFileSync(new URL('assets.json',root),'utf8'))
 const plugin=new URL('apps/obsidian/linkgo/',root)
 const legacy=process.argv.includes('--legacy')
@@ -43,14 +44,15 @@ for(const app of ['studio','website']){
     for(const [name,digest] of Object.entries(manifest[app])){
       const response=await get('/'+name.replace(/index\.html$/,''))
       assert.equal(response.status,200,name)
+      if(/\.jpe?g$/.test(name))assert.equal(response.headers.get('content-type'),'image/jpeg',name)
       assert.equal(createHash('sha256').update(new Uint8Array(await response.arrayBuffer())).digest('hex'),digest,name)
       checked++
     }
-    const html=await (await get('/?from=beta')).text()
+    const html=await (await get('/?from=release')).text()
     for(const [,url] of html.matchAll(/(?:src|href)="(\/[^"#?]*)"/g)){
       assert.equal((await get(url,{method:'HEAD'})).status,200,url)
     }
-    for(const name of ['/.env','/scripts/serve-beta.mjs','/assets.json','/complex-check.html','/%2e%2e%2fpackage.json'])
+    for(const name of ['/.env','/scripts/serve-release.mjs','/scripts/serve-beta.mjs','/assets.json','/complex-check.html','/%2e%2e%2fpackage.json'])
       assert.equal((await get(name)).status,404,name)
     assert.equal((await get('/',{method:'POST'})).status,405)
     if(app==='studio'&&!legacy){
@@ -101,4 +103,4 @@ for(const app of ['studio','website']){
     server.closeAllConnections()
   }
 }
-console.log('Beta smoke OK |',display,'|',checked,'HTTP resources')
+console.log('Release smoke OK |',display,'|',checked,'HTTP resources')

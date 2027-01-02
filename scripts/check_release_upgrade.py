@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-CHECK = Path(__file__).with_name("check_beta.mjs").resolve()
+CHECK = Path(__file__).with_name("check_release.mjs").resolve()
 
 
 def unpack(bundle, root):
@@ -45,7 +45,7 @@ def main():
     parser.add_argument("previous", type=Path)
     parser.add_argument("candidate", type=Path)
     args = parser.parse_args()
-    with TemporaryDirectory(prefix="LinkGo Beta ") as tmp:
+    with TemporaryDirectory(prefix="LinkGo Release ") as tmp:
         root = Path(tmp)
         active, old, new = root / "LinkGo", root / "previous", root / "candidate"
         before = unpack(args.previous, active)

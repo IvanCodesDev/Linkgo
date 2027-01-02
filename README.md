@@ -8,13 +8,13 @@
 <p align="center">内置 Markdown 编辑器的浏览器扩展，无需启动本地服务。<br>直接写稿或导入文章，按平台微调标题、简介与封面，一键同步至 35 个平台的草稿箱、云文档或本地笔记。</p>
 
 <p align="center">
-  <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.1-beta"><img src="https://img.shields.io/badge/LinkGo-1.2.1%20Beta-FF6146?style=flat-square" alt="LinkGo 1.2.1 Beta"></a>
+  <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.2"><img src="https://img.shields.io/badge/LinkGo-1.2.2-FF6146?style=flat-square" alt="LinkGo 1.2.2"></a>
   <a href="https://ivancodesdev.github.io/Linkgo/install/"><img src="https://img.shields.io/badge/Browser-Chrome%20%7C%20Edge-2684C7?style=flat-square" alt="Chrome 和 Edge"></a>
   <a href="https://ivancodesdev.github.io/Linkgo/docs/editor/"><img src="https://img.shields.io/badge/Editor-Markdown-287E72?style=flat-square&amp;logo=markdown&amp;logoColor=white" alt="Markdown 编辑器"></a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.1-beta/linkgo-extension.zip"><strong>下载浏览器扩展</strong></a> ·
+  <a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.2/linkgo-extension.zip"><strong>下载浏览器扩展</strong></a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/">项目官网</a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/docs/"><strong>使用手册</strong></a> ·
   <a href="https://ivancodesdev.github.io/Linkgo/platforms/">支持平台</a> ·
@@ -29,7 +29,7 @@
 
 ## 快速开始
 
-1. **安装扩展**　[下载扩展](https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.1-beta/linkgo-extension.zip)并解压，在 Chrome 或 Edge 中开启开发者模式，加载包含 `manifest.json` 的目录。已安装的用户请按[更新说明](https://ivancodesdev.github.io/Linkgo/install/#update)保留原稿。
+1. **安装扩展**　[下载扩展](https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.2/linkgo-extension.zip)并解压，在 Chrome 或 Edge 中开启开发者模式，加载包含 `manifest.json` 的目录。已安装的用户请按[更新说明](https://ivancodesdev.github.io/Linkgo/install/#update)保留原稿。
 2. **导入文章**　点击工具栏的 LinkGo 打开编辑器，直接写稿，或点击「导入」后拖入上方示例 ZIP（无需解压）。也可以在 CSDN 原文页点击 LinkGo，选择「导入到文章编辑器」。
 3. **检查并分发**　核对配图、勾选目标平台，点击「分发前检查」预览各平台的标题与格式。仅试用示例时，点「返回编辑」即可。
 
@@ -84,7 +84,7 @@ npm start
 | `npm run test:packaged` | 从下载包加载扩展模块，运行整套测试 |
 | `npm run setup:browser` 和 `npm run test:browser` | 用 Chromium 加载安装包，模拟平台响应，验证导入、分发与中断恢复。详见[浏览器回归说明](apps/extension-tests/browser/) |
 | `npm run pack:extension` | 生成 `dist/linkgo-extension.zip` 并更新站点下载包 |
-| `npm run pack:beta` | 完成校验，在 `dist/` 生成内测包和 SHA-256 校验文件 |
+| `npm run pack:release` | 完成校验，在 `dist/` 生成本机服务版、Obsidian 插件和 SHA-256 校验文件 |
 | `npm run build:website` | 构建官网到 `apps/website/dist` |
 
 [持续集成](.github/workflows/verify.yml)会在推送和拉取请求时运行。官网需在 [GitHub Actions](https://github.com/IvanCodesDev/Linkgo/actions/workflows/pages.yml) 中手动选择 `main` 分支运行[发布工作流](.github/workflows/pages.yml)。

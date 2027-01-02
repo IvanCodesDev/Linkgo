@@ -202,22 +202,26 @@ measureSectionNav();
 
 const community = document.getElementById("community-dialog");
 const communityButton = document.querySelector('[aria-controls="community-dialog"]');
+const communityCode = community.querySelector("img");
+const communityHint = community.querySelector("p");
+const scanHint = communityHint.textContent;
+communityCode.addEventListener("error", () => {
+  communityCode.parentElement.hidden = true;
+  communityHint.textContent = "二维码加载失败，请关闭后重试";
+});
 communityButton.addEventListener("click", () => {
+  if (communityCode.parentElement.hidden) {
+    communityCode.parentElement.hidden = false;
+    communityCode.src = communityCode.getAttribute("src");
+  }
+  communityHint.textContent = communityCode.naturalWidth ? scanHint : "正在加载二维码…";
   community.showModal();
-  if (!community.dataset.qr || community.querySelector("img")) return;
-  const message = community.querySelector("p");
-  const qr = new Image();
-  qr.alt = "LinkGo 产品交流群入群二维码";
-  message.textContent = "正在加载二维码…";
-  community.append(qr);
-  qr.onload = () => {
-    message.textContent = "扫码加入产品交流群";
-  };
-  qr.onerror = () => {
-    qr.remove();
-    message.textContent = "二维码加载失败，请稍后重试";
-  };
-  qr.src = community.dataset.qr;
+});
+communityCode.addEventListener("load", () => {
+  communityHint.textContent = scanHint;
+});
+community.addEventListener("click", event => {
+  if (event.target === community) community.close();
 });
 
 for (const button of document.querySelectorAll(".scene-demo")) {

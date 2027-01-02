@@ -70,8 +70,8 @@ test('GitHub Pages keeps search, chapter navigation, screenshots and downloads u
   assert.equal(doc.querySelector('a[download="linkgo-extension.sha256"]').href,base+'downloads/linkgo-extension.sha256'+query)
   assert.equal(site('downloads/linkgo-extension.sha256').trim(),hash+'  linkgo-extension.zip')
   assert.equal(doc.querySelector('a[download]').download,'linkgo-extension.zip')
-  assert.equal(doc.querySelector('main a[href*="/Linkgo/releases/tag/"]').href,release+'tag/v'+version+'-beta')
-  assert.equal(doc.querySelector('main a[href$=".sha256"]').href,release+'download/v'+version+'-beta/linkgo-extension.sha256')
+  assert.equal(doc.querySelector('main a[href*="/Linkgo/releases/tag/"]').href,release+'tag/v'+version)
+  assert.equal(doc.querySelector('main a[href$=".sha256"]').href,release+'download/v'+version+'/linkgo-extension.sha256')
   assert.ok(requests.length && requests.every(url=>url.startsWith(base)))
 })
 
@@ -249,18 +249,18 @@ test('public platform list, home links and studio match actual extension capabil
   assert.doesNotMatch(home.window.document.body.textContent,/待填写|即将上线|地址待配置/)
 })
 
-test('beta version matches the editor, dependency lock, release badge and upgrade prompt',()=>{
+test('release version matches the editor, dependency lock, release badge and upgrade prompt',()=>{
   const {version,version_name:display}=JSON.parse(file('extension/manifest.json'))
   const studio=JSON.parse(file('studio/package.json'))
   const lock=JSON.parse(file('studio/package-lock.json'))
-  assert.equal(display,version+' Beta')
-  assert.equal(studio.version,(version.split('.').length===2?version+'.0':version)+'-beta')
+  assert.equal(display,version)
+  assert.equal(studio.version,version)
   assert.equal(lock.version,studio.version)
   assert.equal(lock.packages[''].version,studio.version)
-  assert.equal(JSON.parse(file('obsidian/manifest.json')).version,studio.version.replace(/-beta$/,''))
-  const release='https://github.com/IvanCodesDev/Linkgo/releases/download/v'+version+'-beta/linkgo-extension.zip'
+  assert.equal(JSON.parse(file('obsidian/manifest.json')).version,studio.version)
+  const release='https://github.com/IvanCodesDev/Linkgo/releases/download/v'+version+'/linkgo-extension.zip'
   assert.equal(file('../README.md').split(release).length-1,2)
-  assert.ok(file('../releases/'+version+'-beta.md').includes(release))
+  assert.ok(file('../releases/'+version+'.md').includes(release))
   assert.ok(file('../README.md').includes('badge/LinkGo-'+encodeURIComponent(display)+'-'))
   assert.ok(file('../.github/ISSUE_TEMPLATE/beta.yml').includes('LinkGo '+display))
   assert.equal(extensionLabel(version),display)
@@ -278,6 +278,7 @@ test('release pages share the current version and link to archived builds separa
   const guides=['docs/','install/','docs/quick-start/','docs/editor/','docs/distribution/','docs/notion/','docs/obsidian/','platforms/','privacy/']
   for(const doc of [history,home.window.document,...guides.map(path=>guidePage(t,path))]){
     assert.deepEqual([...doc.querySelectorAll('[data-extension-version]')].map(el=>el.textContent),[manifest.version_name??manifest.version])
+    assert.doesNotMatch(doc.body.textContent,/\bBeta\b|内测/i)
     assert.doesNotMatch(doc.body.textContent,/\b0\.\d+\.\d+\b/)
   }
   assert.ok(history.getElementById('history'))
@@ -287,14 +288,14 @@ test('release pages share the current version and link to archived builds separa
   }
   const versions=[...history.querySelectorAll('main > .release-entry')]
   const archived=readdirSync(new URL('../../../releases/',import.meta.url))
-    .filter(name=>/^\d+\.\d+(?:\.\d+)?-beta\.md$/.test(name))
+    .filter(name=>/^\d+\.\d+(?:\.\d+)?(?:-beta)?\.md$/.test(name))
     .map(name=>name.slice(0,-'.md'.length))
-    .filter(tag=>olderPackage(tag.slice(0,-'-beta'.length)))
+    .filter(tag=>olderPackage(tag.replace(/-beta$/,'')))
     .sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))
   assert.deepEqual(versions.map(h=>h.id),archived.map(tag=>'v'+tag))
   for(const heading of versions){
-    const version=heading.id.slice(1,-5)
-    assert.equal(heading.textContent,version+' Beta')
+    const version=heading.id.slice(1).replace(/-beta$/,'')
+    assert.equal(heading.textContent,version)
     const [notes,zip]=heading.nextElementSibling.querySelectorAll('a')
     assert.ok(history.querySelector('.guide-toc a[href="#'+heading.id+'"]'))
     const base='https://github.com/IvanCodesDev/Linkgo/'
@@ -308,7 +309,7 @@ test('release pages share the current version and link to archived builds separa
   }
 })
 
-test('beta feature navigation covers the six topics and separates import sources from destinations',t=>{
+test('release feature navigation covers the six topics and separates import sources from destinations',t=>{
   const history=guidePage(t,'changelog/')
   const topics=['import','editor','settings','destinations','delivery','library']
   assert.deepEqual([...history.querySelectorAll('.guide-toc .subchapter')].map(a=>a.hash).filter(hash=>!hash.startsWith('#v')),topics.map(id=>'#'+id))
@@ -316,7 +317,7 @@ test('beta feature navigation covers the six topics and separates import sources
   const platforms=catalog(t)
   const list=history.querySelector('#destinations + ul').textContent
   const targets=platforms.querySelectorAll('[data-kind=draft],[data-kind=document],[data-kind=local]')
-  assert.ok(history.getElementById('beta').nextElementSibling.nextElementSibling.textContent.includes(targets.length+' 个分发目标'))
+  assert.ok(history.getElementById('current').nextElementSibling.nextElementSibling.textContent.includes(targets.length+' 个分发目标'))
   for(const item of targets){
     const name=item.querySelector('strong').textContent
     assert.ok(list.includes(name),name)
@@ -340,7 +341,7 @@ test('Notion and Obsidian delivery guides are separate from import and reachable
   }
 })
 
-test('beta guide search links to startup, export and release notes by section',async t=>{
+test('release guide search links to startup, export and release notes by section',async t=>{
   const doc=guidePage(t,'docs/')
   const win=doc.defaultView
   win.fetch=async url=>new Response(site(url.pathname.slice(1)+'index.html'))
@@ -354,7 +355,7 @@ test('beta guide search links to startup, export and release notes by section',a
     ['FIGCAPTION','docs/distribution/','zhihu'],
     ['分发、核对与重试','changelog/','delivery'],
     ['稿件管理','changelog/','v1.0-beta'],
-    ['1.1.1 Beta','changelog/','v1.1.1-beta']
+    ['1.1.1','changelog/','v1.1.1-beta']
   ]){
     input.value=query
     input.dispatchEvent(new win.Event('input'))
@@ -592,4 +593,22 @@ test('standalone editor uses internal messages, isolates host frames and links t
   t.after(()=>popup.window.close())
   assert.deepEqual([...popup.window.document.querySelectorAll('nav a')].map(a=>a.getAttribute('href')),
     ['index.html','https://ivancodesdev.github.io/Linkgo/docs/','https://ivancodesdev.github.io/Linkgo/'])
+})
+
+test('cover tutorial shows the platform menu and both crop formats, with zoomable annotated images',t=>{
+  const doc=guidePage(t,'docs/distribution/')
+  assert.ok(doc.querySelector('.guide-toc a[href="#cover-crop"]'))
+  const screenshots=[]
+  for(let el=doc.getElementById('cover-crop').nextElementSibling;el&&el.tagName!=='H2';el=el.nextElementSibling){
+    if(!el.matches('figure.guide-shot'))continue
+    const link=el.querySelector('a')
+    const img=link.querySelector('img')
+    assert.equal(link.href,img.src)
+    assert.ok(img.alt&&link.querySelector('svg.shot-notes'))
+    screenshots.push(img.src.split('/').pop())
+  }
+  assert.deepEqual(screenshots,['menu','crop','portrait'].map(id=>'dispatch-cover-'+id+'.png'))
+  for(const path of ['docs/','docs/editor/','docs/quick-start/','changelog/']){
+    assert.ok(guidePage(t,path).querySelector('a[href$="distribution/#cover-crop"]'))
+  }
 })

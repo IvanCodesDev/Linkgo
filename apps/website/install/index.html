@@ -12,22 +12,19 @@
   <main>
     <nav aria-label="面包屑"><a href="../">LinkGo 首页</a> / <a href="../docs/">使用文档</a></nav>
     <h1>安装与更新</h1>
-    <p>LinkGo <span data-extension-version>1.2.1 Beta</span> 支持电脑版 Chrome 和 Edge。扩展内置文章编辑器，无需启动本地服务。</p>
+    <p>LinkGo <span data-extension-version>1.2.2</span> 支持电脑版 Chrome 和 Edge。扩展内置文章编辑器，无需启动本地服务。</p>
     <h2 id="download">1. 下载并解压</h2>
-    <a class="guide-action" href="../downloads/linkgo-extension.zip?v=1.2.1-f990776c3278" download="linkgo-extension.zip">下载扩展</a>
-    <a class="version-link" href="../changelog/#beta">本版更新</a>
+    <a class="guide-action" href="../downloads/linkgo-extension.zip?v=1.2.2-9d1527eb167d" download="linkgo-extension.zip">下载扩展</a>
+    <a class="version-link" href="../changelog/#current">本版更新</a>
     <a class="version-link" href="../changelog/#history">历史版本</a>
     <p>把 <code>linkgo-extension.zip</code> 解压到一个固定的文件夹。安装后请保留这个文件夹。</p>
-    <p>上方官网包已更新<a href="../docs/distribution/#options">封面比例栏</a>，可下载<a href="../downloads/linkgo-extension.sha256?v=1.2.1-f990776c3278" download="linkgo-extension.sha256">官网包 SHA-256 校验文件</a>。</p>
-    <p>如需原发布包，请在 <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.1-beta">GitHub Release</a> 的「Assets」下载 <strong><code>linkgo-extension.zip</code></strong>，并使用对应的 <a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.1-beta/linkgo-extension.sha256">GitHub 包 SHA-256 校验文件</a>。</p>
+    <p>官网与 <a href="https://github.com/IvanCodesDev/Linkgo/releases/tag/v1.2.2">GitHub Release</a> 提供同一份浏览器扩展。需要校验时，可下载<a href="../downloads/linkgo-extension.sha256?v=1.2.2-9d1527eb167d" download="linkgo-extension.sha256">官网 SHA-256 校验文件</a>或 <a href="https://github.com/IvanCodesDev/Linkgo/releases/download/v1.2.2/linkgo-extension.sha256">GitHub 校验文件</a>。</p>
     <figure class="guide-shot">
-      <a href="../assets/guide/github-release-download.png" target="_blank" rel="noopener" title="查看原图（新标签页）">
-        <img src="../assets/guide/github-release-download.png" width="2538" height="1336" alt="GitHub Releases 页面底部的 Assets 列表，红框标出第二行 linkgo-extension.zip">
-        <svg class="shot-notes" viewBox="0 0 1269 668" aria-hidden="true">
-          <rect x="302" y="455" width="132" height="26" rx="4" vector-effect="non-scaling-stroke"/>
-        </svg>
-      </a>
-      <figcaption>只需下载红框中的 ZIP 文件。</figcaption>
+      <svg viewBox="285 416 384 70" width="100%" role="img" aria-label="GitHub 下载文件示例，红框标出浏览器扩展 linkgo-extension.zip">
+        <image href="../assets/guide/github-release-download.png" width="1269" height="668"/>
+        <rect x="302" y="455" width="132" height="26" rx="4" fill="none" stroke="#e43e22" stroke-width="2" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <figcaption>在 GitHub 的 Assets 列表里，浏览器用户只需下载红框中的 linkgo-extension.zip。</figcaption>
     </figure>
     <h2 id="extension">2. 加载扩展</h2>
     <p>按你使用的浏览器操作。选择文件夹时，选中能看到 <code>manifest.json</code> 的那一层。</p>
@@ -52,13 +49,14 @@
     <p>如果你正在浏览 CSDN 或微信公众号文章，点「导入到文章编辑器」可带入当前文章。只想打开编辑器时，点弹窗底部的「文章编辑器」。</p>
     <h2 id="update">更新与迁移</h2>
     <p>请先等分发结束，在「我的文章 → 备份与恢复」选择「备份全部」。将<a href="#download">新版扩展</a>解压并覆盖原扩展目录，在扩展管理页点「重新加载」，再刷新文章编辑器。请勿先卸载，卸载可能清除本机稿件。</p>
+    <p>从 1.2.1 升级时无需新增站点权限。重新加载后，在「目标平台」旁点「设置」，确认扩展版本与本页顶部一致。</p>
     <p>从 1.2.0 更新后，扩展会用新增的云存储域名权限读取文章配图。其他图床若需要授权，可以<a href="../docs/editor/#check-images">按域名选择允许读取的图片来源</a>，也可以手动补图。</p>
-    <p>从 1.0 升级时，浏览器可能提示新增博客园、魔搭社区、飞桨 AI Studio、钉钉文档、腾讯文档、Reddit 和 Stack Overflow 的站点访问权限。更新后，在「目标平台」旁点「设置」查看已连接的扩展版本。</p>
+    <p>从 1.0 升级时，浏览器可能提示新增博客园、魔搭社区、飞桨 AI Studio、钉钉文档、腾讯文档、Reddit 和 Stack Overflow 的站点访问权限。</p>
     <p>如果更新前知乎任务显示「保存待确认」，请回到「历史记录」<a href="../docs/distribution/#zhihu">核对原稿</a>。</p>
     <p>原本机版和扩展版的文章库彼此独立。换用扩展版时，先在原编辑器<a href="../docs/editor/#backup">备份文章库</a>，再到扩展版选择「从备份恢复」，核对数量后点「恢复为副本」。分发历史不会随文章库迁移。</p>
     <h2 id="studio">可选的本机服务版</h2>
     <p>仅当你要从 Obsidian 桌面插件直接发送笔记，或使用自建的飞书授权服务时，才需要以下步骤。日常写作和分发可跳过。</p>
-    <p>准备 Node.js 24.13 或更高版本。已有本机服务版内测包的用户，解压后在 Windows 双击 <code>start.cmd</code>，或在解压目录运行 <code>npm start</code>。</p>
+    <p>准备 Node.js 24.13 或更高版本。从 <a href="https://github.com/IvanCodesDev/Linkgo/releases/latest">GitHub 最新版本</a>下载本机服务版（文件名为 <code>LinkGo-版本号.zip</code>），解压后在 Windows 双击 <code>start.cmd</code>，或在解压目录运行 <code>npm start</code>。</p>
     <details open>
       <summary>从项目源码启动</summary>
       <p>下载并解压 <a href="https://github.com/IvanCodesDev/Linkgo">LinkGo 源码</a>，在项目根目录运行 <code>npm start</code>。首次启动会联网安装缺少的依赖。需要手动安装时，依次运行以下命令。</p>

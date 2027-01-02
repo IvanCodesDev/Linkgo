@@ -1,6 +1,6 @@
-name: LinkGo 内测反馈
+name: LinkGo 问题反馈
 description: 反馈安装、图文编辑、保存或分发问题
-title: "[Beta] "
+title: "[LinkGo] "
 body:
   - type: markdown
     attributes:
@@ -11,7 +11,7 @@ body:
     id: environment
     attributes:
       label: 使用环境
-      placeholder: Windows 11，Chrome 版本号，LinkGo 1.2.1 Beta，扩展版本号
+      placeholder: Windows 11，Chrome 版本号，LinkGo 1.2.2，扩展版本号
     validations:
       required: true
   - type: dropdown

@@ -78,7 +78,7 @@ def main():
             payload = read(dist / name)
             files[f"apps/{app}/dist/{name}"] = payload
             manifest[app][name] = sha256(payload).hexdigest()
-    for name in ("scripts/serve-beta.mjs", "apps/studio/scripts/sourceImages.mjs", "apps/studio/scripts/clipboardCdn.mjs",
+    for name in ("scripts/serve-release.mjs", "apps/studio/scripts/sourceImages.mjs", "apps/studio/scripts/clipboardCdn.mjs",
                  "apps/studio/scripts/objectStorage.json", "apps/studio/scripts/feishuAuth.mjs", "apps/studio/scripts/obsidian.mjs"):
         files[name] = read(ROOT / name)
     for name, payload in extension.items():
@@ -87,19 +87,19 @@ def main():
     plugin = desktop_plugin()
     files.update({"apps/obsidian/" + name: data for name, data in plugin.items()})
     files["assets.json"] = json.dumps(manifest, sort_keys=True, indent=2).encode()
-    files["package.json"] = b'{"private":true,"scripts":{"start":"node scripts/serve-beta.mjs"}}\n'
-    files["start.cmd"] = b'@echo off\r\ncd /d "%~dp0"\r\nnode scripts/serve-beta.mjs\r\nif errorlevel 1 pause\r\n'
-    files["使用说明.txt"] = f"""LinkGo {display} · 内测版
+    files["package.json"] = b'{"private":true,"scripts":{"start":"node scripts/serve-release.mjs"}}\n'
+    files["start.cmd"] = b'@echo off\r\ncd /d "%~dp0"\r\nnode scripts/serve-release.mjs\r\nif errorlevel 1 pause\r\n'
+    files["使用说明.txt"] = f"""LinkGo {display}
 
 1. 安装 Node.js 24.13 或更高版本。将整个压缩包解压到固定位置。
 2. Windows 双击 start.cmd，或在解压后的根目录运行 npm start。无需 npm install。
 3. 保持终端打开，在 Chrome 或 Edge 访问 http://127.0.0.1:5176/ 。
 4. 首次使用请在浏览器扩展管理页开启开发者模式，加载已解压的扩展，选择 apps/extension。
-   从旧内测包更新时，即使版本号相同也请替换原扩展目录、重新加载扩展并刷新编辑器。
+   从旧版本更新时，即使版本号相同也请替换原扩展目录、重新加载扩展并刷新编辑器。
    在文章编辑器的「目标平台」旁点「设置」，再点「重新检测」确认连接。
 5. 新建或导入自己的文章，选择已登录的平台保存草稿。保存待确认时先核对草稿，避免重复创建。
 
-可选的 Obsidian 桌面插件（内测）
+可选的 Obsidian 桌面插件
 把 apps/obsidian/linkgo 整个文件夹复制到目标仓库的 .obsidian/plugins/ 下。
 在该仓库启用 LinkGo，打开笔记后点右上角「LinkGo」，也可用命令「LinkGo: 发送当前笔记」。
 只从文章编辑器保存到 Obsidian 时无需安装插件。详见 http://127.0.0.1:5173/docs/obsidian/#obsidian-plugin
@@ -107,24 +107,24 @@ def main():
 服务运行时可在本机查看以下文档。
 本版功能      http://127.0.0.1:5173/changelog/
 安装与更新    http://127.0.0.1:5173/install/
-内测反馈      http://127.0.0.1:5173/privacy/#feedback
+问题反馈      http://127.0.0.1:5173/privacy/#feedback
 
 文章编辑器数据保存在当前浏览器和站点下。换浏览器、清除站点数据或换设备前，请先导出备份。
 文章分发需要联网和平台登录。飞书个人云盘使用浏览器登录状态，开放平台授权需要部署者提供应用配置。Notion 在扩展中连接个人访问令牌。百家号封面在其编辑页设置。
-内测反馈请访问 https://github.com/IvanCodesDev/Linkgo/issues/new/choose ，提交前请遮盖账号和私密信息。
+问题反馈请访问 https://github.com/IvanCodesDev/Linkgo/issues/new/choose ，提交前请遮盖账号和私密信息。
 结束使用时按 Ctrl+C。若端口已占用，先关闭原来运行的 LinkGo 实例。
 """.encode("utf-8-sig")
     payload = build(dict(sorted(files.items())))
-    with TemporaryDirectory(prefix="linkgo-beta-") as tmp:
+    with TemporaryDirectory(prefix="linkgo-release-") as tmp:
         with ZipFile(BytesIO(payload)) as archive:
             archive.extractall(tmp)
-        subprocess.run(["node", str(ROOT / "scripts/check_beta.mjs"), tmp], check=True)
+        subprocess.run(["node", str(ROOT / "scripts/check_release.mjs"), tmp], check=True)
     out = ROOT / "dist"
     if out.resolve() != out:
         raise SystemExit("Unexpected distribution directory")
     out.mkdir(exist_ok=True)
-    for name, data, count in [(f"LinkGo-{version}-beta.zip", payload, len(files)),
-                              (f"LinkGo-Obsidian-{version}-beta.zip", build(plugin), len(plugin))]:
+    for name, data, count in [(f"LinkGo-{version}.zip", payload, len(files)),
+                              (f"LinkGo-Obsidian-{version}.zip", build(plugin), len(plugin))]:
         zip_path = out / name
         checksum = zip_path.with_suffix(".sha256")
         if zip_path.is_symlink() or checksum.is_symlink():

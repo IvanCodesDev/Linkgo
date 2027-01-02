@@ -331,6 +331,7 @@ button[aria-pressed=true] { background:#ffe5a7; border-color:transparent; font-w
   }
   .guide-links a[href="../install/"] { --icon:0% }
   .guide-links a[href="quick-start/"] { --icon:12.5% }
+  .guide-links a[href$="#cover-crop"] { --icon:25% }
   .guide-links a[href="../platforms/"] { --icon:37.5% }
   .guide-links a[href$="#documents"],.guide-links a[href$="#drives"] { --icon:50% }
   #guide-nav > a[href$="/notion/"]::before,.guide-links a[href="notion/"]::before { background:url("assets/platforms/notion.svg") center / 88% no-repeat }

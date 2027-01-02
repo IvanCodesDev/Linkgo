@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#f5f7fa">
   <link rel="icon" type="image/svg+xml" href="assets/linkgo-mark.svg">
   <title>LinkGo · 多平台内容分发</title>
-  <link rel="stylesheet" href="home.css?v=h5-menu">
+  <link rel="stylesheet" href="home.css?v=community-qr">
 </head>
 <body>
   <svg class="svg-library" aria-hidden="true"><defs><symbol id="gh" viewBox="0 0 24 24"><path fill="currentColor" d="M12 .8a11.4 11.4 0 0 0-3.6 22.2c.57.1.78-.25.78-.55v-2.14c-3.18.69-3.85-1.35-3.85-1.35-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.75 1.18 1.75 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.73-1.52-2.54-.29-5.21-1.27-5.21-5.65 0-1.25.45-2.27 1.18-3.07-.12-.29-.51-1.45.11-3.02 0 0 .96-.31 3.14 1.17a10.9 10.9 0 0 1 5.72 0c2.18-1.48 3.14-1.17 3.14-1.17.62 1.57.23 2.73.11 3.02.74.8 1.18 1.82 1.18 3.07 0 4.39-2.68 5.35-5.23 5.64.41.36.78 1.05.78 2.12v3.14c0 .31.2.66.79.55A11.4 11.4 0 0 0 12 .8Z"/></symbol>
@@ -52,7 +52,7 @@
       <h1><img src="assets/headline.svg" alt="多平台内容分发，让创作更高效" width="613" height="208" fetchpriority="high"></h1>
       <p class="intro">文章写一次，正文和图片一起分发。<br>在各平台草稿箱检查后，再发布。</p>
       <div class="actions">
-        <a class="primary" href="install/"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>安装内测版</a>
+        <a class="primary" href="install/"><svg class="gh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>安装扩展</a>
         <a href="docs/quick-start/">首次使用教程 ↗</a>
       </div>
       <svg class="illustration" viewBox="0 0 784 466" role="group" aria-label="文章分发互动演示，选择平台可预览分发路线">
@@ -407,13 +407,18 @@
         </button>
       </div>
     </div>
-    <dialog id="community-dialog" aria-labelledby="community-title" data-qr="">
-      <form method="dialog"><button aria-label="关闭" autofocus>×</button></form>
-      <h2 id="community-title">产品交流群</h2>
-      <p role="status">入群二维码暂未开放</p>
+    <dialog id="community-dialog" aria-labelledby="community-title" aria-describedby="community-hint">
+      <form method="dialog">
+        <button aria-label="关闭" autofocus>×</button>
+        <h2 id="community-title">产品交流群</h2>
+        <div class="community-code">
+          <img src="assets/contact/community-wechat.jpg" width="1260" height="1670" loading="lazy" alt="LinkGo 产品微信交流群二维码">
+        </div>
+        <p id="community-hint" role="status">微信扫码或长按识别二维码</p>
+      </form>
     </dialog>
-    <div class="more-links"><a href="docs/">使用文档</a><a href="changelog/">更新记录 · <span data-extension-version>1.2.1 Beta</span></a><a href="changelog/#history">历史版本</a><a href="privacy/">隐私说明</a></div>
+    <div class="more-links"><a href="docs/">使用文档</a><a href="changelog/">更新记录 · <span data-extension-version>1.2.2</span></a><a href="changelog/#history">历史版本</a><a href="privacy/">隐私说明</a></div>
   </footer>
-  <script src="home.js?v=h5-menu"></script>
+  <script src="home.js?v=community-qr"></script>
 </body>
 </html>

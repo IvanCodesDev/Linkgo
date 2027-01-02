@@ -1,7 +1,7 @@
 {
   "name": "linkgo-studio",
   "private": true,
-  "version": "1.2.1-beta",
+  "version": "1.2.2",
   "type": "module",
   "scripts": {
     "dev": "vite",

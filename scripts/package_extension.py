@@ -213,13 +213,13 @@ def main():
         if count != 1:
             raise SystemExit(f"Missing or duplicate extension version in {section}")
         if section == "install":
-            # A beta can be rebuilt under the same version. Cache the ZIP and checksum together.
+            # Cache the ZIP and checksum together for each release.
             updated, downloads = re.subn(
                 r'(\.\./downloads/linkgo-extension\.(?:zip|sha256)\?v=)[\d.]+(?:-[a-f0-9]+)?(?=")',
                 rf"\g<1>{download_key}", updated)
             updated, releases = re.subn(
-                r'(https://github\.com/IvanCodesDev/Linkgo/releases/(?:tag|download)/v)[\d.]+-beta',
-                rf"\g<1>{version}-beta", updated)
+                r'(https://github\.com/IvanCodesDev/Linkgo/releases/(?:tag|download)/v)[\d.]+(?=[/"])',
+                rf"\g<1>{version}", updated)
             if downloads != 2 or releases != 2:
                 raise SystemExit("Missing versioned download or release links in install guide")
         if updated != html:
