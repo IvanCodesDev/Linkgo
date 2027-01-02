@@ -409,9 +409,27 @@ export function extensionIssue(result:DeliveryResult|undefined){
 // Only these categories and bounded counts belong in a recovered task.
 // Keep article text, account information and platform replies out of history.
 const stages=['扩展连接','账号登录','手机号绑定','本地写入','内容校验','图片处理','编辑器加载','访问受限','等待回执','分发'] as const
-const details=['原图读取中断','超时','网络异常','图片地址重复','图片状态未稳定','写作页已变化'] as const
+const detailRules=[
+  ['本机图片读取中断',/本机图片读取中断/],
+  ['本机图片缺失或损坏',/本机图片缺失或已损坏/],
+  ['本机图片访问受限',/无法访问本机图片/],
+  ['本机原图读取失败',/本机原图读取失败/],
+  ['原图读取中断',/原图读取中断/],
+  ['超时',/超时|timed? ?out/i],
+  ['网络异常',/网络|failed to fetch|networkerror/i],
+  ['图片地址重复',/图片.*(?:地址|链接)重复|配图均?指向同一地址/],
+  ['图片状态未稳定',/图片状态未稳定/],
+  ['写作页已变化',/写作页已变化/],
+  ['临时预览',/仍为临时预览/],
+  ['传输不完整',/(?:原图|图片)未传输完整/],
+  ['图片链接失效',/(?:图片|配图)(?:链接|地址)(?:已过期|即将失效|无效或已过期)/],
+  ['图片未加载',/图片未加载|配图尚未载入|图片解码未完成/],
+  ['图片未插入',/编辑器未插入上传的图片/],
+  ['原图响应异常',/原图地址未返回图片/],
+  ['图片服务限流',/图片服务请求受限|图片上传限流/]
+] as const
 type FailureSummary={
-  stage:typeof stages[number],detail?:typeof details[number],http?:number,image?:number,total?:number
+  stage:typeof stages[number],detail?:typeof detailRules[number][0],http?:number,image?:number,total?:number
 }
 export function summarizeFailure(result:Failure):FailureSummary{
   const message=result.message
@@ -420,14 +438,18 @@ export function summarizeFailure(result:Failure):FailureSummary{
     /仓库|磁盘/.test(message)?'本地写入':/图片|原图|配图|封面/.test(message)?'图片处理':
     /表格|标题|内容块|正文|公式|图注|代码块/.test(message)?'内容校验':kind==='editor'?'编辑器加载':
     kind==='denied'?'访问受限':awaitingReceipt(result)?'等待回执':'分发'
-  const detail=message.includes('原图读取中断')?'原图读取中断':/超时|timed? ?out/i.test(message)?'超时':
-    /网络|failed to fetch|networkerror/i.test(message)?'网络异常':
-    /图片.*地址重复/.test(message)?'图片地址重复':message.includes('图片状态未稳定')?'图片状态未稳定':
-    message.includes('写作页已变化')?'写作页已变化':undefined
+  const detail=detailRules.find(([,pattern])=>pattern.test(message))?.[0]
   const http=/\bHTTP (4\d\d|5\d\d)\b/.exec(message)
-  const position=/第\s*(\d{1,5})\s*\/\s*(\d{1,5})\s*张图片/.exec(message)
-  return {stage,...(detail?{detail}:{}),...(http?{http:+http[1]}:{}),
-    ...(position&&+position[1]>0&&+position[1]<=+position[2]?{image:+position[1],total:+position[2]}:{})}
+  const position=/第\s*(\d{1,5})(?:\s*\/\s*(\d{1,5}))?\s*张(?:本机图片|图片|配图)/.exec(message)
+  const summary:FailureSummary={stage}
+  if(detail)summary.detail=detail
+  if(http)summary.http=Number(http[1])
+  if(position&&Number(position[1])>0){
+    const image=Number(position[1])
+    if(position[2]===undefined)summary.image=image
+    else if(image<=Number(position[2]))return {...summary,image,total:Number(position[2])}
+  }
+  return summary
 }
 
 export function failureLabels(summary?:FailureSummary){
@@ -436,9 +458,11 @@ export function failureLabels(summary?:FailureSummary){
   const {stage,detail,http,image,total}=summary
   const labels:string[]=[stage]
   if(http&&Number.isInteger(http)&&http>=400&&http<=599)labels.push('HTTP '+http)
-  if(detail&&details.includes(detail))labels.push(detail)
-  if(image&&total&&Number.isInteger(image)&&Number.isInteger(total)&&image>0&&image<=total&&total<=99999)
-    labels.push('图片 '+image+'/'+total)
+  if(detail&&detailRules.some(([label])=>label===detail))labels.push(detail)
+  if(image&&Number.isInteger(image)&&image>0&&image<=99999){
+    if(total===undefined)labels.push('图片 '+image)
+    else if(Number.isInteger(total)&&image<=total&&total<=99999)labels.push('图片 '+image+'/'+total)
+  }
   return labels
 }
 

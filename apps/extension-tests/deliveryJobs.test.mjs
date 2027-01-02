@@ -97,6 +97,80 @@ test('a stale same-document session copy cannot reopen Yuque writes after a lost
   await assert.rejects(resume(),/无法读取文档续传记录/)
 })
 
+for(const platform of ['feishu','yuque']){
+  test(platform+' ignores an older session receipt without the durable document media proof',async()=>{
+    const key='delivery:'+origin+':'+platform+':stale-doc-proof'
+    const id=platform==='yuque'?'98765':'SampleDoc12345'
+    const saved={receiptId:id,result:{error:'未确认保存'},mediaDigest:'d'.repeat(64)}
+    const local=storage({[key]:saved})
+    for(const mediaDigest of [undefined,'e'.repeat(64)]){
+      const stale={receiptId:id,mediaDigest,result:{error:'未收到任务回执'}}
+      chrome.storage.session={get:async()=>({[key]:stale})}
+      assert.deepEqual(await readJobRecord(key),saved)
+      assert.deepEqual(local[key],saved)
+    }
+  })
+  test(platform+' stops before the final document write if the ordered media proof is not durable',async()=>{
+    const local=storage(),session={},yuque=platform==='yuque'
+    const task={platform,taskId:'quota-before-media'}
+    const key='delivery:'+origin+':'+platform+':'+task.taskId
+    const id=yuque?'98765':'SampleDoc12345',cursor=yuque?'a'.repeat(64):undefined
+    const put=chrome.storage.local.set
+    chrome.storage.local.set=async record=>{
+      if(record[key]?.mediaDigest)throw Error('quota')
+      await put(record)
+    }
+    chrome.storage.session={get:async()=>session,set:async record=>Object.assign(session,record)}
+    let writes=0
+    await startDelivery(task,origin,async(_,report,checkpoint)=>{
+      await checkpoint(id,undefined,cursor)
+      await checkpoint(id,undefined,null,{mediaDigest:'b'.repeat(64)})
+      writes++
+    },{waitForResult:true})
+    assert.equal(writes,0)
+    assert.equal(local[key].receiptId,id)
+    assert.equal(local[key].uploadHash,cursor)
+    assert.equal(local[key].mediaDigest,undefined)
+    assert.equal(session[key],undefined)
+    assert.match(local[key].result.error,/无法保存/)
+  })
+  test(platform+' persists document image order separately from upload recovery and ignores client digests',async()=>{
+    const local=storage(),yuque=platform==='yuque'
+    const job={platform,taskId:'doc-picture-order',mediaDigest:'c'.repeat(64)}
+    const key='delivery:'+origin+':'+platform+':'+job.taskId
+    const id=yuque?'98765':'SampleDoc12345',digest='a'.repeat(64),cursor='b'.repeat(64)
+    const url=yuque?'https://www.yuque.com/go/doc/'+id+'/edit':'https://www.feishu.cn/docx/'+id
+    const run=(extra,writer)=>startDelivery({...job,...extra},origin,writer,{waitForResult:true})
+    const observed=[]
+    await run({},async(request,_,checkpoint)=>{
+      observed.push(request.mediaDigest)
+      await checkpoint(id,undefined,yuque?cursor:undefined)
+      observed.push(local[key].mediaDigest)
+      await checkpoint(id,undefined,null,{mediaDigest:digest})
+      observed.push(local[key].mediaDigest,local[key].uploadHash)
+      throw Error('未确认保存')
+    })
+    assert.deepEqual(observed,[undefined,undefined,digest,undefined])
+    assert.equal(local[key].mediaDigest,digest)
+    assert.equal(local[key].uploadHash,undefined)
+    const verify={verifyOnly:true,requireDraftId:true}
+    local[key].mediaDigest='invalid'
+    await assert.rejects(run(verify,async()=>assert.fail('bad digest')),/配图校验/)
+    local[key].mediaDigest=digest
+    for(const retry of [true,false]){
+      let received
+      await run({...verify,attempt:retry?'second':'third'},async request=>{
+        received=[request.receiptId,request.mediaDigest,request.verifyOnly]
+        if(retry)throw Error('配图顺序不符')
+        return {url}
+      })
+      assert.deepEqual(received,[id,digest,true])
+      assert.equal(local[key].mediaDigest,retry?digest:undefined)
+    }
+    assert.equal(local[key].result.url,url)
+  })
+}
+
 test('document retry after checkpoint stays read-only, including after an explicit no-draft retry',async()=>{
   for(const platform of ['feishu','yuque']){
     const values=storage()

@@ -60,6 +60,22 @@ test('one form submission returns the specific draft editor and preserves Markdo
   assert.equal(writes,1)
 })
 
+for(const platform of ['51cto','tencent'])test(platform+' validates body picture positions before opening the editor',async t=>{
+  let opened=0
+  globalThis.chrome={storage:{local:{get:async()=>({})}},tabs:{create:async()=>{opened++;throw Error('unexpected writer')}}}
+  t.after(()=>{delete globalThis.chrome})
+  const a='linkgoasset'+'a'.repeat(32),b='linkgoasset'+'b'.repeat(32)
+  const images=[{marker:a},{marker:b}]
+  const job={platform,taskId:'missing',title,markdown:'![一]('+a+')\n\n![二]('+b+')',images}
+  for(const [patch,reason] of [
+    [{images:images.slice(0,1)},/第 2 张图片/],
+    [{images:[...images,images[0]]},/标识无效或重复/],
+    [{markdown:'![一]('+a+') [链接]('+b+')'},/缺少图片位置/],
+    [{html:'<img src="'+b+'"><img src="'+a+'">'},/图片数量或顺序/],
+  ])await assert.rejects(communityDraft({...job,...patch},()=>{}),reason)
+  assert.equal(opened,0)
+})
+
 test('a refused, interrupted or incomplete save never returns an editor or resends',async()=>{
   for(const response of [new Response('',{status:567}),Response.json({status:0,data:{did:'7812'},msg:'保存失败'}),
     Response.json({status:1,data:{did:0}}),new Response('login'),null]){
@@ -69,6 +85,36 @@ test('a refused, interrupted or incomplete save never returns an editor or resen
     assert.equal(result.url,undefined)
     assert.equal(writes,1)
   }
+})
+
+test('51CTO ignores a draft number accompanied by a conflicting service state',async()=>{
+  for(const conflict of [{statusCode:503},{ok:false},{success:'false'},{code:429},
+    {errorCode:1},{data:{did:'784',errCode:1}},{data:{did:'784',ok:0}},
+    {errors:{detail:'private'}},{errno:403},{err_no:'-1'},{error_code:503},
+    {data:{did:'784',errors:['private']}},{data:{did:'784',error_code:'429'}}]){
+    let writes=0
+    const result=await writer(async()=>{
+      writes++
+      return Response.json({status:1,data:{did:'784'},...conflict})
+    })('save')
+    assert.equal(result.url,undefined,JSON.stringify(conflict))
+    assert.match(result.error,/核对平台草稿箱/)
+    assert.doesNotMatch(result.error,/private/)
+    assert.equal(writes,1)
+  }
+})
+
+for(const redirected of [false,true])test('51CTO / empty diagnostics with a valid ID, redirected='+redirected,async()=>{
+  let calls=0
+  const result=await writer(async()=>{
+    calls++
+    const response=Response.json({status:1,error:{},errors:[],data:{did:'784',error_code:'0'}})
+    if(redirected)Object.defineProperty(response,'redirected',{value:true})
+    return response
+  })('save')
+  assert.equal(calls,1)
+  if(redirected)assert.match(result.error,/核对平台草稿箱/)
+  else assert.equal(result.url,'https://blog.51cto.com/blogger/draft/784')
 })
 
 test('successful server receipt completes a job without opening the draft list or editor and survives a retry',async()=>{

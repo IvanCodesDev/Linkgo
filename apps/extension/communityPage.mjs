@@ -409,6 +409,14 @@ export async function postPage(platform,action,input){
         tag.innerHTML=input.markdown.slice(from,to)
         const node=tag.content.firstChild
         if(range.wrapper||node?.nodeName!=='IMG'||node.nextSibling||node.getAttribute('src')!==marker)return mismatch
+      }else{
+        // A marker anywhere in a text selection is not an image range.
+        // In particular, never replace an HTML cell as a Markdown link.
+        if(range.wrapper&&(!Number.isSafeInteger(range.to)||range.from!==from+1||range.to>=to||
+          input.markdown[from]!=='['||input.markdown[range.to]!==']'))return mismatch
+        const token=input.markdown.slice(range.from,range.to)
+        const destination=/\]\(\s*(?:<([^<>\s]+)>|([^<>()\s]+))(?:\s+(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\((?:[^()\\]|\\[\s\S])*\)))?\s*\)$/.exec(token)
+        if(!token.startsWith('![')||!destination||(destination[1]??destination[2])!==marker)return mismatch
       }
       const mdLink=range.html?link.outerHTML:'['+alt+'](<'+mdHref(src||'')+'>)'
       const target=range.wrapper?.href

@@ -115,11 +115,16 @@ function onRestore(event:PageTransitionEvent){
   if(event.persisted)wakeObservers()
 }
 
+// The 51CTO editor handoff can temporarily return a mixture of empty,
+// disconnected and previous-attempt replies. Keep one budget across views.
+export const receiptMissLimit=(platform?:Target,attempt?:string)=>platform==='51cto'&&attempt?7:3
+
 export function pollReceipt(read:(signal:AbortSignal)=>Promise<DeliveryProgress|undefined>,
-  report:(progress?:DeliveryProgress)=>void,delay:number,platform?:Target){
+  report:(progress?:DeliveryProgress)=>void,delay:number,platform?:Target,attempt?:string){
   const controller=new AbortController()
   const {signal}=controller
   const stale=progressDeadline(platform)
+  const missLimit=receiptMissLimit(platform,attempt)
   let failures=0
   let idle=0
   let reading=false
@@ -147,10 +152,10 @@ export function pollReceipt(read:(signal:AbortSignal)=>Promise<DeliveryProgress|
       failures=0
     }catch{
       // Keep the last reported percentage through a brief interruption.
-      if(!signal.aborted&&++failures===3)report()
+      if(!signal.aborted&&++failures===missLimit)report()
     }finally{
       reading=false
-      schedule(failures>=3?15000:interval)
+      schedule(failures>=missLimit?15000:interval)
     }
   }
   if(!observers.size){

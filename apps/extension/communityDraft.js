@@ -2,7 +2,7 @@ import {draftScript,pageDeadline,withDraftTab,withUploadTab} from './draftTabs.j
 import {checkExcerpt,prepareExcerpt} from './draftExcerpt.js'
 import {draftLink} from './draftLinks.mjs'
 import {uploadCto} from './upload51cto.js'
-import {imageData,markdownImageAddress} from './imageData.js'
+import {articlePicturePlan,imageData,markdownImageAddress} from './imageData.js'
 import {imageDigest,mediaLinkReady} from './uploadCache.js'
 import {readCtoBlock,ctoReceiptKey} from './ctoAccess.mjs'
 import {saveCtoDraft} from './save51cto.js'
@@ -58,6 +58,8 @@ async function pageCall(tab,platform,func,args){
   }
   for(let i=0;i<100;i++){
     const current=await chrome.tabs.get(tab.id)
+    if(platform==='51cto'&&tab.documentId&&tab.windowId!==undefined&&current.windowId!==tab.windowId)
+      throw Error('51CTO 写作页已移到其他窗口，本次操作已停止')
     // A block page may already be visible while Chrome still reports
     // pendingUrl. Inspect it read-only, never write to a pending document.
     if(enteringCto&&current.pendingUrl&&current.url===sites['51cto'].entry&&i>=40&&i%10===0){
@@ -314,7 +316,14 @@ export async function markdownForm(platform,mode,title,markdown,fileData,preferP
       if(/^(?:上传中|blob:|data:image\/)[^()\n]*\)$/i.test(body.slice(prefix.length)))return {pending:true}
       return {error:'未确认当前图片的上传结果，尚未提交正文'}
     }
-    const bytes=Uint8Array.from(atob(fileData.slice(format[0].length)),c=>c.charCodeAt(0))
+    const encoded=fileData.slice(format[0].length)
+    let bytes
+    if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
+    else{
+      const raw=atob(encoded)
+      bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+    }
     const transfer=new win.DataTransfer()
     transfer.items.add(new win.File([bytes],filename,{type:mime}))
     const candidates=[...doc.querySelectorAll('input[type=file]')].filter(el=>
@@ -555,7 +564,7 @@ export async function openTencentCard(title){
   return complete?{missing:true}:{error:'腾讯云草稿列表尚未完整加载，请核对平台草稿箱'}
 }
 
-export async function communityDraft({platform,title,markdown,excerpt,images,taskId,verifyOnly,receiptId,requireDraftId,confirmedNoDraft,attempt,[ctoReceiptKey]:jobKey},report,writer,recordId){
+export async function communityDraft({platform,title,html,markdown,excerpt,images:embedded=[],taskId,verifyOnly,receiptId,requireDraftId,confirmedNoDraft,attempt,[ctoReceiptKey]:jobKey},report,writer,recordId){
   const site=sites[platform]
   const key='community:'+platform+':'+taskId
   let receipt=(await chrome.storage.local.get(key))[key]
@@ -605,9 +614,14 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     }
   }
   // Save only the receipt and the image mapping, never another full copy of the manuscript.
-  const applyImages=mapping=>images.reduce((body,img)=>Object.hasOwn(mapping,img.marker)?body.replaceAll(img.marker,()=>mapping[img.marker]):body,markdown).replace(/\r\n?/g,'\n')
-  const embedded=images.filter(image=>markdown.includes(image.marker))
-  const restore=urls=>Object.fromEntries(embedded.map((img,i)=>[img.marker,urls[i]]))
+  // Queued 51CTO tasks can carry Markdown alone. A readback needs the
+  // original Markdown map even if today's HTML serializer has changed.
+  if(typeof markdown!=='string'||!markdown.trim())throw new Error(site.name+'未收到 Markdown 正文，请返回编辑器检查')
+  const render=articlePicturePlan(site.name,{html:verifyOnly||existing?'':html??'',markdown,images:embedded})
+  const applyImages=urls=>{
+    const mapping=new Map(embedded.map((img,i)=>[img.marker,urls[i]]))
+    return render(mapping,{verbatimMarkdown:true}).markdown.replace(/\r\n?/g,'\n')
+  }
   if(receipt?.url||existing){
     if(existing&&platform==='tencent')await recordId?.(draftLink(platform,existing).id)
     // A recorded editor is evidence of an earlier submission. Missing or
@@ -615,7 +629,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     const urls=receipt?.urls??[]
     if(!Array.isArray(urls)||urls.length!==embedded.length||urls.some(url=>typeof url!=='string'||!url))
       throw new Error('已有草稿地址，但配图记录不完整，请核对平台草稿箱')
-    if(existing)return verify(existing,applyImages(restore(urls)))
+    if(existing)return verify(existing,applyImages(urls))
     if(!verifyOnly)throw new Error('原草稿地址无效，请先核对平台草稿箱')
   }
   async function recover(urls,allowMissing=false){
@@ -649,7 +663,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     const url=platform==='51cto'&&verifyOnly&&writer?await findInList(writer):await withDraftTab(list,findInList)
     if(url===null)return null
     if(!urls||urls.length!==embedded.length)throw new Error('已找到同名编辑页，缺少本次上传图片的记录，请核对平台草稿箱')
-    const confirmed=await verify(url,applyImages(restore(urls)))
+    const confirmed=await verify(url,applyImages(urls))
     // A matching card alone is not a receipt. Only pin a recovered ID
     // after its author, title and complete body have been checked.
     if(platform==='tencent')await recordId?.(draftLink(platform,url).id)
@@ -797,7 +811,7 @@ export async function communityDraft({platform,title,markdown,excerpt,images,tas
     // historical, unescaped mappings). Keep raw URLs for upload reuse only.
     const inserted=urls.map(markdownImageAddress)
     const pending=inserted.some((url,i)=>url!==urls[i])?{pendingUrls:urls}:{}
-    const body=applyImages(restore(inserted))
+    const body=applyImages(inserted)
     if(platform==='tencent')
       await pageDeadline(prepareExcerpt(tab,site.entry,title,excerpt),8000,'腾讯云简介栏未响应，尚未提交正文，请稍后重试')
     await remember({urls:inserted,...pending,digests,startedAt,owner,...(platform==='tencent'?{writing:true}:{})})

@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {browserWriter} from './browserHarness.mjs'
 import {chooseTargets,pasteMarkdown,title} from './articleFlow.mjs'
+import {technicalPost,order} from './technicalPost.mjs'
 
 const origin='https://cloud.tencent.com'
 const entry='/developer/article/write-new'
@@ -17,6 +18,37 @@ const writer=(t,options,otherSites=[])=>browserWriter(t,{origin,fixture:'./tence
     (options.twoSaves?'<button type="button">存草稿</button>':'')+'<script src="/writer.js"></script>'
 }})
 const article={platform:'tencent',title:'图文混排与代码',markdown:'## 正文\n\n段落'}
+test('Tencent / check image slots before the writer and keep links intact after restart',async t=>{
+  const client=await writer(t,{})
+  const post=technicalPost(client,'tencent')
+  const [a,b,c]=post.images
+  const before=client.visits.slice()
+  for(const patch of [
+    {attempt:'missing',images:[a,b]},
+    {attempt:'swapped',html:post.html.replace(a.marker,b.marker)},
+    {attempt:'duplicate',images:[a,b,c,a]}
+  ]){
+    const result=await client.deliver({...post,...patch})
+    assert.match(result.error||'',/图片|配图/,JSON.stringify(result))
+    assert.deepEqual(client.visits,before)
+    assert.deepEqual(client.events,[])
+  }
+  const intro='正文 '+a.marker+' [普通链接]('+b.marker+')\n\n'
+  const fixed={...post,attempt:'fixed',markdown:intro+post.markdown}
+  const result=await client.deliver(fixed)
+  assert.equal(result.url,origin+draft,JSON.stringify(result))
+  await client.restart()
+  const verified=await client.deliver({...fixed,attempt:'verify',verifyOnly:true,
+    images:post.images.map(({marker})=>({marker,source:''}))})
+  assert.equal(verified.url,result.url,JSON.stringify(verified))
+  client.assertHealthy()
+  const writes=client.events.filter(e=>e.saved)
+  assert.deepEqual(client.events.filter(e=>'uploaded' in e).map(e=>e.uploaded),[0,1,2])
+  assert.equal(writes.length,1)
+  const body=writes[0].saved.markdown
+  assert.ok(body.startsWith(intro))
+  assert.deepEqual([...body.matchAll(/image-(\d+)\.png/g)].map(m=>Number(m[1])),order)
+})
 for(const interrupt of ['input','remount','reload','unhandled'])test('Tencent / CodeMirror 6 preserves seven pictures after a second upload '+interrupt,async t=>{
   const {deliver,events,visits,pictures}=await writer(t,{interrupt})
   const images=pictures.slice(0,7)

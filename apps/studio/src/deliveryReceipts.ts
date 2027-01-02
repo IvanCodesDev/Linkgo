@@ -6,14 +6,10 @@ import {checkedObsidianLink} from './obsidianLink'
 import {checkedDocumentLink} from '../../extension/documentLinks.mjs'
 import {columnId,columnLink} from '../../extension/columnLinks.mjs'
 import {sendExtensionMessage,type Reply} from './extensionClient'
-import {progressDeadline,type DeliveryProgress} from './deliveryProgress'
+import {progressDeadline,receiptMissLimit,type DeliveryProgress} from './deliveryProgress'
 import {awaitingReceipt,receiptMessages,requiresDraftId,saveTaskResult,type DeliveryResult,type Target,type LocalTask,type TaskSummary} from './tasks'
 
 const {missingResult,lostConnection,stalled,invalidStatus}=receiptMessages
-
-// During the handoff to a newly loaded 51CTO tab, a known attempt can
-// briefly be missing from storage. Both views must allow the same gap.
-export const receiptMissLimit=(platform:Target,attempt?:string)=>platform==='51cto'&&attempt?7:3
 
 export class PendingReceipt extends Error {
   lastProgress?:DeliveryProgress
@@ -138,7 +134,7 @@ export function detachedReceiptReader(task:LocalTask|TaskSummary,platform:Target
       signal?.throwIfAborted()
       if(pending.state==='sending'){
         if(!misses)firstMiss=Date.now()
-        if(++misses>=3&&Date.now()-firstMiss>=10000){
+        if(++misses>=receiptMissLimit(platform,pending.attempt)&&Date.now()-firstMiss>=10000){
           const message=error instanceof PendingReceipt||error instanceof Error&&error.message===invalidStatus
             ?error.message:lostConnection
           return waitForReceipt(message,lastTick)

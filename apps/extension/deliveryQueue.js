@@ -101,6 +101,10 @@ async function readReceipt(key){
     // An interrupted cleanup must never redirect a pinned lookup to a
     // different document, even if that stale record reports a success.
     if(saved?.receiptId&&backup.receiptId&&saved.receiptId!==backup.receiptId)return saved
+    // The document exists before media replacement. An earlier, failed
+    // same-ID checkpoint must not erase a later durable image-order proof.
+    if(saved?.receiptId&&saved.mediaDigest&&/:(?:feishu|yuque|notion):[\w-]+$/.test(key)&&
+      backup.mediaDigest!==saved.mediaDigest&&!backup.result?.url)return saved
     // A stale session entry must not make a possibly written document
     // writable again. A confirmed pre-write failure restores the hash on disk.
     if(backup.uploadHash){

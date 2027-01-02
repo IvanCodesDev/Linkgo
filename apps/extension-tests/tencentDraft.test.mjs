@@ -664,9 +664,9 @@ test('Tencent protects table syntax on new writes and restores both current and 
   const dest='https://example.org/sample.png?a=1&amp;copy;=2&sizes=3%7C4'
   const store={},calls=[]
   const key='community:tencent:punctuation'
-  const markdown='| 记录 | 值 |\n|---|---|\n| ![图](PIC) | 0 |'
+  const markdown='说明 PIC [参考](PIC)\n\n| 记录 | 值 |\n|---|---|\n| ![图](PIC) | 0 |'
   const job={platform:'tencent',taskId:'punctuation',title:'表格',markdown,images:[{marker:'PIC',source:'data:image/png;base64,AA=='}]}
-  let expected=markdown.replace('PIC',dest)
+  let expected=markdown.replace('![图](PIC)','![图]('+dest+')')
   t.mock.method(globalThis,'setTimeout',cb=>queueMicrotask(cb))
   globalThis.FileReader=class{readAsDataURL(){this.result=job.images[0].source;this.onload()}}
   globalThis.chrome={
@@ -684,7 +684,7 @@ test('Tencent protects table syntax on new writes and restores both current and 
   assert.deepEqual(await communityDraft(job,()=>{}),{url})
   assert.deepEqual(await communityDraft({...job,verifyOnly:true},()=>{}),{url})
   store[key]={url,urls:[link]}
-  expected=markdown.replace('PIC',link)
+  expected=markdown.replace('![图](PIC)','![图]('+link+')')
   assert.deepEqual(await communityDraft({...job,verifyOnly:true},()=>{}),{url})
   assert.equal(calls.filter(c=>c==='write').length,1)
   assert.equal(calls.filter(c=>c==='image').length,1)

@@ -1,6 +1,7 @@
 import {forTarget} from './variants'
 import {completeImageBlob} from '../../extension/imageMetadata.mjs'
 import {canRestoreImage,ChangedImage,checkedLocalImage,filePath} from './articleFiles'
+import {inlineRaster} from './embeddedPicture'
 import {articleAnchorId} from './articleAnchors'
 import {prepareDriveReadback} from './driveReadback'
 import {documentAccess} from './documentAccess'
@@ -19,9 +20,9 @@ import {prepareContent} from './deliveryContent'
 import {missingImageMarkers} from './preflight'
 import {GlyphsRequired} from './formulaGlyphs'
 import {hasFormula} from './formulaSyntax'
-import {progressDeadline,reportProgress,type DeliveryProgress} from './deliveryProgress'
+import {progressDeadline,receiptMissLimit,reportProgress,type DeliveryProgress} from './deliveryProgress'
 import {withDeliverySession} from './deliverySession'
-import {PendingReceipt,readJobStatus,savedDraft,fallbackCover,saveDetachedResult,syncWaitingCto,receiptMissLimit} from './deliveryReceipts'
+import {PendingReceipt,readJobStatus,savedDraft,fallbackCover,saveDetachedResult,syncWaitingCto} from './deliveryReceipts'
 import {articleExcerpt} from './articleExcerpt'
 import {failureKind,extensionIssue,uploadBeforeSave,uncertainSave,awaitingReceipt,canVerifyResult,receiptMessages,baijiahaoReceipt,confirmedDraft,isUnsubmitted,preparingDelivery,requiresDraftId,resumableYuque,reserveDelivery,readTasks,saveTaskResult,type DeliveryOptions,type ExistingTarget,type DeliveryResult,type Target,type LocalTask} from './tasks'
 
@@ -38,6 +39,8 @@ function imageScale(src:string,platform:Target,formula:boolean):ImageScale{
 }
 
 async function imageSource(src:string,scale:ImageScale){
+  const raster=inlineRaster(src)
+  if(raster)return 'data:'+raster.type+';base64,'+raster.payload
   if(scale){
     const {imageFile}=await import('./sendWechat')
     const blob=await imageFile(src,scale)
@@ -175,16 +178,20 @@ function readImage(blob:Blob){
 type ExtensionStatus={state:'connected',loginChecks?:string[],version?:string,articleExcerpt:boolean,infoqReadback:boolean,redReadback:boolean,infoqImageRepair?:boolean,infoqPartialImages?:boolean,infoqHeadingOnly?:boolean,socialRepair:boolean,xBlankDraft?:boolean,yuqueResume?:boolean,notionOutline?:boolean,baijiahaoHint:boolean,baijiahaoReadback:boolean,platforms:string[],cachedPictures?:boolean,deliveryJobs:boolean,zhihuCover:boolean,quietDelivery:boolean,backgroundDelivery:boolean,progressStream:boolean,wechatJobs:boolean,wechatEditor:boolean,wechatPageSave:boolean}|{state:'unreachable'}|{state:'wrongPage'}
 const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
 async function readReceipt(taskId:string,platform:Target,onProgress:(value:DeliveryProgress)=>void,attempt?:string):Promise<Reply|null>{
-  let interruptions=0
+  let interruptions=0,started=0
   let last:DeliveryProgress|undefined
   const stale=progressDeadline(platform)
   const missLimit=receiptMissLimit(platform,attempt)
+  // Give quick misses the entire handoff window. After three full
+  // eight-second timeouts return control and continue passive checks.
+  const exhausted=()=>++interruptions>=missLimit||interruptions>=3&&Date.now()-started>=24000
   for(;;){
+    if(!interruptions)started=Date.now()
     let status:Reply
     try{
       status=await readJobStatus(taskId,platform,undefined,attempt)
     }catch(error){
-      if(++interruptions>=3)throw new PendingReceipt(error instanceof PendingReceipt?error.message:lostConnection,last)
+      if(exhausted())throw new PendingReceipt(error instanceof PendingReceipt?error.message:lostConnection,last)
       await pause(1000)
       continue
     }
@@ -193,7 +200,7 @@ async function readReceipt(taskId:string,platform:Target,onProgress:(value:Deliv
     // status, and share the retry limit with transport errors so alternating
     // failures cannot keep the controls locked. Manual checks stay immediate.
     if(status.unknown){
-      if(!attempt||++interruptions>=missLimit){
+      if(!attempt||exhausted()){
         // An observed progress tick proves the worker accepted this attempt.
         // A lost status must not turn an earlier start error into a fresh send.
         if(last)throw new PendingReceipt(missingResult,last)

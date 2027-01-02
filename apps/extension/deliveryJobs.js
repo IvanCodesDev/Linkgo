@@ -1,4 +1,5 @@
 import {techSites,preparationInterrupted} from './techSites.mjs'
+import {htmlPictureCount} from './imageData.js'
 import {browserErrorPage,numberedReceipt,readPicturePlan} from './deliveryIntegrity.mjs'
 import {ctoLookupBlocked,ctoReceiptKey} from './ctoAccess.mjs'
 import {queueCto,isCtoQueued,dequeueCto} from './ctoWait.js'
@@ -8,7 +9,7 @@ import {documentLink,checkedDocumentLink} from './documentLinks.mjs'
 import {redditBoard,validDigestId,baijiahaoEditor,aliyunConflictEditor,draftLink,mediaManagement,tracksDraftId,usesBodyDigest} from './draftLinks.mjs'
 
 const active = new Map()
-const mediaProofNames={primebot:'启元',weibo:'微博',bilibili:'哔哩哔哩',toutiao:'头条号',baijiahao:'百家号',sohu:'搜狐号',netease:'网易号'}
+const mediaProofNames={primebot:'启元',weibo:'微博',bilibili:'哔哩哔哩',toutiao:'头条号',baijiahao:'百家号',sohu:'搜狐号',netease:'网易号',yuque:'语雀',feishu:'飞书',notion:'Notion'}
 const interrupted = '分发已中断，尚未确认保存结果，请先核对平台草稿箱'
 
 function storedIdFor(platform,saved){
@@ -121,7 +122,7 @@ export async function startDelivery(message, origin, deliver, context={}) {
       message={...message,suffix}
       if(!message.repair||message.platform!=='infoq'||suffix>=total||
         message.expectedSuffix!==undefined&&message.expectedSuffix!==suffix||
-        total!==message.html?.match(/<img\b/gi)?.length)
+        typeof message.html!=='string'||total!==htmlPictureCount(message.html))
         throw new Error('InfoQ 配图回执已变化，请重新核对草稿箱')
     }
     if(message.resumeReddit&&(message.platform!=='reddit'||message.repair!==true||message.resumeReddit!==true))
@@ -275,17 +276,23 @@ export async function startDelivery(message, origin, deliver, context={}) {
         if(receiptId&&id!==receiptId)throw new Error('草稿编号不一致，已停止核对')
         const board=message.platform==='reddit'&&!message.verifyOnly?message.destination?.id:undefined
         const nextBoard=board==='@me'?board:redditBoard(board)
-        if(receiptId===id&&(!nextBoard||postBoard===nextBoard)&&!(message.platform==='yuque'&&message.rejectedPreview&&!uploadHash&&!suspendedUpload&&/^[a-f0-9]{64}$/.test(hash))){
+        const yuque=message.platform==='yuque'
+        // Document IDs exist before uploads. Bind the final image order
+        // to that ID in the same durable write that retires Yuque's cursor.
+        const documentProof=(yuque||message.platform==='feishu')&&plan?.mediaDigest!==undefined
+        if(documentProof&&(message.verifyOnly||receiptId!==id||hash!==null||
+          typeof plan.mediaDigest!=='string'||!/^[a-f0-9]{64}$/.test(plan.mediaDigest)||
+          mediaDigest&&mediaDigest!==plan.mediaDigest))throw Error('文档配图校验记录不符，请核对原文档')
+        if(!documentProof&&receiptId===id&&(!nextBoard||postBoard===nextBoard)&&!(yuque&&message.rejectedPreview&&!uploadHash&&!suspendedUpload&&/^[a-f0-9]{64}$/.test(hash))){
           // A failed preview conversion may restore only the very same
           // checkpoint closed by this invocation, never a prior save.
           if(message.platform!=='yuque'||hash!==null&&(!suspendedUpload||hash!==suspendedUpload))return
         }
-        const yuque=message.platform==='yuque'
         const nextHash=yuque?hash:undefined
         const closing=yuque&&hash===null
         receiptId=id
         coverUri=uri
-        if(!digestOnly&&Object.hasOwn(mediaProofNames,message.platform)&&typeof hash==='string'&&/^[a-f0-9]{64}$/.test(hash))mediaDigest=hash
+        if(!yuque&&!digestOnly&&Object.hasOwn(mediaProofNames,message.platform)&&typeof hash==='string'&&/^[a-f0-9]{64}$/.test(hash))mediaDigest=hash
         if(digestOnly){
           if(!/^[a-f0-9]{64}$/.test(hash))throw Error('缺少草稿校验值，请核对平台草稿箱')
           bodyDigest=hash
@@ -295,11 +302,17 @@ export async function startDelivery(message, origin, deliver, context={}) {
         const record={...attempt,receiptId:id,...(nextBoard?{postBoard:nextBoard}:{}),...draftProof(),...(nextHash?{uploadHash:nextHash}:{}),...(uri?{coverUri:uri}:{}),needsCheck:true,result:{error:interrupted}}
         // Do not allow a worker/browser restart to expose the old writable
         // checkpoint after sending the PUT. If storage fails, stop before it.
-        try{await saveCheckpoint(key,record,{durable:closing})}
+        if(documentProof)record.mediaDigest=plan.mediaDigest
+        // Conversion failed before the PUT. A later, explicit resume may
+        // re-upload the same bytes under new URLs in the same blank doc.
+        if(nextHash)delete record.mediaDigest
+        try{await saveCheckpoint(key,record,{durable:closing||documentProof})}
         catch(error){
           if(closing)throw Error('无法保存本地续传记录，尚未提交语雀正文，请释放存储空间后续传')
+          if(documentProof)throw Error('无法保存飞书配图校验记录，已停止替换图片，请核对原文档')
           throw error
         }
+        if(documentProof||nextHash)mediaDigest=record.mediaDigest
         if(nextBoard)postBoard=nextBoard
         if(yuque){
           suspendedUpload=closing?uploadHash:undefined

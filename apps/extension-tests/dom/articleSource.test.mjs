@@ -2598,6 +2598,70 @@ test('51CTO sends compact references once and observes a late first receipt with
   assert.equal(reads,5)
 })
 
+for(const mode of ['recover','missing','timeout'])test('51CTO shares one bounded read budget across mixed first responses: '+mode,async t=>{
+  const calls=mockDeliveryWindow(t)
+  const url='https://blog.51cto.com/blogger/draft/321'
+  const task={id:'cto-mixed-'+mode,created:1,article:{id:'a',title:'测试',body:'<p>原文</p>',targets:['51cto']}}
+  await saveTask(task)
+  let now=0,reads=0,attempt
+  const timer=globalThis.setTimeout
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(globalThis,'setTimeout',(fn,ms,...args)=>{
+    if(ms!==1000)return timer(fn,ms,...args)
+    now+=ms
+    queueMicrotask(fn)
+  })
+  window.chrome.runtime.sendMessage=(id,m,reply)=>{
+    if(m.type==='capabilities')return reply({platforms:['51cto'],deliveryJobs:true,quietDelivery:true})
+    calls.push(m.type)
+    if(m.type==='deliveryStart'){attempt=m.attempt;return reply({accepted:true})}
+    reads++
+    if(mode==='timeout'){now+=8000;return reply(undefined)}
+    if(mode==='recover'&&reads===7)return reply({attempt,result:{url}})
+    if(reads%3===1)return reply({unknown:true})
+    if(reads%3===2)return reply(undefined)
+    reply({attempt:'older',result:{error:'上次的错误'}})
+  }
+  await deliver(task,'51cto')
+  const row=(await readTasks(task.id))[0]['51cto']
+  assert.ok(attempt)
+  assert.equal(reads,mode==='timeout'?3:7)
+  assert.deepEqual(calls,['deliveryStart',...Array(reads).fill('deliveryStatus')])
+  if(mode==='recover')assert.equal(row.url,url)
+  else{
+    assert.equal(row.reason,'receipt')
+    assert.equal(row.receiptAttempt,attempt)
+    assert.doesNotMatch(row.message,/上次的错误/)
+  }
+})
+
+test('a reopened 51CTO job keeps its last progress through six misses, then accepts the original draft',async t=>{
+  const calls=mockDeliveryWindow(t)
+  const task={id:'cto-reopened',created:1,article:{id:'a',title:'测试',body:'<p>原文</p>',targets:['51cto']},
+    '51cto':{state:'sending',attempt:'original'}}
+  await saveTask(task)
+  let now=0
+  t.mock.method(Date,'now',()=>now)
+  const url='https://blog.51cto.com/blogger/draft/321'
+  const progress={percent:78,label:'上传图片 5/5'}
+  const replies=[{progress},...Array(6).fill({unknown:true}),{attempt:'original',result:{url}}]
+  window.chrome.runtime.sendMessage=(id,m,reply)=>{calls.push(m.type);reply(replies.shift())}
+  const read=detachedReceiptReader(task,'51cto')
+  const recent=[]
+  const stop=pollReceipt(read,value=>recent.push(value),60000,'51cto','original')
+  t.after(stop)
+  for(let i=0;i<7;i++){
+    now+=3500
+    window.dispatchEvent(new window.Event('focus'))
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal((await readTasks(task.id))[0]['51cto'].state,'sending')
+  }
+  assert.deepEqual(recent,[progress])
+  window.dispatchEvent(new window.Event('focus'))
+  await t.waitFor(async()=>assert.equal((await readTasks(task.id))[0]['51cto'].url,url))
+  assert.deepEqual(calls,Array(8).fill('deliveryStatus'))
+})
+
 test('51CTO retains its queued attempt during a transient empty receipt on editor handoff',async t=>{
   const calls=mockDeliveryWindow(t)
   const {syncWaitingCto}=await import('../../studio/src/sendDraft.ts')
@@ -2934,6 +2998,26 @@ test('clipboard task lists keep completion, rich labels and nesting after paste'
   assert.match(doc.querySelector('li li').textContent,/核对原文/)
   assert.equal(doc.querySelector('strong').textContent,'保留标签')
   assert.equal(doc.querySelector('input'),null)
+})
+
+test('clipboard applies the 24 MiB limit to decoded raster bytes even with folded Base64',async()=>{
+  const limit=24*1024*1024
+  for(const over of [false,true]){
+    const owned=document.createElement('template')
+    owned.innerHTML='<p>甲<img>乙</p>'
+    // Build the attribute directly so the HTML parser need not tokenize 32 MiB.
+    const block='AAAA'.repeat(1024)
+    const payload=(block+'\r\n').repeat(limit/3072)+(over?'AQ==':'')
+    owned.content.querySelector('img').setAttribute('src','data:image/png;base64,'+payload)
+    const paste=clipboardImages(owned,[])
+    let saved=0
+    const {missing}=await paste(new AbortController().signal,()=>{},async file=>{
+      saved=file.size
+      return '/_linkgo/files/image/123'
+    })
+    assert.equal(missing,Number(over))
+    assert.equal(saved,over?0:limit)
+  }
 })
 
 test('clipboard uses exact CID filenames before order and keeps missing attachment positions',async()=>{
@@ -3383,6 +3467,104 @@ test('Alliance GIF cover and body limits do not affect Huawei Cloud',()=>{
   const body=inspectPictureChanges(plan,undefined,metadata)
   assert.deepEqual(body.allowed,['huawei'])
   assert.match(body.blocked[0].message,/正文第 1 张图片.*5 MB/)
+})
+
+async function localPictures(t){
+  const {imagePath}=await import('../../studio/src/articleFiles.ts')
+  const files=new Map()
+  for(let i=0;i<8;i++){
+    const file=new Blob(['image'+i],{type:'image/png'})
+    files.set(await imagePath(file),file)
+  }
+  class Preview{
+    naturalWidth=120
+    naturalHeight=64
+    set src(value){queueMicrotask(()=>this.onload?.())}
+  }
+  const service={controller:{scriptURL:window.location.origin+'/article-files.js'}}
+  const storage={open:async()=>{throw Error('unexpected open')}}
+  for(const [obj,key,value] of [[navigator,'serviceWorker',service],[globalThis,'location',window.location],
+    [globalThis,'caches',storage],[globalThis,'Image',Preview]]){
+    const old=Object.getOwnPropertyDescriptor(obj,key)
+    Object.defineProperty(obj,key,{value,configurable:true})
+    t.after(()=>old?Object.defineProperty(obj,key,old):Reflect.deleteProperty(obj,key))
+  }
+  return {files,paths:[...files.keys()],storage}
+}
+
+for(const issue of ['open','stale handle','body'])test('local preflight shares one recovery across eight images after a cold '+issue,async t=>{
+  const {storage,paths,files}=await localPictures(t)
+  let opens=0
+  const reads=[]
+  storage.open=async()=>{
+    const cold=++opens===1
+    if(cold&&issue==='open')throw new DOMException('starting','UnknownError')
+    return {match:async path=>{
+      reads.push(path)
+      if(cold&&issue==='stale handle')throw new TypeError('stale')
+      const stored=new Response(files.get(path))
+      if(issue==='body'&&reads.length===1)stored.blob=async()=>{throw new DOMException('interrupted','NotReadableError')}
+      return stored
+    }}
+  }
+  const plan={blocked:[],changes:[],pictures:[...paths,paths[0]+'#duplicate'],allowed:['wechat','infoq']}
+  const {failed,report}=await checkDistributionPictures(plan,paths[0],true,new AbortController().signal)
+  assert.deepEqual(failed,[])
+  assert.deepEqual(report.allowed,plan.allowed)
+  assert.equal(report.restoreImages,undefined)
+  assert.equal(opens,2)
+  assert.equal(reads.length,issue==='open'?8:issue==='body'?9:12)
+  assert.deepEqual(new Set(reads),new Set(paths))
+})
+
+test('persistent cache faults stay bounded and denied or invalid preflight pictures remain blocked',async t=>{
+  const {storage,paths,files}=await localPictures(t)
+  for(const issue of ['unavailable','blocked','missing','changed','partial','cancelled']){
+    const controller=new AbortController()
+    let opens=0,reads=0
+    storage.open=async()=>{
+      opens++
+      if(issue==='unavailable')throw new DOMException('cold','TimeoutError')
+      if(issue==='blocked')throw new DOMException('denied','SecurityError')
+      return {match:async path=>{
+        reads++
+        if(issue==='cancelled'){
+          controller.abort()
+          throw new TypeError('interrupted')
+        }
+        if(path!==paths[0])return new Response(files.get(path))
+        if(issue==='changed')return new Response(files.get(paths[1]))
+        if(issue==='partial')return new Response(files.get(path),{status:206})
+      }}
+    }
+    const scan=checkPictures(issue==='cancelled'?paths.slice(0,1):paths,controller.signal)
+    if(issue==='cancelled')await assert.rejects(scan,{name:'AbortError'})
+    else assert.deepEqual(await scan,['blocked','unavailable'].includes(issue)?paths:[paths[0]],issue)
+    assert.equal(opens,issue==='unavailable'?2:1,issue)
+    assert.equal(reads,issue==='cancelled'?1:['blocked','unavailable'].includes(issue)?0:8,issue)
+  }
+})
+
+test('local Markdown export recovers file reads without bypassing the byte limit or digest check',async t=>{
+  const {archiveFileReader}=await import('../../studio/src/markdownExport.ts')
+  const {storage,paths,files}=await localPictures(t)
+  const signal=new AbortController().signal
+  let opens=0,reads=0
+  storage.open=async()=>{
+    const cold=++opens===1
+    return {match:async path=>{
+      reads++
+      if(cold)throw new DOMException('starting','NetworkError')
+      return new Response(files.get(path),{headers:{'Content-Length':'6'}})
+    }}
+  }
+  const read=archiveFileReader()
+  assert.equal(await (await read(paths[0],signal)).text(),'image0')
+  await assert.rejects(read(paths[1],signal,1),/256 MB/)
+  files.set(paths[2],files.get(paths[3]))
+  await assert.rejects(read(paths[2],signal),/校验失败/)
+  assert.equal(opens,2)
+  assert.equal(reads,4)
 })
 
 test('distribution checks a repeated image once and uses the actual size even without a length header',async t=>{
@@ -5756,6 +5938,53 @@ test('a blocked broadcast cannot interrupt or replay a delivery callback',async 
   assert.equal(closed,2)
 })
 
+test('inline raster cover and archive keep the exact original without a data URL fetch',async t=>{
+  const {archiveFileReader}=await import('../../studio/src/markdownExport.ts')
+  const {loadCover}=await import('../../studio/src/coverImage.ts')
+  const {signal}=new AbortController()
+  const read=archiveFileReader()
+  const encoded='R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const original=Buffer.from(encoded,'base64')
+  const src='data:image/png;charset=utf-8;base64,'+encodeURIComponent(encoded)+'#preview'
+  const old=globalThis.createImageBitmap
+  const images=[]
+  globalThis.createImageBitmap=async file=>{
+    images.push(file.type)
+    return {width:1,height:1,close(){}}
+  }
+  t.after(()=>old?globalThis.createImageBitmap=old:delete globalThis.createImageBitmap)
+  t.mock.method(globalThis,'fetch',async()=>assert.fail('no data URL requests'))
+  const cover=await loadCover(src,signal)
+  assert.equal(cover.file.type,'image/gif')
+  assert.deepEqual(Buffer.from(await cover.file.arrayBuffer()),original)
+  assert.deepEqual(Buffer.from(await (await read(src,signal)).arrayBuffer()),original)
+  await assert.rejects(read(src,signal,original.length-1),/256 MB/)
+  for(const input of ['data:image/png;base64,','data:image/png;base64,broken%GG','data:image/png;base64,PGh0bWw+']){
+    await assert.rejects(read(input,signal),/内嵌图片/)
+    await assert.rejects(loadCover(input,signal),/内嵌图片/)
+  }
+  const aborted=AbortSignal.abort()
+  await assert.rejects(read(src,aborted),{name:'AbortError'})
+  await assert.rejects(loadCover(src,aborted),{name:'AbortError'})
+  assert.deepEqual(images,['image/gif'])
+})
+
+test('inline raster metadata agrees with handoff across escaping, missing padding and fragments',async t=>{
+  await localPictures(t)
+  const encoded='R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
+  const read=taskImages()
+  const plan={blocked:[],changes:[],pictures:[],allowed:['aistudio','wechat']}
+  for(const payload of [encoded,encodeURIComponent(encoded),encoded+'#first',encoded.slice(0,7)+'%0A'+encoded.slice(7),
+    encoded.slice(0,-2),encoded.slice(0,8)+' \r\n'+encoded.slice(8)]){
+    const src='data:image/png;base64,'+payload
+    const {report,failed}=await checkDistributionPictures({...plan,covers:{aistudio:src}},src,true,new AbortController().signal)
+    assert.deepEqual(failed,[])
+    assert.deepEqual(report.allowed,['wechat'])
+    assert.match(report.blocked[0].message,/GIF/)
+    assert.equal(await read(src,'wechat',false),'data:image/gif;base64,'+encoded)
+  }
+})
+
 test('legacy inline images become local ZIP assets and unsupported image data cannot leave a broken reference',async()=>{
   const url='linkgo-image/123'
   const draft={...snapshot('![本地图片]('+url+')'),images:new Map([[url,'data:image/png;base64,YQ==']])}
@@ -6479,7 +6708,8 @@ test('preflight recognizes a padded APNG after a long image comment in cache and
     Object.defineProperty(obj,key,{value,configurable:true})
     t.after(()=>old?Object.defineProperty(obj,key,old):Reflect.deleteProperty(obj,key))
   }
-  for(const src of [local,'data:image/png;base64,'+bytes.toString('base64').replace(/.{76}/g,'$&\r\n')]){
+  const encoded=bytes.toString('base64').replace(/.{76}/g,'$&\r\n')
+  for(const src of [local,'data:image/png;base64,'+encoded,'data:image/png;base64,'+encodeURIComponent(encoded)+'#frame']){
     const plan={blocked:[],changes:[],pictures:[src,src],allowed:['douyin','cnblogs','modelscope','aistudio']}
     const {report,failed}=await checkDistributionPictures(plan,undefined,true,new AbortController().signal)
     assert.equal(failed.length,0)
