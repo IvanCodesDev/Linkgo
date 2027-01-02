@@ -1,6 +1,6 @@
 import {editTab,pageDeadline,withUploadTab} from './draftTabs.js'
-import {imageData,markdownImageAddress} from './imageData.js'
-import {articleImageBatch,bindDraftAccount,imageDigest,mediaLinkReady,verifyDraftAccount} from './uploadCache.js'
+import {articlePicturePlan,imageData} from './imageData.js'
+import {articleImageBatch,imageDigest,mediaLinkReady,uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {draftLink} from './draftLinks.mjs'
 
 const site='https://huaweicloud.atomgit.com'
@@ -165,8 +165,11 @@ export async function huaweiEditor(action,payload) {
       return {ready:true,...(user?{account:user}:{})}
     }
     if (action==='image') {
-      const blob=await (await fetch(payload.data)).blob()
-      if(!blob.size||!/^image\/(png|jpeg|gif)$/i.test(blob.type))throw new Error('图片为空或格式不支持')
+      const format=/^data:(image\/(?:png|jpeg|gif));base64,/i.exec(payload.data)
+      if(!format||payload.data.length===format[0].length)throw new Error('图片为空或格式不支持')
+      const raw=atob(payload.data.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      const blob=new Blob([bytes],{type:format[1]})
       const files=new DataTransfer()
       const filename=payload.marker+'.'+(blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1])
       files.items.add(new File([blob],filename,{type:blob.type}))
@@ -363,21 +366,14 @@ export async function huaweiDraft(message,report,checkpoint) {
     throw Error('华为云缺少原稿校验记录，请核对草稿箱')
   let markdown=(message.markdown||'').replace(/\r\n?/g,'\n')
   if(!verifyOnly&&!markdown.trim())throw Error('华为云正文为空')
-  // Match the original text once. Substituting into a previously returned
-  // address can corrupt its query string or a longer marker with this prefix.
-  const images=verifyOnly?[]:[...(message.images||[])].sort((a,b)=>Number(a.marker===message.cover)-Number(b.marker===message.cover))
-  const markers=images.map(image=>image.marker)
-  if(new Set(markers).size!==markers.length||markers.some(key=>typeof key!=='string'||!/^[\w-]{1,128}$/.test(key)))
-    throw Error('华为云配图标识无效或重复')
-  if(!verifyOnly&&message.cover&&!markers.includes(message.cover))throw Error('华为云未收到封面图片')
-  const positions=markers.length?new RegExp(markers.sort((a,b)=>b.length-a.length).join('|'),'g'):null
-  if(positions){
-    const found=new Set(markdown.match(positions))
-    if(markers.some(key=>key!==message.cover&&!found.has(key)))throw Error('华为云正文缺少图片位置')
-  }
+  const files=verifyOnly?[]:message.images??[]
+  if(!verifyOnly&&message.cover&&Array.isArray(files)&&!files.some(file=>file?.marker===message.cover))
+    throw Error('华为云未收到封面图片')
+  const render=verifyOnly?null:articlePicturePlan('华为云',{html:message.html??'',markdown,images:files,cover:message.cover})
+  const images=[...files].sort((a,b)=>Number(a.marker===message.cover)-Number(b.marker===message.cover))
   const entry=verifyOnly?writer+'&id='+receiptId:writer
   return withUploadTab(entry,async(tab,transfers)=>{
-    let account
+    let account,cache
     function receipt(address){
       try{return draftLink('huawei',address)}catch{return null}
     }
@@ -450,7 +446,7 @@ export async function huaweiDraft(message,report,checkpoint) {
       const ready=await run('ready')
       if(!ready.ready)throw Error('华为云写作页未就绪')
       account=ready.account
-      await bindDraftAccount('huawei',message.taskId,account,false)
+      cache=await uploadCache('huawei',message.taskId,account,false,{deferWrites:true})
     } catch(error) {
       const page=await chrome.tabs.get(tab.id)
       if (!page.url || new URL(page.url).pathname==='/login') throw new Error(login)
@@ -476,11 +472,23 @@ export async function huaweiDraft(message,report,checkpoint) {
         const digest=await imageDigest(data)
         let image=!isCover&&uploaded.get(digest)?.url
         if(!image){
-          const result=await transfer(i,()=>run('image',{marker,data,cover:isCover,usedPaste,trackMethod:true}))
-          usedPaste=!!result.usedPaste
-          image=result.image
-          if(!/^https:\/\//i.test(image))throw new Error('未取得有效的图片链接')
-          uploaded.record(digest,{url:image},i+1)
+          const send=async()=>{
+            const result=await transfer(i,()=>run('image',{marker,data,cover:isCover,usedPaste,trackMethod:true}))
+            usedPaste=!!result.usedPaste
+            return {url:result.image}
+          }
+          // Body URLs survive an interruption. The native picker state
+          // is specific to this tab, even when the cover matches a photo.
+          const asset=isCover?await send():await cache.use(data,send,'body',undefined,digest)
+          image=asset.url
+          try{
+            if(!/^https:\/\//i.test(image))throw new Error('未取得有效的图片链接')
+            uploaded.record(digest,asset,i+1)
+          }catch(error){
+            await cache.clear()
+            throw error
+          }
+          await cache.flush()
         }
         links.set(marker,image)
         if(isCover)cover=image
@@ -492,13 +500,14 @@ export async function huaweiDraft(message,report,checkpoint) {
     for(const [index,{marker}] of images.entries()){
       if(!mediaLinkReady(new URL(links.get(marker))))throw Error('华为云第 '+(index+1)+'/'+images.length+' 张图片链接即将失效，请重试此平台')
     }
-    if(positions)markdown=markdown.replace(positions,marker=>markdownImageAddress(links.get(marker)))
+    markdown=render(links).markdown
     report(88,'保存华为云草稿')
     const content={title,excerpt,markdown,cover}
     const digest=await imageDigest(JSON.stringify([title,markdown,cover]))
     const {id}=await run('save',content)
     if(!/^[1-9]\d*$/.test(id))throw new Error(uncertain)
     await checkpoint?.(id,undefined,digest)
+    await cache.clear().catch(()=>{})
     return verify(id,digest)
   })
 }

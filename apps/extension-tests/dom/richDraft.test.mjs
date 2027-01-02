@@ -193,6 +193,40 @@ test('Zhihu compares four original blocks to eight PRE elements without masking 
   assert.match((await verify(html)).error,/代码块数量不符/)
 })
 
+for(const [source,conflict] of [['ABC',true],['AAC',false],['AB',true],['AA',false]]){
+  test('Zhihu checks first-upload file identity even across CDN hosts, '+source,async t=>{
+    const {editor,call}=zhihuForm(t)
+    const pics=srcs=>'<p>正文</p>'+srcs.map(src=>'<img src="'+src+'">').join('')
+    const html=pics([...source].map(key=>'data:image/png;base64,'+btoa(key)))
+    editor.innerHTML=pics([...source].map((_,i)=>'https://pic'+i+'.zhimg.com/'+(i===1?0:i)+'.png?sign='+i))
+    const result=await call(editRich,'zhihu','write',title,html,'')
+    if(!conflict)assert.equal(result.ok,true,result.error)
+    else{
+      assert.match(result.error||'',/第 1、2 张配图指向同一地址.*核对草稿箱/)
+      assert.doesNotMatch(result.error,/https:|sign|base64/)
+    }
+    // A shared renderer with independent asset IDs remains legitimate.
+    editor.innerHTML=pics([...source].map((_,i)=>'https://pic1.zhimg.com/image?id='+i))
+    assert.equal((await call(editRich,'zhihu','write',title,html,'')).ok,true)
+  })
+}
+
+test('Zhihu keeps distinct files on a read-only check through an intervening shared preview',async t=>{
+  const {editor,w,call}=zhihuForm(t)
+  const html='<p>正文</p><img src="a"><img src="b"><img src="c">'
+  editor.innerHTML='<p>正文</p><img src="/common.png"><img src="/common.png"><img src="/common.png">'
+  const check=fileGroups=>call(editRich,'zhihu','verify',title,html,{url:zhihuUrl,fileGroups})
+  // Unknown originals are not evidence that two files differed.
+  assert.equal((await check([-1,1,1])).ok,true)
+  assert.match((await check([-1,1,2])).error||'',/第 2、3 张配图指向同一地址/)
+  const tick=w.setTimeout,start=w.Date.now()
+  w.setTimeout=(fn,ms)=>tick(()=>{
+    if(w.Date.now()-start>=2800)editor.querySelectorAll('img')[2].src='/correct.png'
+    fn()
+  },ms)
+  assert.equal((await check([-1,1,2])).ok,true)
+})
+
 test('Zhihu detects a CDN image permutation despite matching text, captions and dimensions',async t=>{
   const {w,editor,call}=zhihuForm(t)
   w.TextEncoder=TextEncoder
@@ -213,6 +247,71 @@ test('Zhihu detects a CDN image permutation despite matching text, captions and 
   // Independent CDN rewrites do not prove a permutation.
   last.src='https://images.example.org/reencoded.png'
   assert.equal((await check()).ok,true)
+  // Re-encoding to a shared endpoint still retains distinct file IDs.
+  first.src='https://images.example.org/render?id=1'
+  last.src='https://images.example.org/render?id=2'
+  assert.equal((await check()).ok,true)
+  last.src=first.src
+  const collapsed=await check()
+  assert.match(collapsed.error||'',/配图.*同一地址.*核对草稿箱/)
+  assert.doesNotMatch(collapsed.error,/https:|render/)
+  // An intermediate placeholder may be replaced while the page hydrates.
+  const tick=w.setTimeout,start=w.Date.now()
+  w.setTimeout=(fn,ms)=>tick(()=>{
+    if(w.Date.now()-start>=1500)last.src='https://images.example.org/render?id=2'
+    fn()
+  },ms)
+  assert.equal((await check()).ok,true)
+})
+
+for(const repeated of [false,true])test('Zhihu distinguishes partial image loss from intentional reuse, repeated='+repeated,async t=>{
+  const {w,editor,call}=zhihuForm(t)
+  w.TextEncoder=TextEncoder
+  Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
+  const pictures=paths=>'<p>正文</p>'+paths.map(key=>'<img src="https://pic1.zhimg.com/'+key+'">').join('')
+  const html=pictures(['one.png',repeated?'one.png':'two.png','three.png'])
+  editor.innerHTML=html
+  const {photoOrder}=await call(editRich,'zhihu','write',title,html,'')
+  assert.doesNotMatch(photoOrder,/https:|png|zhimg/)
+  const check=(order=photoOrder)=>call(editRich,'zhihu','verify',title,html,{url:zhihuUrl,photoOrder:order})
+  const legacy=photoOrder.split('.').slice(0,2).join('.')
+  assert.equal((await check(legacy)).ok,true)
+  editor.querySelector('img').removeAttribute('src')
+  assert.match((await check()).error||'',/预览|配图.*载入|缺少可用地址/)
+  editor.innerHTML=pictures(['one.png?sign=a','one.png?sign=b','three.png?sign=c'])
+  const first=await check()
+  if(repeated)assert.equal(first.ok,true)
+  else assert.match(first.error||'',/配图.*同一地址.*核对草稿箱/)
+  editor.innerHTML=pictures(['one.png','three.png','three.png'])
+  const wrong=await check()
+  assert.match(wrong.error||'',/配图.*同一地址.*核对草稿箱/)
+  assert.doesNotMatch(wrong.error,/https:|three|png/)
+  // A rewrite to an endpoint keyed by query parameters must remain usable.
+  editor.innerHTML=pictures(['render?id=1','render?id=2','render?id=3'])
+  assert.equal((await check()).ok,true)
+  editor.innerHTML=pictures(['one.png','one.png','three.png'])
+  const tick=w.setTimeout,start=w.Date.now()
+  w.setTimeout=(fn,ms)=>tick(()=>{
+    if(w.Date.now()-start>=1500)editor.querySelectorAll('img')[1].src='https://pic2.zhimg.com/two.png'
+    fn()
+  },ms)
+  assert.equal((await check()).ok,true)
+})
+
+test('Zhihu may deduplicate two uploads of one original without merging the third',async t=>{
+  const {w,editor,call}=zhihuForm(t)
+  w.TextEncoder=TextEncoder
+  Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
+  const html='<p>正文</p><img src="a"><img src="a"><img src="b">'
+  editor.innerHTML='<p>正文</p><img src="https://img.test/1"><img src="https://img.test/2"><img src="https://img.test/3">'
+  const {photoOrder}=await call(editRich,'zhihu','write',title,html,'')
+  assert.match(photoOrder,/\.0,1,2$/)
+  const check=()=>call(editRich,'zhihu','verify',title,html,{url:zhihuUrl,photoOrder})
+  const [first,second,third]=editor.querySelectorAll('img')
+  second.src=first.src
+  assert.equal((await check()).ok,true)
+  third.src=first.src
+  assert.match((await check()).error,/同一地址/)
 })
 
 test('Zhihu ignores marked empty photo controls only and checks actual link targets through the official wrapper',async t=>{
@@ -591,7 +690,7 @@ test('InfoQ waits for the platform upload queue even after the local preview dec
   assert.equal(polls,5)
 })
 
-function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}){
+function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13,inputs,uploads}={}){
   const {w,editor,call}=fixture(t,url)
   const doc=w.document
   const input=doc.querySelector('input')
@@ -599,7 +698,7 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}
   const code='def f():\n    # Python 注释\n    return 1'
   const html='<h2>开头</h2>'+(complex?'<h3>摘要</h3><h4>示例</h4><h5>程序</h5><pre>'+code+'</pre>':'')+
     Array.from({length:count},(_,i)=>(complex?'<h2>路段 '+i+'</h2>':'')+
-    '<p><img src="data:image/png;base64,QQ=="></p><p>图 '+i+'</p>').join('')+'<h5>结束</h5>'
+    '<p><img src="data:image/png;base64,'+(inputs?btoa(inputs[i]):'QQ==')+'"></p><p>图 '+i+'</p>').join('')+'<h5>结束</h5>'
   const files=[]
   let saves=0
   w.DataTransfer=class{
@@ -634,7 +733,7 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}
     }
     const range=w.getSelection().getRangeAt(0)
     files.push([file.name,file.type,range.startContainer.nextElementSibling?.textContent])
-    add(range.startContainer)
+    add(range.startContainer,uploads&&'https://example.org/'+uploads[count-files.length])
     if(file.name==='article-11.png'&&change==='last-poll'){
       const image=editor.querySelector('img')
       image.src='blob:https://xie.infoq.cn/slow'
@@ -694,6 +793,63 @@ function strippedInfo(t,{change,skip=false,late=false,complex=false,count=13}={}
   const verify=()=>call(editRich,'infoq','verify',title,html,{url})
   return {files,editor,call,loadDraft,repair,verify,run:()=>call(editRich,'infoq','write',title,html,{url}),saves:()=>saves}
 }
+
+for(const [name,inputs,uploads,conflict] of [
+  ['partial','ABC',['1.png','1.png','3.png'],true],
+  ['all','AB',['render?signature=one','render?signature=two'],true],
+  ['shared endpoint','ABC',['render?id=1','render?id=2','render?id=3'],false],
+  ['repeated original','AAB',['1.png','1.png','2.png'],false],
+  ['repeated followed by a distinct file','AAB',['1.png','1.png','1.png'],true]
+])test('InfoQ compares file identities before save, '+name,async t=>{
+  const sample=strippedInfo(t,{count:inputs.length,inputs,uploads})
+  const result=await sample.run()
+  if(conflict){
+    assert.match(result.error||'',/配图指向同一地址.*核对草稿箱/)
+    assert.doesNotMatch(result.error,/https:|base64|signature/)
+  }else assert.equal(result.ok,true,result.error)
+  assert.equal(sample.files.length,inputs==='AAB'&&conflict?2:inputs.length)
+  assert.equal(sample.saves(),conflict?0:1)
+})
+
+test('InfoQ waits out a shared upload placeholder without pasting either file twice',async t=>{
+  const sample=strippedInfo(t,{count:2,inputs:'AB'})
+  const {editor}=sample,w=editor.ownerDocument.defaultView
+  const paste=editor.onpaste
+  editor.onpaste=event=>{
+    paste(event)
+    if(sample.files.length!==2)return
+    const image=editor.querySelector('img'),start=w.Date.now(),tick=w.setTimeout
+    w.setTimeout=(fn,ms)=>tick(()=>{
+      if(w.Date.now()-start>=3500){
+        image.src='https://example.org/first.png'
+        w.setTimeout=tick
+      }
+      fn()
+    },ms)
+  }
+  const result=await sample.run()
+  assert.equal(result.ok,true,result.error)
+  assert.equal(sample.files.length,2)
+  assert.equal(sample.saves(),1)
+})
+
+test('InfoQ does not offer or start repair with a duplicated suffix of distinct files',async t=>{
+  const sample=strippedInfo(t,{count:3,inputs:'ABC'})
+  sample.loadDraft()
+  const doc=sample.editor.ownerDocument
+  for(const p of [...sample.editor.querySelectorAll('p:empty')].slice(-2)){
+    const image=doc.createElement('img')
+    image.src='https://example.org/duplicate.png'
+    Object.defineProperties(image,{complete:{value:true},naturalWidth:{value:500},naturalHeight:{value:320}})
+    p.append(image)
+  }
+  const checked=await sample.verify()
+  assert.match(checked.error||'',/第 2、3 张配图指向同一地址/)
+  assert.equal(checked.suffixProof,undefined)
+  assert.match((await sample.repair({suffix:2})).error||'',/第 2、3 张配图指向同一地址/)
+  assert.equal(sample.files.length,0)
+  assert.equal(sample.saves(),0)
+})
 
 test('InfoQ waits for an already hosted HTTPS image to finish loading without a second paste',async t=>{
   const sample=strippedInfo(t,{change:'slow-https',count:1})
@@ -886,7 +1042,7 @@ test('InfoQ rechecks the DOM and native carets after selectionchange without rep
 })
 
 test('InfoQ checks previously uploaded photos after a node remount at the same text offset',async t=>{
-  for(const order of ['correct','reversed','duplicate','replaced']){
+  for(const order of ['correct','reversed','duplicate','repeated original','replaced']){
     const {editor,call,files,saves}=strippedInfo(t,{count:2})
     const body='<p>上</p><p><img src="data:image/png;base64,QQ=="><img src="data:image/png;base64,Qg=="></p><p>下</p>'
     editor.onpaste=e=>{
@@ -898,18 +1054,19 @@ test('InfoQ checks previously uploaded photos after a node remount at the same t
       if(order==='replaced'&&names.length===2)names[1]='alien.png'
       editor.children[1].replaceChildren(...names.map(name=>{
         const img=editor.ownerDocument.createElement('img')
-        img.src='https://example.org/'+(order==='duplicate'?'same.png':name)
+        img.src='https://example.org/'+(order==='duplicate'||order==='repeated original'?'same.png':name)
         Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:800},naturalHeight:{value:400}})
         return img
       }))
     }
-    const result=await call(editRich,'infoq','write',title,body,{url})
+    const source=order==='repeated original'?body.replace('Qg==','QQ=='):body
+    const result=await call(editRich,'infoq','write',title,source,{url})
     assert.deepEqual(files,['article-2.png','article-1.png'])
-    if(order==='correct'||order==='duplicate'){
+    if(order==='correct'||order==='repeated original'){
       assert.equal(result.ok,true,result.error)
       assert.equal(saves(),1)
     }else{
-      assert.match(result.error,/图片顺序|已上传图片/)
+      assert.match(result.error,order==='duplicate'?/配图指向同一地址/:/图片顺序|已上传图片/)
       assert.equal(saves(),0)
     }
   }
@@ -1794,10 +1951,14 @@ test('XHS stops on partial upload and resumes only the missing files of an uncha
   w.HTMLElement.prototype.scrollIntoView=()=>{}
   Object.defineProperty(w.crypto,'subtle',{value:crypto.subtle})
   let decodedFiles=0
-  w.fetch=async u=>{
-    if(u!==src)return Response.json({data:{userId:'author'}})
+  w.Uint8Array.fromBase64=encoded=>{
+    assert.equal(encoded,'QQ==')
     decodedFiles++
-    return new Response(new Blob(['A'],{type:'image/png'}))
+    return Uint8Array.from(Buffer.from(encoded,'base64'))
+  }
+  w.fetch=async u=>{
+    assert.notEqual(u,src,'local files must work without data URL requests')
+    return Response.json({data:{userId:'author'}})
   }
   w.DataTransfer=class{
     items=[]

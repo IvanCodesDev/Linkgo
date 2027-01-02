@@ -61,6 +61,20 @@ test('InfoQ / plain blob previews without lazy attributes wait for their own vie
   assert.deepEqual(visits,['/draftbox',draft,draft])
 })
 
+test('InfoQ / a hidden data URL preview waits for its own viewport without pasting twice',async t=>{
+  const {deliver,pictures,events,visits,assertHealthy}=await writer(t,{viewportSlots:[1],dataPreviewSlot:1,bundled:true})
+  const html='<p>开头</p>'+photo(0)+'<p>甲</p>'+photo(1)+photo(2)+'<p>结尾</p>'
+  const result=await deliver(article(html,pictures.slice(0,3)),45000)
+  assertHealthy()
+  assert.equal(result.url,origin+draft,JSON.stringify({result,visits}))
+  assert.deepEqual(events.filter(e=>'visited' in e).map(e=>e.visited),[1])
+  assert.deepEqual(events.filter(e=>'upload' in e).map(e=>e.upload),[2,1,0])
+  assert.equal(events.filter(e=>e.saved).length,1)
+  assert.match(events.at(-1).opened,/开头.*image-0\.png.*甲.*image-1\.png.*image-2\.png.*结尾/s)
+  assert.doesNotMatch(events.at(-1).opened,/data:image|blob:/)
+  assert.deepEqual(visits,['/draftbox',draft,draft])
+})
+
 for(const location of ['local','CSDN'])
 test('InfoQ / a single BMP cannot switch a mixed manuscript to inline data URLs: '+location,async t=>{
   // Real 24-bit bitmap, 129 pixels wide like the second test photo.

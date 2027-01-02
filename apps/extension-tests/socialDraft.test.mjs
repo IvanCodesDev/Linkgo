@@ -3,10 +3,10 @@ import test from 'node:test'
 import {socialDraft} from '../extension/socialDraft.js'
 
 const zhihuUrl='https://zhuanlan.zhihu.com/p/34567/edit'
-function zhihuWriter(t,store={}){
+function zhihuWriter(t,store={},timer=fn=>queueMicrotask(fn)){
   const opened=[],modes=[],tabs=new Map()
   let redirect,writeError,receipt=zhihuUrl
-  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  t.mock.method(globalThis,'setTimeout',timer)
   globalThis.chrome={
     tabs:{
       query:async()=>[],
@@ -35,6 +35,99 @@ function zhihuWriter(t,store={}){
   const article={platform:'zhihu',taskId:'zhihu-photo',integrityVersion:1,title:'图文',html:'<p>原稿</p><img src="marker">',
     images:[{marker:'marker',source:'data:image/png;base64,AA=='}]}
   return {article,store,opened,modes,tabs,redirect:url=>{redirect=url},fail:message=>{writeError=message},receipt:url=>{receipt=url}}
+}
+
+const png='data:image/png;base64,AA=='
+const second='data:image/png;base64,AQ=='
+const pictures=[{marker:'aa',source:png},{marker:'bb',source:second}]
+const tag='<img src="aa">'
+for(const platform of ['infoq','zhihu']){
+  function scenario(t){
+    const writer=zhihuWriter(t,{},(fn,ms)=>{if(ms<2000)queueMicrotask(fn)})
+    const script=chrome.scripting.executeScript
+    const writes=[]
+    chrome.scripting.executeScript=async options=>{
+      const {func,args,target}=options
+      if(func.name==='enterInfoq'){
+        writer.tabs.set(target.tabId,'https://xie.infoq.cn/draft/442')
+        return [{result:{ok:true}}]
+      }
+      if(func.name==='prepareToutiaoHtml')return [{result:writer.transform(args[0])}]
+      if(func.name==='editRich'&&['write','repair'].includes(args[1]))writes.push(args)
+      if(platform==='infoq')return [{result:{ok:true}}]
+      return script(options)
+    }
+    writer.transform=text=>text
+    const send=(html,images,extra={})=>socialDraft({...writer.article,platform,html,images,...extra},()=>{})
+    return Object.assign(writer,{send,writes})
+  }
+  for(const [mode,html,images] of [
+    ['missing',tag,[]],
+    ['orphan',tag+'<p>bb</p>',pictures],
+    ['comment',tag+'<!-- <img src="bb"> -->',pictures],
+    ['duplicate markers',tag,[pictures[0],{...pictures[1],marker:'aa'}]],
+    ['duplicate attributes','<img src="aa" src="bb">',pictures],
+    ['nested attributes',"<p title=' src=\"bb\"'>aa</p>"+tag,pictures],
+    ['unused image',tag,pictures],
+    ['empty source','<img src="">',[]]
+  ])test(platform+' do not paste '+mode,async t=>{
+    const ctx=scenario(t)
+    await assert.rejects(ctx.send(html,images),/图|标记/)
+    assert.deepEqual(ctx.opened,[])
+    assert.deepEqual(ctx.writes,[])
+  })
+  for(const [mode,html] of [
+    ['normal',tag],
+    ['comment','<!-- '+tag+' -->'+tag],
+    ['single quote',"<img src='aa'>"],
+    ['unquoted','<img src=aa>'],
+    ['uppercase','<IMG SRC="aa">'],
+    ['space around src','<img src = "aa">'],
+    ['nested attribute',"<p title=' src=\"aa\"'>aa</p>"+tag],
+    ['other element','<p src="aa">aa</p>'+tag],
+  ])test(platform+' attach only to real image in '+mode,async t=>{
+    const ctx=scenario(t)
+    assert.ok((await ctx.send(html,[pictures[0]])).url)
+    assert.equal(ctx.writes.length,1)
+    const args=ctx.writes[0]
+    assert.equal(args[3],html.replace(/(<img )src\s*=\s*(?:["']?aa["']?)>$/i,'$1src="'+png+'">'))
+    assert.equal(args[5],undefined)
+  })
+  test(platform+' groups exclude quoted markers in HTML',async t=>{
+    const ctx=scenario(t)
+    const html="<p title=' src=\"aa\"'>aa</p>"+tag+'<img src="bb">'
+    assert.ok((await ctx.send(html,pictures)).url)
+    assert.deepEqual(ctx.writes[0][4]?.fileGroups,[0,1])
+  })
+  if(platform==='infoq'){
+    for(const legacy of [false,true])test('InfoQ repairs only missing slots and skips the saved tail, legacy='+legacy,async t=>{
+      const ctx=scenario(t)
+      ctx.store['editor:infoq:zhihu-photo']='https://xie.infoq.cn/draft/442'
+      const html=tag+'<p>说明</p><img src="bb">'+tag
+      const before='<img src="aa"><p>说明</p><img><img>'
+      ctx.transform=()=>before
+      const files=legacy?[pictures[0],{marker:'bb',source:'expired'}]:[pictures[0]]
+      const result=await ctx.send(html,files,{repair:true,imagesOnly:true,suffix:2})
+      assert.ok(result.url)
+      assert.equal(ctx.writes.length,1)
+      assert.equal(ctx.writes[0][3],before.replace('aa',png))
+      assert.equal(ctx.writes[0][5],undefined)
+    })
+    test('InfoQ refuses a changed picture sequence during heading conversion',async t=>{
+      const ctx=scenario(t)
+      const other='<img src="bb">'
+      ctx.transform=()=>other+tag
+      await assert.rejects(ctx.send(tag+other,pictures),/配图位置/)
+      assert.deepEqual(ctx.writes,[])
+    })
+  }else{
+    test('Zhihu does not fetch a standalone native cover mentioned only as text',async t=>{
+      const ctx=scenario(t)
+      const files=[pictures[0],{marker:'bb',source:'expired'}]
+      assert.ok((await ctx.send(tag+'<p>bb</p>',files,{cover:'bb'})).url)
+      assert.equal(ctx.writes[0][3],'<img src="'+png+'"><p>bb</p>')
+    })
+  }
 }
 
 test('Zhihu rechecks the original editor after a partial paste without a new write or local images',async t=>{
@@ -72,6 +165,46 @@ test('Zhihu rechecks the original editor after a partial paste without a new wri
   assert.deepEqual(modes,['write','verify'])
   assert.equal(tabs.size,0)
 })
+
+for(const stage of ['pasted','assigned','detached','no order','normal']){
+  test('Zhihu binds file equality to the actual private draft on '+stage,async t=>{
+    const {article,store,tabs,redirect,fail}=zhihuWriter(t)
+    const receipt='zhihu-order:'+article.taskId
+    const order='a'.repeat(64)+'.'+'b'.repeat(64)+'.0,1,2'
+    const calls=[]
+    article.images=['A','A','B'].map((key,i)=>({marker:'input-'+i,source:'data:image/png;base64,'+btoa(key)}))
+    article.html='<p>正文</p>'+article.images.map(img=>'<img src="'+img.marker+'">').join('')
+    const execute=chrome.scripting.executeScript
+    if(stage==='assigned')redirect(zhihuUrl)
+    if(stage==='pasted'||stage==='assigned')fail('第 1、3 张配图指向同一地址，请核对草稿箱')
+    chrome.scripting.executeScript=async options=>{
+      const {args,func,target}=options
+      if(func.name!=='editRich')return execute(options)
+      calls.push(args[1])
+      if(args[1]==='write'){
+        if(stage==='detached'){
+          tabs.set(target.tabId,zhihuUrl)
+          throw Error('Frame was removed')
+        }
+        if(stage==='normal')return [{result:{ok:true,photoOrder:order}}]
+      }else{
+        assert.deepEqual(args[4].fileGroups,[0,0,2])
+        assert.equal(args[4].photoOrder,stage==='normal'?order:undefined)
+      }
+      return execute(options)
+    }
+    const send=()=>socialDraft(article,()=>{})
+    if(stage==='pasted'||stage==='assigned')await assert.rejects(send(),/配图指向同一地址/)
+    else assert.equal((await send()).url,zhihuUrl)
+    assert.equal(store[receipt]?.url,zhihuUrl)
+    assert.deepEqual(store[receipt].fileGroups,[0,0,2])
+    assert.doesNotMatch(JSON.stringify(store[receipt]),/data:image|base64|input-/)
+    assert.equal((await socialDraft({...article,images:[],verifyOnly:true},()=>{})).url,zhihuUrl)
+    assert.equal(calls.filter(mode=>mode==='write').length,1)
+    assert.equal(calls.at(-1),'verify')
+    assert.equal(tabs.size,0)
+  })
+}
 
 test('Zhihu never records an unrelated origin as a recoverable editor after paste',async t=>{
   const writer=zhihuWriter(t)
@@ -248,6 +381,44 @@ test('InfoQ reports slow readback and retries the same URL without repeating the
   assert.ok(labels.includes('载入正文图片 1/1'))
   assert.ok(labels.includes('第 1 次核对 InfoQ 草稿，已载入配图 1/1'))
   assert.ok(labels.includes('重开并核对 InfoQ 草稿（2/3）'))
+  assert.equal(tabs.size,0)
+})
+
+test('InfoQ preserves only file equality across a lost response, suffix repair and a file-free restart',async t=>{
+  const url='https://xie.infoq.cn/draft/778',key='infoq-order:grouped'
+  const tabs=new Map(),store={},calls=[]
+  let id=0
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{if(ms<2000)queueMicrotask(fn)})
+  const proof={count:1,digest:'f'.repeat(64)}
+  const order='a'.repeat(64)+'.'+'b'.repeat(64)+'.0,0,2'
+  globalThis.chrome={
+    tabs:{create:async opts=>{tabs.set(++id,opts.url);return {id}},get:async i=>({url:tabs.get(i)}),remove:async i=>tabs.delete(i)},
+    storage:{local:{get:async()=>store,set:async patch=>Object.assign(store,structuredClone(patch))}},
+    scripting:{executeScript:async({func,args,target})=>{
+      if(func.name==='enterInfoq'){tabs.set(target.tabId,url);return [{result:{ok:true}}]}
+      if(func.name==='prepareToutiaoHtml')return [{result:args[0]}]
+      assert.equal(func.name,'editRich')
+      calls.push(args[1])
+      assert.deepEqual(store[key]?.fileGroups,[0,0,2])
+      assert.doesNotMatch(JSON.stringify(store),/base64|picture-|data:image/)
+      if(args[1]==='write')throw Error('Frame with ID 0 was removed.')
+      assert.deepEqual(args[4].fileGroups,[0,0,2])
+      if(calls.length===2)return [{result:{error:'重开草稿后已确认尾部配图（1/3），请核对草稿箱',suffixProof:proof}}]
+      if(args[1]==='repair'){
+        assert.deepEqual(args[4].suffixProof,proof)
+        return [{result:{ok:true,photoOrder:order}}]
+      }
+      assert.equal(args[4].photoOrder,order)
+      return [{result:{ok:true}}]
+    }}
+  }
+  t.after(()=>delete globalThis.chrome)
+  const images=['A','A','B'].map((s,i)=>({marker:'picture-'+i,source:'data:image/png;base64,'+btoa(s)}))
+  const html=images.map(img=>'<p>图</p><img src="'+img.marker+'">').join('')
+  const article={platform:'infoq',taskId:'grouped',title:'三张图',html,images}
+  assert.deepEqual(await socialDraft(article,()=>{}),{url})
+  assert.deepEqual(await socialDraft({...article,verifyOnly:true,images:[]},()=>{}),{url})
+  assert.deepEqual(calls,['write','verify','repair','verify','verify'])
   assert.equal(tabs.size,0)
 })
 

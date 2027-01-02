@@ -54,6 +54,18 @@ function imageForm(t){
   return state
 }
 
+test('Huawei Cloud can paste a local image when the page cannot read a data URL',async t=>{
+  const s=imageForm(t)
+  s.accept='.jpg'
+  t.mock.method(globalThis,'fetch',async()=>{throw TypeError('Page cannot fetch inline photos')})
+  const result=await s.upload('photo')
+  assert.equal(result.image,'https://example.com/photo.png')
+  assert.deepEqual(s.pastes,['photo.png'])
+  s.accept='.png'
+  assert.equal((await s.upload('cover',{cover:true})).image,'https://example.com/cover.png')
+  assert.deepEqual(s.picks,['cover.png'])
+})
+
 test('Huawei Cloud waits for the actual empty form and refuses content restored during cold start',async t=>{
   const s=imageForm(t)
   const read=document.querySelector

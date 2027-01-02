@@ -46,7 +46,8 @@ function mount(){
     editorProps:{handlePaste(view,event){
       const file=event.clipboardData?.files?.[0]
       if(!file)return false
-      const src=URL.createObjectURL(file)
+      const inlinePreview=window.options.dataPreviewSlot!==undefined&&file.name==='article-'+(window.options.dataPreviewSlot+1)+'.png'
+      const src=inlinePreview?'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=':URL.createObjectURL(file)
       const lazy=file.name==='article-'+(window.options.lazySlot+1)+'.png'
       const preview=view.state.schema.nodes.image.create({src,...(lazy?{'data-original':location.origin+'/pending.png'}:{})})
       view.dispatch(view.state.tr.replaceSelectionWith(preview))
@@ -57,10 +58,15 @@ function mount(){
         function finish(){
           view.state.doc.descendants((node,pos)=>{
             if(node.attrs.src!==src)return
-            view.dispatch(view.state.tr.setNodeMarkup(pos,undefined,{src:location.origin+'/image-'+index+'.png'}))
-            URL.revokeObjectURL(src)
+            const uploaded=window.options.aliasUpload===index?0:index
+            view.dispatch(view.state.tr.setNodeMarkup(pos,undefined,{src:location.origin+'/image-'+uploaded+'.png'}))
+            if(!inlinePreview)URL.revokeObjectURL(src)
           })
           log({replaced:index,hidden:document.hidden})
+          if(window.options.aliasUpload!==undefined){
+            // The editor autosaves before the explicit save action.
+            localStorage.setItem('saved',JSON.stringify({title:title.value,body:editor.getHTML()}))
+          }
           if((!saved&&window.options.interruptAt===index)||window.options.interruptSlots?.includes(index)){
             const article={title:title.value,body:editor.getHTML()}
             localStorage.setItem('saved',JSON.stringify(article))
@@ -96,6 +102,8 @@ function mount(){
       // pair still has exactly the same text offsets and image count.
       let i=0
       draft.body=draft.body.replace(/\/image-(\d+)\.png/g,(_,n)=>{
+        if(window.options.rewrite==='collapse')return '/image-0.png?ticket=shared'
+        if(window.options.rewrite==='partialCollapse'&&n==='1')return '/image-0.png?ticket=fresh1'
         const index=window.options.rewrite==='swap'?1-Number(n):Number(n)
         return '/image-'+index+'.png?ticket=fresh'+(++i)
       })

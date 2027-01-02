@@ -423,7 +423,8 @@ function TaskDetails({id,editCopy}:{id:string,editCopy:(article:Draft)=>void}){
       const infoqImages=id==='infoq'&&(/图片数量不符（0\/[1-9]\d*）/.test(message)||
         /^重开草稿后已确认尾部配图（[1-9]\d*\/[1-9]\d*），请核对草稿箱$/.test(message))
       const aliyunConflict=id==='aliyun'&&aliyunConflictEditor(message)
-      const checkOnly=!!aliyunConflict||id==='infoq'&&/编辑页已有其他内容|标题和图片同时缺失|原稿标题、代码或段落位置已变化|配图顺序与保存前不符|相邻图片顺序不符|列表项或引用段不符|与原列表或引用位置不符/.test(message)||
+      const savedPhotoConflict=(id==='infoq'||id==='zhihu')&&/配图顺序与保存前不符|配图均?指向同一地址/.test(message)
+      const checkOnly=!!aliyunConflict||savedPhotoConflict||id==='infoq'&&/编辑页已有其他内容|标题和图片同时缺失|原稿标题、代码或段落位置已变化|相邻图片顺序不符|列表项或引用段不符|与原列表或引用位置不符/.test(message)||
         (id==='douyin'||id==='x')&&/标题层级、换行、缩进或链接不符|原稿内容或图片位置有变化|原稿排版或链接有变化/.test(message)
       const repair=(id==='x'||id==='douyin')&&failureKind(message)==='unconfirmed'?'继续填写原稿':
         infoqImages?'补齐原稿配图':

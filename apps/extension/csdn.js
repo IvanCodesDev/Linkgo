@@ -1,9 +1,19 @@
 import {withUploadTab} from './draftTabs.js'
-import {imageData,insertMarkdownImage} from './imageData.js'
-import {articleImageBatch,imageDigest} from './uploadCache.js'
+import {articlePicturePlan,imageData} from './imageData.js'
+import {articleImageBatch,imageDigest,temporaryMediaLink,uploadCache,verifyDraftAccount} from './uploadCache.js'
 
 const editor='https://editor.csdn.net/md/'
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
+
+// A link copied from the same CDN can still be a signed preview. Only use
+// durable links in a new draft. Preserve public image transformations.
+function durableCsdnImage(source){
+  if(typeof source!=='string'||!/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(source))return false
+  try{
+    const url=new URL(source)
+    return url.pathname!=='/'&&!url.hash&&!temporaryMediaLink(url)
+  }catch{return false}
+}
 
 // Run inside the site's editor. Use its own request client for a new draft,
 // never clear the restored document, switch files or reuse its article ID.
@@ -17,7 +27,7 @@ export async function csdnEditor(action,payload){
     const profiles=new Set()
     for(const link of globalThis.document?.querySelectorAll?.('#csdn-toolbar .toolbar-btn-user a[href],.article-bar__user a[href]')||[]){
       const user=link.href?.match(/^https:\/\/blog\.csdn\.net\/([\w-]{1,80})\/?(?:[?#].*)?$/i)?.[1]
-      if(user)profiles.add(user.toLowerCase())
+      if(user&&!/^(?:0+|null|undefined|false|anonymous)$/i.test(user))profiles.add(user.toLowerCase())
     }
     return profiles.size===1?[...profiles][0]:undefined
   }
@@ -28,24 +38,36 @@ export async function csdnEditor(action,payload){
     if(typeof headers?.get==='function')return headers.get(name)!=null
     return Object.keys(headers||{}).some(key=>key.toLowerCase()===name)
   }
-  const backoff=res=>[429,'429'].includes(res?.status)||header(res,'retry-after')
-  const complete=res=>res?.ok!==false&&!backoff(res)&&!header(res,'content-range')&&
+  const limited=reply=>[reply?.status,reply?.statusCode,reply?.code,reply?.errCode,reply?.errorCode]
+    .some(code=>code===429||code==='429')
+  const backoff=res=>limited(res)||limited(res?.body)||header(res,'retry-after')
+  const cleanEnvelope=reply=>reply&&reply.ok!==false&&reply.success!==false&&reply.redirected!==true&&
+    [undefined,0,'0',200,'200',201,'201'].includes(reply.statusCode)&&
+    [reply.errCode,reply.errorCode].every(code=>code==null||code===0||code==='0')
+  const complete=res=>cleanEnvelope(res)&&!backoff(res)&&!header(res,'content-range')&&
     [undefined,200,'200',201,'201'].includes(res?.status)
-  const valid=body=>body&&body.success!==false&&[undefined,200,'200',0,'0'].includes(body.code)
+  const valid=body=>cleanEnvelope(body)&&[undefined,200,'200',0,'0'].includes(body.code)
   const articleId=data=>{
     const precise=value=>(typeof value==='string'||Number.isSafeInteger(value))&&/^[1-9]\d{0,24}$/.test(value)
     const ids=[data?.id,data?.article_id].filter(value=>value!=null)
     return ids.length&&ids.every(value=>precise(value)&&String(value)===String(ids[0]))?String(ids[0]):''
   }
   try{
-    if(payload?.account&&author()!==payload.account)return {error:'CSDN 账号已切换或无法确认，已停止写入'}
+    if(payload?.account&&author()!==payload.account)return {error:action==='verify'?
+      'CSDN 账号已切换或无法确认，请在原账号核对草稿箱':'CSDN 账号已切换或无法确认，已停止写入'}
     if(action==='upload'){
       const data=payload.data
-      if(!data.startsWith('data:image/'))return {error:'CSDN 图片格式无效'}
-      const blob=await (await fetch(data)).blob()
+      // This function is serialized into the page, whose CSP can reject
+      // fetch(data:). The worker already supplied the complete file.
+      const format=/^data:(image\/[\w.+-]+)(?:;[^;,]+)*;base64,/i.exec(data)
+      if(!format||data.length===format[0].length)return {error:'CSDN 图片格式无效'}
+      const raw=atob(data.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      const blob=new Blob([bytes],{type:format[1]})
       const ext=blob.type==='image/jpeg'?'jpg':blob.type.split('/')[1]
       const file=new File([blob],'linkgo-'+payload.index+'.'+ext,{type:blob.type})
       const [response]=await window.csdn.upload.uploadImg({appName:'direct_blog',file,imageTemplate:''})
+      if(payload.account&&author()!==payload.account)return {error:'CSDN 上传期间账号已切换，已停止写入'}
       const src=response?.data?.data?.imageUrl
       if(!complete(response)||!valid(response?.data)||typeof src!=='string'||!/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(src))
         return {error:'CSDN 未确认第 '+payload.index+' 张图片上传'}
@@ -65,12 +87,14 @@ export async function csdnEditor(action,payload){
       const input=document.querySelector('input.article-bar__title,input[placeholder*="文章标题"]')
       if(!input||payload.upload&&!window.csdn?.upload?.uploadImg)return {error:'CSDN 写作服务未就绪'}
       if(input.maxLength>0&&payload.title.length>input.maxLength)return {error:'标题超过 CSDN 长度限制'}
-      const account=payload.upload&&author()
+      // Text-only and already hosted pictures can skip the uploader, but
+      // must still use the author we saw when this editor became ready.
+      const account=author()
       return account?{ready:true,account}:{ready:true}
     }
     if(action==='verify'&&/^[1-9]\d+$/.test(payload.id)){
       const res=await client.request({method:'GET',url:base+'editor/getArticle',withCredentials:true,params:{id:payload.id,model_type:''}})
-      if(backoff(res)||[429,'429'].includes(res?.body?.code))return {error:'CSDN 暂时限制读取，请稍后核对草稿箱'}
+      if(backoff(res))return {error:'CSDN 暂时限制读取，请稍后核对草稿箱'}
       if(!complete(res)||!valid(res?.body))return {error:'CSDN 写作服务未就绪'}
       const saved=res?.body?.data
       const clean=s=>String(s??'').replace(/\r\n?/g,'\n').trimEnd()
@@ -116,6 +140,12 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
   if(saved&&!/^[1-9]\d+$/.test(saved.id))throw Error('CSDN 原草稿编号无效，请核对草稿箱')
   if(saved?.bodyDigest!==undefined&&!/^[a-f0-9]{64}$/.test(saved.bodyDigest))
     throw Error('CSDN 原稿校验记录不完整，请核对草稿箱')
+  const render=saved?null:articlePicturePlan('CSDN',{html:html??'',markdown:markdown??'',images})
+  const embedded=saved?.bodyDigest?[]:saved?images.filter(({marker})=>markdown.includes(marker)||html?.includes(marker)):images
+  if(saved&&!saved.bodyDigest&&(!Array.isArray(saved.urls)||saved.urls.length!==embedded.length||
+    saved.urls.some(url=>typeof url!=='string'||!/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(url))))
+    throw Error('CSDN 原稿图片记录不完整，请核对草稿箱')
+  const needsUpload=!saved&&embedded.some(({source})=>!durableCsdnImage(source))
   return withUploadTab(editor,async(tab,transfers)=>{
     async function run(action,payload,timeout=25000){
       let timer
@@ -134,54 +164,75 @@ export async function csdnDraft({taskId,title,markdown,html,images=[],excerpt,ve
       }finally{clearTimeout(timer)}
     }
     report(35,'连接 CSDN 写作服务')
-    const embedded=saved?.bodyDigest?[]:images.filter(({marker})=>markdown.includes(marker)||html.includes(marker))
-    if(saved&&!saved.bodyDigest&&(!Array.isArray(saved.urls)||saved.urls.length!==embedded.length||
-      saved.urls.some(url=>typeof url!=='string'||!/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(url))))
-      throw Error('CSDN 原稿图片记录不完整，请核对草稿箱')
-    async function connect(next){
+    async function connect(next,expectAuthor=false){
       tab=next
       const until=Date.now()+24000
+      let missed=0
       for(let i=0;i<80&&Date.now()<until;i++){
         await sleep(300)
         const page=await chrome.tabs.get(tab.id)
         if(page.pendingUrl||!page.url||page.url==='about:blank')continue
         if(!page.url.startsWith('https://editor.csdn.net/'))throw new Error('请登录 CSDN')
-        try{return (await run('ready',{title,upload:!!embedded.length&&!saved},2500)).account}
+        try{
+          const {account}=await run('ready',{title,upload:needsUpload},2500)
+          // On a resumed task the toolbar can appear after the input.
+          if(expectAuthor&&!account&&++missed<6)continue
+          return account
+        }
         catch(error){if(error.message!=='CSDN 写作服务未就绪')throw error}
       }
       throw new Error('CSDN 写作服务未就绪')
     }
-    const account=await connect(tab)
-    const transfer=transfers(account,embedded.length,report,connect)
+    let account=await connect(tab)
+    if(!account)await verifyDraftAccount('csdn',taskId,async()=>{
+      account=await connect(tab,true)
+      return account
+    })
+    // A draft ID is read-only. Never bind an old receipt to the current
+    // profile or restore previously uploaded objects from a different user.
+    const cache=await uploadCache('csdn',taskId,account,!!saved,{deferWrites:true})
+    const transfer=transfers(account,embedded.length,report,next=>connect(next,true))
     const assets=articleImageBatch('CSDN ',embedded.length)
+    const urls=new Map()
+    let temporaryPosition
     for(const [i,{marker,source}] of embedded.entries()){
       report(40+Math.floor(40*i/embedded.length),'处理图片 '+(i+1)+'/'+embedded.length)
       let url=saved?.urls?.[i]
-      if(!url&&/^https:\/\/(?:[\w-]+\.)+csdnimg\.cn\//i.test(source))url=source
+      if(!url&&durableCsdnImage(source))url=source
       if(!url){
         const data=await imageData(source)
         const digest=await imageDigest(data)
-        const asset=assets.get(digest)??await transfer(i,()=>run('upload',{index:i+1,data,...(account?{account}:{})}))
-        assets.record(digest,asset,i+1)
+        const asset=assets.get(digest)??await cache.use(data,
+          ()=>transfer(i,()=>run('upload',{index:i+1,data,...(account?{account}:{})})),
+          'body',()=>report(40+Math.floor(40*i/embedded.length),'复用已上传图片 '+(i+1)+'/'+embedded.length),digest)
+        try{assets.record(digest,asset,i+1)}
+        catch(error){await cache.clear();throw error}
+        if(!durableCsdnImage(asset.url)){
+          temporaryPosition??=i+1
+          await cache.clear()
+        }else await cache.flush()
         url=asset.url
       }
       // Old receipts predate Markdown escaping. Reconstruct their exact
       // submitted body when verifying, without changing the HTML or URL.
-      markdown=saved?markdown.replaceAll(marker,()=>url):insertMarkdownImage(markdown,marker,url)
-      html=html.replaceAll(marker,()=>url.replaceAll('&','&amp;').replaceAll('"','&quot;'))
+      if(saved)markdown=markdown.replaceAll(marker,()=>url)
+      else urls.set(marker,url)
     }
+    if(render)({html,markdown}=render(urls))
     markdown=(markdown||'').replace(/\r\n?/g,'\n')
     const digest=saved?.bodyDigest||await imageDigest(JSON.stringify([title,markdown.trimEnd()]))
     assets.assertFresh()
+    if(temporaryPosition)throw Error('CSDN 第 '+temporaryPosition+'/'+embedded.length+' 张图片未获得长期可用的地址，已停止写入')
     if(!saved)report(85,'保存 CSDN 草稿')
     const {id}=saved||await run('save',{title,markdown,html,excerpt,...(account?{account}:{})})
     if(!/^[1-9]\d+$/.test(id))throw Error('CSDN 未确认保存，请核对草稿箱')
     if(checkpoint)await checkpoint(id,undefined,digest)
     else if(!saved)await chrome.storage.local.set({[key]:{id,bodyDigest:digest}})
+    if(!saved)await cache.clear().catch(()=>{})
     report(96,'核对 CSDN 草稿')
     for(let i=0;i<6;i++){
       await sleep(600)
-      const proof={id,title,bodyDigest:digest,excerpt}
+      const proof={id,title,bodyDigest:digest,excerpt,...(account?{account}:{})}
       // The editor client can briefly disappear while the tab reloads.
       // Spend the existing read budget on the pinned ID, never replay save.
       let check

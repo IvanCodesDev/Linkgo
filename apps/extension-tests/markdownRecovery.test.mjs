@@ -115,6 +115,93 @@ for(const blocked of ['save','verify']){
   })
 }
 
+const pictureA='linkgoasset'+'a'.repeat(32),pictureB='linkgoasset'+'b'.repeat(32)
+const img=key=>'<img src="'+key+'">'
+const md=key=>'![配图]('+key+')'
+const photo=marker=>({marker,source:'https://i-blog.csdnimg.cn/'+marker+'.png'})
+for(const [mode,keys,html,markdown] of [
+  ['duplicate',[pictureA,pictureA],img(pictureA),md(pictureA)],
+  ['missing',[pictureA],img(pictureA)+img(pictureB),md(pictureA)+md(pictureB)],
+  ['extra',[pictureA,pictureB],img(pictureA),md(pictureA)],
+  ['order',[pictureA,pictureB],img(pictureB)+img(pictureA),md(pictureA)+md(pictureB)],
+  ['multiplicity',[pictureA],img(pictureA),md(pictureA)+md(pictureA)],
+  ['unknown markdown image',[pictureA],img(pictureA),md(pictureA)+md(pictureB)],
+  ['unknown image without any files',[],'<p>图</p>',md(pictureA)],
+  ['empty marker',[''],img(''),md('')],
+  ['two sources',[pictureA],'<img src="'+pictureA+'" src="'+pictureA+'">',md(pictureA)],
+  ['link in place of image',[pictureA],img(pictureA),'[链接]('+pictureA+')'],
+  ['text in place of image',[pictureA],img(pictureA),pictureA],
+  ['html missing picture',[pictureA],'<p>'+pictureA+'</p>',md(pictureA)],
+  ['html comment',[pictureA],'<!--'+img(pictureA)+'-->',md(pictureA)],
+  ['no markdown image',[pictureA],img(pictureA),'正文']
+]){
+  test('CSDN checks image bindings before opening a writer / '+mode,async t=>{
+    const {opens}=fixture(t,(_,action)=>action==='ready'?{ready:true}:action==='save'?{id}:{verified:true})
+    await assert.rejects(csdnDraft({taskId:'bindings',title,images:keys.map(photo),markdown,html},()=>{}),/CSDN.*(图片|配图)/)
+    assert.deepEqual(opens,[])
+  })
+}
+
+test('CSDN fills only actual pictures in one pass, including Markdown with HTML table cells and a repeated file',async t=>{
+  const first={marker:'PIC1',source:'https://i-blog.csdnimg.cn/PIC10.png?a=1&b=2'}
+  const second=photo('PIC10')
+  const example='PIC10 PIC1 [原文](PIC1)'
+  const tag='<img data-src="PIC10" alt="PIC1 > PIC10" src="PIC1">'
+  const table='<table><tr><td>'+tag+'</td></tr></table>'
+  const payload={taskId:'one-pass',title,images:[first,second],html:'<p>'+example+'</p>'+table+img('PIC10')+img('PIC1'),
+    markdown:example+'\n\n'+table+'\n\n![外层 [说明]](<PIC10> "PIC1")\n\n'+md('PIC1')}
+  const encoded=first.source.replace('&','&amp;')
+  const saved=[]
+  fixture(t,(_,action,data)=>{
+    if(action==='ready')return {ready:true}
+    if(action==='save'){saved.push(data);return {id}}
+    return {verified:true}
+  })
+  await csdnDraft(payload,()=>{})
+  assert.equal(saved.length,1)
+  const filled=table.replace('src="PIC1"','src="'+encoded+'"')
+  assert.equal(saved[0].html,'<p>'+example+'</p>'+filled+img(second.source)+img(encoded))
+  assert.equal(saved[0].markdown,example+'\n\n'+filled+'\n\n![外层 [说明]](<'+second.source+'> "PIC1")\n\n'+md(first.source))
+})
+
+test('CSDN still accepts a Markdown-only article with a short marker',async t=>{
+  const file=photo('IMG1'),saved=[]
+  fixture(t,(_,action,data)=>{
+    if(action==='ready')return {ready:true}
+    if(action==='save'){saved.push(data);return {id}}
+    return {verified:true}
+  })
+  await csdnDraft({taskId:'only',title,markdown:md('IMG1'),html:'',images:[file]},()=>{})
+  assert.equal(saved[0].markdown,md(file.source))
+})
+
+test('CSDN pins a text-only task to the original author across a failed verification and a late toolbar',async t=>{
+  let owner='alice',ready=0,writes=0,reads=0,late=false
+  const {records}=fixture(t,(_,action,payload)=>{
+    if(action==='ready')return {ready:true,account:late&&++ready<3?undefined:owner}
+    if(action==='save'){writes++;return {id}}
+    reads++
+    assert.equal(payload.account,'alice')
+    return reads===1?{error:'CSDN 暂时限制读取，请稍后核对草稿箱'}:{verified:true}
+  })
+  const job={taskId:'recover-owner',title,markdown:body,html:'<p>正文</p>',images:[]}
+  await assert.rejects(csdnDraft(job,()=>{}),/限制读取/)
+  assert.equal(writes,1)
+  assert.equal(reads,1)
+  assert.doesNotMatch(JSON.stringify(records),/alice|原文/)
+  assert.match(records['linkgo:owner:v1:csdn:recover-owner']||'',/^[a-f0-9]{64}$/)
+  for(owner of ['bob',undefined]){
+    await assert.rejects(csdnDraft(job,()=>{}),/账号/)
+    assert.equal(reads,1)
+  }
+  owner='alice'
+  late=true
+  assert.deepEqual(await csdnDraft(job,()=>{}),{url:platforms[0][2]})
+  assert.equal(ready,3)
+  assert.equal(writes,1)
+  assert.equal(reads,2)
+})
+
 test('old CSDN image receipts can be checked without reading the original image files',async t=>{
   const url='https://i-blog.csdnimg.cn/direct/image.png?a=b&n=1'
   const payload={taskId:'compatibility',title,markdown:'![图](IMG1)\n![图](IMG2)',html:'',images:[
@@ -377,11 +464,30 @@ test('Huawei Cloud / preflight guards prevent partial uploads when source marker
   assert.deepEqual(opens,[])
 })
 
+test('Huawei Cloud / check real image slots before opening a tab but never require them on a read-only retry',async t=>{
+  const {opens}=fixture(t,(_,action,payload)=>{
+    assert.equal(action,'verify')
+    assert.equal(payload.id,id)
+    return {verified:true}
+  })
+  const one='linkgoasset'+'a'.repeat(32),two='linkgoasset'+'b'.repeat(32)
+  const markdown='![一]('+one+')\n\n![二]('+two+')'
+  const images=[{marker:one},{marker:two}]
+  const wrong={title,images,markdown,html:'<img src="'+two+'"><img src="'+one+'">'}
+  await assert.rejects(huaweiDraft({title,markdown,images:images.slice(0,1)},()=>{}),/第 2 张图片缺少唯一原图/)
+  await assert.rejects(huaweiDraft(wrong,()=>{}),/数量或顺序/)
+  await assert.rejects(huaweiDraft({title,images,markdown:'![一]('+one+')\n\n[链接]('+two+')'},()=>{}),/缺少图片位置/)
+  assert.deepEqual(opens,[])
+  const result=await huaweiDraft({...wrong,verifyOnly:true,receiptId:id,bodyDigest:sha([title,body,''])},()=>{})
+  assert.deepEqual(result,{url:platforms[1][2]})
+  assert.deepEqual(opens,[platforms[1][2]])
+})
+
 test('Huawei Cloud submits an escaped Markdown table with a separate unchanged cover URL',async t=>{
   const link='https://example.org/data.png?a=1|2&copy;=4'
   const dest='https://example.org/data.png?a=1%7C2&amp;copy;=4'
-  const markdown='| 图 | 甲 |\n| --- | --- |\n| ![图](PHOTO) | 0 |'
-  const expected=markdown.replace('PHOTO',dest)
+  const markdown='说明 PHOTO [参考](PHOTO)\n\n| 图 | 甲 |\n| --- | --- |\n| ![图](PHOTO) | 0 |'
+  const expected=markdown.replace('![图](PHOTO)','![图]('+dest+')')
   let received
   const source='data:image/png;base64,AA=='
   const fetchData=globalThis.fetch

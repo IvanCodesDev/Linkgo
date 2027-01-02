@@ -158,23 +158,32 @@ test('WeChat leaves the write pending on a partial response or a conflicting ID 
   const run=()=>wechatDraft({title,html:'<p>正文</p>',images:[]},()=>{},
     ()=>calls.push('sent'),()=>calls.push('rejected'),()=>calls.push('confirmed'))
   const good=state.data,denial={base_resp:{ret:200003}}
-  for(const [data,options] of [
+  const uncertain=[
     [good,{status:206}],[good,{headers:{'Content-Range':'bytes 10-15/100'}}],
     [good,{headers:{'Retry-After':'5'}}],[{...good,appmsgid:'224466'}],[{...good,success:false}],
+    [{...good,ok:false}],[{...good,success:'false'}],[{...good,errCode:[0]}],
+    [{...good,statusCode:429}],[{...good,status_code:'503'}],
+    [{...good,errCode:502}],[{...good,err_code:503}],[{...good,errcode:'429'}],
+    [{...good,errorCode:'401'}],[{...good,code:206}],[{...good,base_resp:{ret:0,ok:false}}],
+    [{...good,base_resp:{ret:0,statusCode:502}}],[{...denial,statusCode:503}],
+    [{...denial,errCode:429}],[{...denial,success:true}],
     [{...denial,appMsgId:mediaId}],[denial,{status:502}],[{base_resp:{ret:[200003]}}]
-  ]){
+  ]
+  for(const [data,options] of uncertain){
     Object.assign(state,{data,options})
     await assert.rejects(run(),/核对/)
     assert.deepEqual(calls.splice(0),['sent'])
   }
-  Object.assign(state,{data:denial,options:undefined})
-  await assert.rejects(run(),/重新登录/)
-  assert.deepEqual(calls.splice(0),['sent','rejected'])
-  state.data={...good,appmsgid:mediaId}
+  for(const data of [denial,{...denial,success:false,errCode:'200003'}]){
+    Object.assign(state,{data,options:undefined})
+    await assert.rejects(run(),/重新登录/)
+    assert.deepEqual(calls.splice(0),['sent','rejected'])
+  }
+  state.data={...good,appmsgid:mediaId,statusCode:201,errCode:'0',success:true}
   assert.deepEqual(await run(),{mediaId})
   assert.deepEqual(calls,['sent','confirmed'])
-  assert.equal(state.posts.length,10)
-  assert.equal(state.closed,10)
+  assert.equal(state.posts.length,uncertain.length+3)
+  assert.equal(state.closed,uncertain.length+3)
 })
 
 test('a blocked tab close cannot hide a WeChat receipt or allow a second submission after restart',async t=>{

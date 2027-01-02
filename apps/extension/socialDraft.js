@@ -1,7 +1,7 @@
 import {withDraftTab,whileVisible,pageDeadline} from './draftTabs.js'
 import {checkExcerpt,onEditorOpen,prepareExcerpt} from './draftExcerpt.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
-import {imageData,ImageReadInterrupted} from './imageData.js'
+import {articlePicturePlan,htmlPictureCount,htmlPictureSlots,imageData,ImageReadInterrupted} from './imageData.js'
 import {saveLongArticle} from './saveLongArticle.js'
 
 const infoq = 'https://xie.infoq.cn'
@@ -27,7 +27,13 @@ async function zhihuRecord(taskId){
   const row=await chrome.storage.local.get([key,legacy,orderKey])
   const url=row[key]||(/^[1-9]\d*$/.test(row[legacy])?zhihu+'/p/'+row[legacy]+'/edit':'')
   if(url&&!zhihuEditor.test(url))throw new Error('知乎原稿地址无效，请核对草稿箱')
-  return {url,order:url&&row[orderKey]?.url===url?row[orderKey].order:undefined}
+  return {url,photos:url&&row[orderKey]?.url===url?row[orderKey]:undefined}
+}
+
+function validFileGroups(groups,html){
+  return Array.isArray(groups)&&groups.filter(value=>value!==-1).length>1&&
+    groups.length===htmlPictureCount(html)&&groups.every((value,i)=>
+      Number.isSafeInteger(value)&&value>=-1&&value<=i&&(value===-1||groups[value]===value))
 }
 
 const csdnPicture=/^https:\/\/([\w-]+\.)*csdnimg\.cn\//i
@@ -67,21 +73,58 @@ async function prepareMixedLinks(images,uses,sources,report){
   }
 }
 
+// InfoQ inserts files from the end. The original still has all the markers,
+// but the prepared editor HTML has no src on the already confirmed suffix.
+// Neither a repeated image nor a legacy job carrying all files may replay it.
+function socialPicturePlan(article){
+  const {platform,html,images,cover}=article
+  const label=platform==='infoq'?'InfoQ ':platform==='zhihu'?'知乎':'小红书'
+  const saved=platform==='infoq'&&article.imagesOnly&&article.suffix
+  const changed=()=>Error(label+'配图位置已变化，请重新核对草稿箱')
+  const original=saved?Array.from(htmlPictureSlots(html)):null
+  let files=images
+  if(saved){
+    if(!Number.isSafeInteger(saved)||saved<1||saved>=original.length)throw changed()
+    const needed=new Set(original.slice(0,-saved).map(slot=>slot.key))
+    const tail=original.slice(-saved)
+    if(tail.some(slot=>slot.count!==1||!slot.key))throw changed()
+    const confirmed=new Set(tail.map(slot=>slot.key))
+    files=images.filter(({marker})=>needed.has(marker)||!confirmed.has(marker))
+  }
+  const bind=text=>{
+    let end=text.length
+    if(saved){
+      const slots=text===html?original:Array.from(htmlPictureSlots(text))
+      if(slots.length!==original.length||slots.slice(-saved).some(({count,key},i)=>
+        count>1||count===1&&key!==original[original.length-saved+i].key))throw changed()
+      end=slots.at(-saved).index
+    }
+    const render=articlePicturePlan(label,{html:text.slice(0,end),images:files,cover:platform==='infoq'?undefined:cover})
+    if(platform==='infoq'&&!saved&&cover&&!render.inBody(cover))throw changed()
+    return {render,tail:text.slice(end)}
+  }
+  const initial=bind(html)
+  const order=initial.render.order
+  return {order,fill(text,urls){
+    const {render,tail}=text===html?initial:bind(text)
+    if(render.order.length!==order.length||order.some((key,i)=>key!==render.order[i]))throw changed()
+    return render(urls).html+tail
+  }}
+}
+
 async function prepareImages(article,report,prepared) {
   // Readback compares structure and decodes the saved draft's images.
   // The source markers retain their positions even after local files expire.
   const info=article.platform==='infoq'
   const headingsOnly=info&&article.repair&&!article.imagesOnly&&!article.emptyOnly
   if(headingsOnly||article.verifyOnly&&!article.repair)return html=>html
+  const plan=socialPicturePlan(article)
   const uses=new Map()
-  if(info){
-    let position=0
-    for(const [,marker] of article.html.matchAll(/\ssrc="([^"]*)"/g)){
-      if(!uses.has(marker))uses.set(marker,[])
-      uses.get(marker).push(++position)
-    }
+  for(const [i,marker] of plan.order.entries()){
+    if(!uses.has(marker))uses.set(marker,[])
+    uses.get(marker).push(i+1)
   }
-  const embedded=article.images.filter(image=>info?uses.has(image.marker):article.html.includes(image.marker))
+  const embedded=article.images.filter(image=>uses.has(image.marker))
   const sources=new Map()
   if(info&&!article.imagesOnly)await prepareMixedLinks(embedded,uses,sources,report)
   for(const [i,image] of embedded.entries()){
@@ -110,16 +153,26 @@ async function prepareImages(article,report,prepared) {
   }
   // Keep the lightweight marked-up article through heading conversion and
   // readback. Only the original write needs to carry the actual image bytes.
-  return (html,shared)=>{
+  return (html,shared,fileGroups)=>{
     // A repeated screenshot crosses the scripting boundary once. Keep
     // its marker at each occurrence so separate slots still get files.
+    const urls=new Map(sources)
     if(shared)for(const [marker,src] of sources){
-      if(uses.get(marker)?.length>1&&src.startsWith('data:image/'))shared.set(marker,src)
+      if(uses.get(marker)?.length>1&&src.startsWith('data:image/')){
+        shared.set(marker,src)
+        urls.set(marker,marker)
+      }
     }
-    return html.replace(/(\s)src="([^"]*)"/g,(attr,space,marker)=>{
-      if(!sources.has(marker)||shared?.has(marker))return attr
-      return space+'src="'+sources.get(marker).replaceAll('&','&amp;').replaceAll('"','&quot;')+'"'
-    })
+    // Keep equivalence classes, not file data or expiring URLs. Two
+    // different markers may refer to the same original screenshot.
+    const first=new Map()
+    if(fileGroups&&sources.size>1)for(const marker of plan.order){
+      const src=sources.get(marker)
+      if(/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(src)&&!first.has(src))
+        first.set(src,fileGroups.length)
+      fileGroups.push(first.get(src)??-1)
+    }
+    return plan.fill(html,urls)
   }
 }
 
@@ -399,6 +452,17 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
     // exclude that exact UI string on a photo, never an authored caption.
     const captionHint=/^添加图片注释[，,]不超过140字[（(]可选[）)]$/
     const captionLabel=/^添加图片(?:说明|注释)[（(](?:选填|可选)[）)]$/
+    // This editor runs as a serialized function. Reconstruct FileReader
+    // bytes locally for both paste paths without a second data URL fetch.
+    function inlineBytes(src){
+      const encoded=src.slice(src.indexOf(',')+1)
+      try{
+        if(typeof Uint8Array.fromBase64==='function')return Uint8Array.fromBase64(encoded)
+        const raw=atob(encoded),bytes=new Uint8Array(raw.length)
+        for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j)
+        return bytes
+      }catch{/* Never include the source data in a delivery error. */}
+    }
     function photoCaption(img){
       const figure=img.closest('figure')||img.closest('[data-block=true]')
       const caption=figure?.querySelector('figcaption')||img.nextElementSibling
@@ -941,10 +1005,58 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
     // document. Keep the ordered src values only for this write session.
     const photoKey=images=>JSON.stringify(images.map(img=>img.src))
     // Two adjacent pictures can trade places without changing any text
-    // offsets. Keep only two digests tied to the original draft. Compare
+    // offsets. Keep two digests and indices of the original paths. Compare
     // order only when the same set of asset paths survived a fresh read.
     // CDN signatures, expiry parameters and the URLs never enter storage.
     const trackOrder=(isZhihu||info&&wantedId?.url)&&slots.length>1
+    const savedOrder=trackOrder&&wantedId?.photoOrder?.split('.')
+    const groups=savedOrder?.[2]?.split(',')
+    const originals=savedOrder?picturesIn(source).map(img=>img.getAttribute('src')):[]
+    // Two distinct uploads may return the same hosted asset.
+    // Detect this even before there is a saved photo order. A
+    // linked or unavailable original carries no evidence of file identity.
+    const files=trackOrder?(wantedId?.fileGroups?.length===slots.length?wantedId.fileGroups:
+      picturesIn(source).map(img=>filePhoto(img)?photoSource(img):-1)):[]
+    const knownFiles=files.length===slots.length&&files.filter(value=>value!==-1).length>1
+    const sameFile=(i,j)=>knownFiles&&files[i]!==-1&&files[i]===files[j]
+    // Ignore signature rotation but retain query fields that identify
+    // different files served from a shared endpoint.
+    function photoAddress(img){
+      const url=new URL(img.src)
+      if(isZhihu&&/^pic\d+\.zhimg\.com$/.test(url.hostname))url.hostname='pic.zhimg.com'
+      url.hash=''
+      for(const key of [...url.searchParams.keys()]){
+        if(/^(?:sign|signature|x-signature|expires|x-expires)$/i.test(key))url.searchParams.delete(key)
+      }
+      url.searchParams.sort()
+      return url.href
+    }
+    function photoConflict(images,offset=0){
+      if((!savedOrder&&!knownFiles)||images.length+offset!==slots.length||!images.every(remoteImage))return
+      const seen=new Map()
+      const uploaded=new Map()
+      let conflict
+      for(const [index,img] of images.entries()){
+        const i=index+offset
+        const key=photoAddress(img)
+        if(knownFiles&&files[i]!==-1){
+          const first=uploaded.get(key)
+          if(first===undefined)uploaded.set(key,i)
+          else if(!sameFile(first,i))return '第 '+(first+1)+'、'+(i+1)+' 张配图指向同一地址'
+        }
+        if(!savedOrder||offset)continue
+        const previous=seen.get(key)
+        if(previous===undefined)seen.set(key,i)
+        else if(groups?.length===images.length&&groups[previous]!==groups[i]&&!sameFile(previous,i)&&
+          !(originals[i]&&originals[i]===originals[previous]))
+          conflict??='第 '+(previous+1)+'、'+(i+1)+' 张配图指向同一地址'
+      }
+      // Legacy receipts prove only that at least two paths were distinct.
+      if(seen.size===1&&!(knownFiles&&files.every((_,i)=>sameFile(0,i)))&&
+        !(originals.length===slots.length&&originals[0]&&originals.every(s=>s===originals[0])))
+        return '原有的不同配图均指向同一地址'
+      return conflict
+    }
     const photoOrder=async images=>{
       if(!trackOrder||images.length!==slots.length||!globalThis.crypto?.subtle||typeof TextEncoder==='undefined')return
       const paths=images.map(img=>{
@@ -952,11 +1064,18 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
         if(isZhihu&&/^pic\d*\.zhimg\.com$/.test(url.hostname))return 'zhimg:'+url.pathname
         return url.origin+url.pathname
       })
-      if(new Set(paths).size<2)return
+      const positions=new Map()
+      const classes=paths.map((path,i)=>{
+        if(!positions.has(path))positions.set(path,i)
+        return positions.get(path)
+      })
+      if(positions.size<2)return
       // Zhihu can assign its URL after the paste. Its checkpoint is bound
       // to the final editor URL separately, never to the temporary /write.
       const digest=list=>fingerprint(JSON.stringify([isZhihu?'zhihu':wantedId.url,list]),false)
-      return (await Promise.all([digest([...paths].sort()),digest(paths)])).join('.')
+      const proof=await Promise.all([digest([...paths].sort()),digest(paths)])
+      if(paths.length>2)proof.push(classes.join(','))
+      return proof.join('.')
     }
     // Adjacent pictures have identical text offsets. A verified partial
     // draft therefore needs its own ordered proof before a later repair.
@@ -1057,6 +1176,7 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
         await pause(200)
       }
     }
+    let zhihuPasted=false
     const matches=async()=>{
       checkDraft()
       if((info||isZhihu)&&mode==='verify'&&(!visible(editor)||!visible(input)||!sameForm())){
@@ -1073,17 +1193,28 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
         if(!images.length)return true
         if(!images.every(zhihuPhoto)||!await decoded(editor))return false
         checkDraft()
-        if(!wantedId?.photoOrder)return sameContent()&&picturesIn(editor).every(img=>zhihuPhoto(img)&&confirmedPhoto(img))
       }
       if(!info&&!isZhihu)return picturesIn(editor).every(visibleImage)
       if(info&&(!picturesIn(editor).every(remoteImage)||!await decoded(editor)))return false
       if(info&&wantedId?.suffixProof)await checkSuffix()
+      if(wantedId?.photoOrder||knownFiles){
+        const images=picturesIn(editor)
+        const conflict=photoConflict(images)
+        if(conflict){
+          // The first native paste may briefly render a shared preview.
+          // Wait for its replacement, without another write or a new tab.
+          if(mode==='verify'||info&&mode==='write'||zhihuPasted)return false
+          throw Error(conflict+'，请核对草稿箱')
+        }
+      }
       if(wantedId?.photoOrder){
-        const before=photoKey(picturesIn(editor))
-        const current=await photoOrder(picturesIn(editor))
+        const images=picturesIn(editor)
+        const before=photoKey(images)
+        const current=await photoOrder(images)
         checkDraft()
         if(photoKey(picturesIn(editor))!==before)return false
-        if(current&&current!==wantedId.photoOrder&&current.split('.')[0]===wantedId.photoOrder.split('.')[0])
+        const observed=current?.split('.')
+        if(observed&&observed[0]===savedOrder[0]&&observed[1]!==savedOrder[1])
           throw new Error((isZhihu?'知乎':'InfoQ')+' 重开后配图顺序与保存前不符，请核对草稿箱')
       }
       checkDraft()
@@ -1164,7 +1295,8 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
       if(actualPictures!==expectedPictures){
         if(info&&actualPictures>0&&actualPictures<expectedPictures&&suffixMatches(live,actualPictures)&&!infoUpload()&&
           picturesIn(live).every(confirmedPhoto)&&!live.querySelector('[data-upload-id]')&&
-          !uploading(live)&&!broken(live))return '已确认尾部配图（'+actualPictures+'/'+expectedPictures+'）'
+          !uploading(live)&&!broken(live))return photoConflict(picturesIn(live),expectedPictures-actualPictures)||
+            '已确认尾部配图（'+actualPictures+'/'+expectedPictures+'）'
         if(info&&!actualPictures&&!suffixMatches(live,0))return '原稿标题、代码或段落位置已变化，未补图'
         return '图片数量不符（'+actualPictures+'/'+expectedPictures+'）'
       }
@@ -1182,6 +1314,8 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
           if(text!==value)return '第 '+(i+1)+' 处'+name+'内容不符'
         }
         const images=picturesIn(live)
+        const conflict=photoConflict(images)
+        if(conflict&&images.every(confirmedPhoto))return conflict
         if(isZhihu){
           if(!sameLinks(el))return '链接目标或位置不符'
           let i=images.findIndex(img=>!zhihuPhoto(img)||!visibleImage(img))
@@ -1254,6 +1388,8 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
         !picturesIn(editor).every(confirmedPhoto))
         throw new Error('InfoQ 原稿已变化，未补图，请核对草稿箱。'+(input.value!==title?'标题不符':mismatch(editor)))
       await checkSuffix()
+      const conflict=photoConflict(picturesIn(editor),slots.length-insertedInfo)
+      if(conflict)throw Error(conflict+'，未补图，请核对草稿箱')
       if(input.value!==title||!exactSuffix())throw Error('InfoQ 原稿已变化，未补图，请核对草稿箱')
       verifiedPhotos=photoKey(picturesIn(editor))
     }
@@ -1348,8 +1484,11 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
         if(!slot)return {error:'小红书原稿图片位置不明确，请核对草稿箱'}
         const src=image.getAttribute('src')||''
         if(!/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(src))return {error:'小红书未获得可上传的图片文件'}
-        if(pictures.length<slots.length-(resumeImages?.inserted||0)&&!blobs.has(src))
-          blobs.set(src,await (await fetch(src)).blob())
+        if(pictures.length<slots.length-(resumeImages?.inserted||0)&&!blobs.has(src)){
+          const bytes=inlineBytes(src)
+          if(!bytes?.length)return {error:'小红书未获得可上传的图片文件'}
+          blobs.set(src,new Blob([bytes],{type:src.slice(5,src.indexOf(';'))}))
+        }
         pictures.push({offset:slot[1],blob:blobs.get(src)})
         image.remove()
       }
@@ -1441,7 +1580,10 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
             editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}))
           }
         }
-      }else editor.dispatchEvent(event)
+      }else{
+        editor.dispatchEvent(event)
+        zhihuPasted=isZhihu
+      }
     }
     if(pictures.length){
       const bodyText=content(source)
@@ -1617,16 +1759,7 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
             const type=src.slice(5,src.indexOf(';'))
             const name='article-'+number+'.'+type.split('/')[1]
             if(files.has(marker))return new File([files.get(marker)],name,{type})
-            const encoded=src.slice(src.indexOf(',')+1)
-            let bytes
-            try{
-              if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
-              else{
-                const raw=atob(encoded)
-                bytes=new Uint8Array(raw.length)
-                for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j)
-              }
-            }catch{/* Do not include the source data in a delivery error. */}
+            const bytes=inlineBytes(src)
             if(!bytes?.length)throw Error('InfoQ 第 '+number+'/'+pictures.length+' 张图片数据无效，已停止插图，请核对草稿箱')
             const file=new File([bytes],name,{type})
             if(shared.has(marker))files.set(marker,file)
@@ -1800,11 +1933,11 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
               // loading=eager. Reveal only this slot once. The editor must
               // install the actual URL itself, without another paste.
               const first=imgs[0]
-              // A Tiptap preview can be a plain object URL with no
+              // Tiptap can use a local blob or data URL without a
               // data-original attribute. Only reveal it in a hidden writer,
               // after confirming that every earlier upload is still in order.
               if(!ready&&Date.now()>=visitAt&&imgs.length===pictures.length-i&&
-                (first.dataset.src||first.dataset.original||document.hidden&&first.src.startsWith('blob:'))&&
+                (first.dataset.src||first.dataset.original||document.hidden&&/^(?:blob:|data:image\/)/i.test(first.src))&&
                 (!visibleImage(first)||!remoteImage(first))&&
                 sameForm()&&signature(editor)===partialSignature(i)&&photoKey(imgs.slice(1))===verifiedPhotos&&
                 inScope(editor,first,i)&&!broken(editor)){
@@ -1827,6 +1960,13 @@ export async function editRich(platform, mode, title, html, wantedId, sharedImag
                 // files, whose text offsets are identical.
                 if(nextPhoto&&imgs[0]===nextPhoto||photoKey(imgs.slice(1))!==verifiedPhotos)
                   throw new Error(stop+(nextPhoto?'与相邻图片顺序不符':'插入后已上传图片发生变化')+'，已停止插图，请核对草稿箱')
+                // A decoded HTTPS placeholder can precede the actual
+                // upload. Wait on this same slot without pasting again.
+                const conflict=photoConflict(imgs,i)
+                if(conflict){
+                  if(Date.now()-remoteSince<8000)return false
+                  throw Error('InfoQ '+conflict+'，已停止插图，请核对草稿箱')
+                }
                 verifiedPhotos=photoKey(imgs)
               }
               return settled
@@ -1951,7 +2091,7 @@ export function uploadedPictureCount(page,info,previewTitle){
   return ready
 }
 async function writeWithProgress(tab,page,args,report,round=1,studio){
-  const total=(args[3].match(/<img\b/gi)||[]).length
+  const total=htmlPictureCount(args[3])
   const info=args[0]==='infoq'
   const verify=info&&args[1]==='verify'
   const monitor=total&&(verify||args[1]==='write'||args[1]==='repair'&&(info?args[4]?.imagesOnly:args[4]?.pending))
@@ -2057,7 +2197,7 @@ export async function socialDraft(article,report,studio) {
       // InfoQ may persist only a few images at a time (e.g. 6, 10, 13).
       // Require strictly increasing, independently verified suffixes. Never
       // replay a file after a stall with no durable progress.
-      const total=article.html.match(/<img\b/gi)?.length||0
+      const total=htmlPictureCount(article.html)
       let suffix=0
       for(let attempt=0;;attempt++){
         let proof
@@ -2106,10 +2246,13 @@ async function socialAttempt(article,report,checkpoint) {
   const priorZhihu=isZhihu&&await zhihuRecord(article.taskId)
   const savedZhihu=priorZhihu?.url
   const isInfoq=article.platform==='infoq'
+  let fileGroups
   let html=article.html
   if(isZhihu&&!savedZhihu){
     const attach=await prepareImages(article,report)
-    html=attach(html)
+    const groups=[]
+    html=attach(html,undefined,groups)
+    if(validFileGroups(groups,article.html))fileGroups=groups
   }
   if(article.platform==='xiaohongshu'){
     report(81,'打开小红书长文编辑器')
@@ -2186,20 +2329,31 @@ async function socialAttempt(article,report,checkpoint) {
   const key='editor:'+article.platform+':'+article.taskId
   const oldKey='draft:'+article.platform+':'+article.taskId
   const orderKey=article.platform+'-order:'+article.taskId
-  const validOrder=value=>typeof value==='string'&&/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(value)
-  let order=validOrder(priorZhihu?.order)?priorZhihu.order:undefined
-  let suffixProof
-  const verification=url=>({url,...(order?{photoOrder:order}:{}),...(suffixProof?{suffixProof}:{})})
+  const validOrder=value=>typeof value==='string'&&/^[a-f0-9]{64}\.[a-f0-9]{64}(?:\.0(?:,\d{1,5}){2,})?$/.test(value)
+  let order,suffixProof
+  let priorPhotos=priorZhihu?.photos
+  const photoReceipt=(url,extra)=>({url,...(fileGroups?{fileGroups}:{}),...extra})
+  const verification=url=>photoReceipt(url,{...(order?{photoOrder:order}:{}),...(suffixProof?{suffixProof}:{})})
+  // The first Zhihu paste may assign an edit ID and then lose the page
+  // reply. Commit the groups together with that ID on every recovery path.
+  function rememberDraft(url){
+    const receipt=isInfoq&&!fileGroups?order:photoReceipt(url,order?{order}:{})
+    return chrome.storage.local.set({[key]:url,...(order||fileGroups?{[orderKey]:receipt}:{})})
+  }
   let stored=savedZhihu
   if(isInfoq){
     const previous=await chrome.storage.local.get([key,oldKey,orderKey])
     const oldId=String(previous[oldKey]??'')
     stored=previous[key]||(/^[1-9]\d*$/.test(oldId)?infoq+'/draft/'+oldId:'')
     if(stored&&validOrder(previous[orderKey]))order=previous[orderKey]
-    const partial=previous[orderKey]
-    if(stored&&partial?.url===stored&&Number.isSafeInteger(partial.count)&&partial.count>0&&
-      typeof partial.digest==='string'&&/^[a-f0-9]{64}$/.test(partial.digest))
-      suffixProof={count:partial.count,digest:partial.digest}
+    if(stored&&previous[orderKey]?.url===stored)priorPhotos=previous[orderKey]
+  }
+  if(priorPhotos){
+    if(validOrder(priorPhotos.order))order=priorPhotos.order
+    if(validFileGroups(priorPhotos.fileGroups,html))fileGroups=priorPhotos.fileGroups
+    if(isInfoq&&Number.isSafeInteger(priorPhotos.count)&&priorPhotos.count>0&&
+      typeof priorPhotos.digest==='string'&&/^[a-f0-9]{64}$/.test(priorPhotos.digest))
+      suffixProof={count:priorPhotos.count,digest:priorPhotos.digest}
   }
   const pattern=isInfoq?infoqEditor:zhihuEditor
   if(isInfoq&&stored&&(typeof stored!=='string'||!pattern.test(stored)))throw new Error('InfoQ 原稿地址无效，请核对草稿箱')
@@ -2254,7 +2408,10 @@ async function socialAttempt(article,report,checkpoint) {
       await pageCall(tab,page,editRich,['zhihu','verify',article.title,html,verification(page)])
       return {url:page,...await checkExcerpt(tab,page,article.title,article.excerpt)}
     }
-    if(pattern.test(page))await chrome.storage.local.set({[key]:page})
+    if(pattern.test(page)){
+      if(isZhihu)await rememberDraft(page)
+      else await chrome.storage.local.set({[key]:page})
+    }
     let content=html
     if(isInfoq){
       report(82,'检查 InfoQ 写作页是否就绪')
@@ -2281,7 +2438,7 @@ async function socialAttempt(article,report,checkpoint) {
         if(!order&&tail&&proof?.count===Number(tail[1])&&proof.count>0&&proof.count<Number(tail[2])&&
           typeof proof.digest==='string'&&/^[a-f0-9]{64}$/.test(proof.digest)){
           if((await chrome.storage.local.get(key))[key]!==page)throw Error('InfoQ 原稿地址已变化，请核对草稿箱')
-          await chrome.storage.local.set({[orderKey]:{url:page,count:proof.count,digest:proof.digest}})
+          await chrome.storage.local.set({[orderKey]:photoReceipt(page,{count:proof.count,digest:proof.digest})})
         }
         if(article.verifyOnly||!article.confirmedNoDraft||
           error.message!=='InfoQ 重开后标题和正文均为空，未确认保存，请核对草稿箱')throw error
@@ -2301,10 +2458,17 @@ async function socialAttempt(article,report,checkpoint) {
     if(isInfoq){
       const target=article.imagesOnly?{url:page,imagesOnly:true,suffix:article.suffix}:
         article.repair?{url:page,original:html,emptyOnly:article.emptyOnly===true}:{url:page}
-      attach??=await prepareImages({...article,html:content},(_,label)=>report(84,label),checkpoint.prepared)
-      const shared=new Map()
-      const args=['infoq',article.repair?'repair':'write',article.title,attach(content,shared),target]
+      attach??=await prepareImages(article,(_,label)=>report(84,label),checkpoint.prepared)
+      const shared=new Map(),groups=[]
+      const args=['infoq',article.repair?'repair':'write',article.title,attach(content,shared,groups),target]
       if(shared.size)args.push([...shared])
+      // Bind the original slot identities before any paste. A native
+      // autosave can reload the tab without returning an editor reply.
+      if(!fileGroups&&!savedImages&&validFileGroups(groups,content)){
+        fileGroups=groups
+        await chrome.storage.local.set({[orderKey]:photoReceipt(page,{...suffixProof,...(order?{order}:{})})})
+      }
+      if(fileGroups)target.fileGroups=fileGroups
       if(order)target.photoOrder=order
       if(suffixProof)target.suffixProof=suffixProof
       try{
@@ -2333,11 +2497,12 @@ async function socialAttempt(article,report,checkpoint) {
     }
     else if(!article.verifyOnly){
       try{
-        const written=await pageCall(tab,page,editRich,['zhihu','write',article.title,content,pattern.test(page)?{url:page}:''])
+        const target=pattern.test(page)?verification(page):fileGroups?{fileGroups}:''
+        const written=await pageCall(tab,page,editRich,['zhihu','write',article.title,content,target])
         if(validOrder(written.photoOrder))order=written.photoOrder
       }
       catch(error){
-        if(!pattern.test(page)&&error.draftUrl)await chrome.storage.local.set({[key]:error.draftUrl})
+        if(!pattern.test(page)&&error.draftUrl)await rememberDraft(error.draftUrl)
         if(error.pageTimeout||lostFrame.test(error.message)||error.message==='未收到编辑器确认'){
           // A native autosave can replace /write and discard the return
           // value. Only follow a committed edit ID in this exact tab.
@@ -2345,7 +2510,7 @@ async function socialAttempt(article,report,checkpoint) {
           const address=current?.url?.split(/[?#]/,1)[0]
           if(!current?.pendingUrl&&pattern.test(address)&&
             (!pattern.test(page)||address.replace(/\/$/,'')===page.replace(/\/$/,''))){
-            await chrome.storage.local.set({[key]:address})
+            await rememberDraft(address)
             readback=address
           }else throw Error('知乎未返回本次保存结果，请核对草稿箱')
         }
@@ -2356,7 +2521,7 @@ async function socialAttempt(article,report,checkpoint) {
     const url=isInfoq&&sameInfoq(assigned,page)?page:assigned
     if(isInfoq&&page!==url)throw new Error('InfoQ 草稿编号已改变，请核对草稿箱')
     if(isZhihu&&pattern.test(page)&&page.replace(/\/$/,'')!==url.replace(/\/$/,''))throw new Error('知乎草稿编号已改变，请核对草稿箱')
-    await chrome.storage.local.set({[key]:url,...(order?{[orderKey]:isZhihu?{url,order}:order}:{})})
+    await rememberDraft(url)
     for(let i=0;i<3;i++){
       report(94,isInfoq?'重开并核对 InfoQ 草稿（'+(i+1)+'/3）':'重开并核对已保存的稿件')
       await wait(1800)

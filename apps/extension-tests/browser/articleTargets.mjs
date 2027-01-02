@@ -37,7 +37,8 @@ export function wechatWriter(log,options={}){
       const index=width===900&&body.readUInt32BE(png+20)===383?'cover':width-128
       log.uploads.push(index)
       const object=options.collision&&index===1?0:index
-      return {json:{base_resp:{ret:0},content:String(index==='cover'?2500:1500+index),cdn_url:'https://mmbiz.qpic.cn/image-'+object+'.png?wx_fmt=png&x='+index}}
+      const content=index==='cover'?(options.coverId??'2500'):String(1500+index)
+      return {json:{base_resp:{ret:0},content,cdn_url:'https://mmbiz.qpic.cn/image-'+object+'.png?wx_fmt=png&x='+index}}
     }
     assert.equal(url.pathname,'/cgi-bin/operate_appmsg')
     assert.equal(url.searchParams.get('sub'),'create')
@@ -71,7 +72,7 @@ export function csdnWriter(log,options={}){
       const index=body.readUInt32BE(16)-128
       log.uploads.push(index)
       const object=options.collision&&index===1?0:index
-      return {json:{data:{data:{imageUrl:'https://i-blog.csdnimg.cn/image-'+object+'.png?fit=full&k='+index}}}}
+      return {json:{data:{data:{imageUrl:'https://i-blog.csdnimg.cn/image-'+object+'.png?fit=full&k='+index+(options.signed?'&token=temporary':'')}}}}
     }
     assert.equal(url.pathname,'/editor')
     const req=JSON.parse(body)
@@ -103,7 +104,8 @@ export function zhihuWriter(log,options={}){
       'const body=document.createElement("template");body.innerHTML=e.clipboardData.getData("text/html");'+
       'const order=[];for(const img of body.content.querySelectorAll("img")){'+
       'const blob=await (await fetch(img.src)).blob();const bitmap=await createImageBitmap(blob);const number=bitmap.width-128;bitmap.close();order.push(number);'+
-      'img.src="/image-"+number+".png";const group=document.createElement("figure");img.replaceWith(group);'+
+      'img.src="/image-"+'+(options.aliasUpload?'(number===1?0:number)':'number')+'+".png";'+
+      'const group=document.createElement("figure");img.replaceWith(group);'+
       'const label=document.createElement("figcaption");label.textContent="添加图片注释，不超过 140 字（可选）";group.append(img,label)}'+
       'for(const a of body.content.querySelectorAll("a[href]"))a.href="https://link.zhihu.com/?target="+encodeURIComponent(a.href);'+
       'editor.replaceChildren(body.content);history.replaceState(null,"","'+edit+'");'+

@@ -8,6 +8,10 @@ const phase=options.mode
 const author=document.createElement('header')
 author.innerHTML='<button class="user-dropdown" data-user-id="writer_123">我的账号</button>'
 document.body.append(author)
+if(options.switch&&localStorage.interrupted&&!localStorage.switched){
+  localStorage.switched='1'
+  author.firstChild.dataset.userId='writer_789'
+}
 let title=field('.title-input')
 const summary=field('textarea')
 function remountTitle(){
@@ -40,6 +44,14 @@ async function upload(file,method){
     throw Error('Unexpected fifth upload response')
   }
   log({upload:index,method})
+  if(phase==='interrupted'&&!localStorage.interrupted){
+    if(options.temporary&&index===0)return location.origin+'/image-0.png#token=temporary'
+    if(index===2){
+      localStorage.interrupted='1'
+      if(options.collision)return location.origin+'/image-0.png'
+      document.body.insertAdjacentHTML('beforeend','<div class="el-message--error">上传失败</div>')
+    }
+  }
   if(phase==='different owner'&&index===0)author.firstChild.dataset.userId='writer_789'
   if(phase==='duplicate image')return location.origin+'/image-0.png?signature='+index
   if(phase==='expired')return location.origin+'/image-'+index+'.png?Expires=1500000000'

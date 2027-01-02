@@ -31,6 +31,50 @@ for(const rewrite of ['swap','resign'])test('InfoQ / Tiptap checks adjacent imag
   assert.equal(visits.filter(path=>path==='/draftbox').length,1)
 })
 
+test('InfoQ / duplicate upload URLs block the save click and survive restart without files',async t=>{
+  const {deliver,pictures,events,restart,assertHealthy,visits}=await writer(t,{aliasUpload:1})
+  const message={...article('<p>图文</p>'+photo(0)+photo(1)+photo(2)+'<p>正文</p>',pictures.slice(0,3)),taskId:'alias-upload'}
+  const result=await deliver(message)
+  assert.match(result.error||'',/第 1、2 张配图指向同一地址.*核对草稿箱/)
+  assert.doesNotMatch(result.error,/https:|image-0/)
+  assert.ok(!result.url)
+  await restart()
+  const checked=await deliver({...message,attempt:'2',verifyOnly:true,images:[]})
+  assert.match(checked.error||'',/第 1、2 张配图指向同一地址.*核对草稿箱/)
+  assertHealthy()
+  assert.equal(events.filter(e=>e.saved).length,0)
+  assert.equal(visits.filter(path=>path==='/draftbox').length,1)
+  assert.deepEqual(events.filter(e=>'upload' in e).map(e=>e.upload),[2,1,0])
+})
+
+test('InfoQ / a repeated first photo cannot replace just the second of three on readback or restart',async t=>{
+  const {deliver,pictures,events,restart,assertHealthy}=await writer(t,{rewrite:'partialCollapse'})
+  const message={...article('<p>图文</p>'+photo(0)+photo(1)+photo(2)+'<p>正文</p>',pictures.slice(0,3)),taskId:'partial-collapse'}
+  const result=await deliver(message,115000)
+  assert.match(result.error||'',/配图.*同一地址.*核对草稿箱/)
+  assert.doesNotMatch(result.error,/ticket|https:|image-0/)
+  assert.ok(!result.url)
+  await restart()
+  const checked=await deliver({...message,attempt:'2',verifyOnly:true,images:[]})
+  assert.match(checked.error||'',/配图.*同一地址.*核对草稿箱/)
+  assertHealthy()
+  assert.equal(events.filter(e=>e.saved).length,1)
+  assert.deepEqual(events.filter(e=>'upload' in e).map(e=>e.upload),[2,1,0])
+})
+
+test('InfoQ / a single repeated URL cannot replace two previously distinct uploads on readback',async t=>{
+  const {deliver,pictures,events,visits,assertHealthy}=await writer(t,{rewrite:'collapse',bundled:true})
+  const message={...article('<p>原文</p>'+photo(0)+photo(1)+'<p>正文</p>',pictures.slice(0,2)),taskId:'collapsed'}
+  const result=await deliver(message,115000)
+  assertHealthy()
+  assert.match(result.error||'',/配图.*同一地址.*核对草稿箱/)
+  assert.doesNotMatch(result.error,/ticket|https:/)
+  assert.ok(!result.url)
+  assert.equal(events.filter(e=>e.saved).length,1)
+  assert.deepEqual(events.filter(e=>'upload' in e).map(e=>e.upload),[1,0])
+  assert.equal(visits.filter(path=>path==='/draftbox').length,1)
+})
+
 test('InfoQ / Tiptap completes a preview deferred until the browser paints the writer',async t=>{
   const {deliver,pictures,events,visits,page}=await writer(t,{needsFrame:true,throttle:true,bundled:true})
   const result=await deliver(article('<p>配图</p>'+photo(0),pictures.slice(0,1)),155000)

@@ -1,4 +1,4 @@
-import {readUploadImage} from './imageData.js'
+import {articlePicturePlan,readUploadImage} from './imageData.js'
 import {draftScript,editTab,withUploadTab} from './draftTabs.js'
 import {articleImageBatch,imageDigest,uploadCache} from './uploadCache.js'
 const home = 'https://mp.weixin.qq.com/'
@@ -84,18 +84,22 @@ async function readImage(source, label) {
 }
 
 // These two functions are serialized by Chrome and run in the page's isolated world.
-async function uploadImage(dataUrl,token,owner) {
+export async function uploadImage(dataUrl,token,owner) {
   const validPage=()=>{
     const page=new URL(location.href)
     return page.origin==='https://mp.weixin.qq.com'&&page.pathname.startsWith('/cgi-bin/')&&
       page.searchParams.getAll('token').length===1&&page.searchParams.get('token')===token
   }
   if(!validPage())return {changed:true}
-  const blob = dataUrl===null?null:await (await fetch(dataUrl)).blob()
   const inline = Array.from(document.scripts, script => script.textContent).join('\n')
   const field = key => inline.match(new RegExp('["\']?\\b' + key + '["\']?\\s*:\\s*["\']([^"\']*)["\']'))?.[1] || ''
   if(dataUrl===null)return field('user_name')
   if(!validPage()||owner&&owner!==field('user_name'))return {changed:true}
+  const format=/^data:(image\/[\w.+-]+)(?:;[^;,]+)*;base64,/i.exec(dataUrl)
+  if(!format||dataUrl.length===format[0].length)return null
+  const raw=atob(dataUrl.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+  const blob=new Blob([bytes],{type:format[1]})
   const name = 'image.' + blob.type.split('/')[1]
   const form = new FormData()
   form.set('file', blob, name)
@@ -108,8 +112,17 @@ async function uploadImage(dataUrl,token,owner) {
   const response = await fetch('/cgi-bin/filetransfer?' + query, {method: 'POST', body: form, credentials: 'same-origin', signal: AbortSignal.timeout(25000)})
   if(response.status!==200||response.redirected||response.headers.has('content-range')||response.headers.has('retry-after'))return null
   const data = await response.json().catch(() => null)
-  if(data?.success===false&&[0,'0'].includes(data?.base_resp?.ret))return null
-  return {status: response.status, code: data?.base_resp?.ret, reason: data?.base_resp?.err_msg,
+  // This probe and saveArticle run independently, without module helpers.
+  // An outer service error can accompany a stale material or login reply.
+  const ret=data?.base_resp?.ret
+  const opposed=[0,'0'].includes(ret)?[false,0,'0','false']:[true,1,'1','true']
+  const codes=[0,'0',ret,String(ret),Number(ret)]
+  const conflict=[data,data?.base_resp].some(row=>row&&(
+    opposed.includes(row.ok)||opposed.includes(row.success)||
+    [row.statusCode,row.status_code,row.code].some(n=>n!=null&&![0,'0',200,'200'].includes(n))||
+    [row.errCode,row.err_code,row.errcode,row.errorCode].some(n=>n!=null&&!codes.includes(n))))
+  if(conflict)return {conflict:true}
+  return {status: response.status, code: ret, reason: data?.base_resp?.err_msg,
     cdnUrl: data?.cdn_url, fileId: data?.content}
 }
 
@@ -136,20 +149,30 @@ async function saveArticle({title, html, excerpt, coverId, coverUrl},token,owner
   const data = await response.json().catch(() => null)
   // Reject a conflicting receipt before narrowing it to the one public ID.
   // A possibly accepted POST cannot safely be repeated on login recovery.
+  const ret=data?.base_resp?.ret
+  const opposed=[0,'0'].includes(ret)?[false,0,'0','false']:[true,1,'1','true']
+  const codes=[0,'0',ret,String(ret),Number(ret)]
+  if([data,data?.base_resp].some(row=>row&&(
+    opposed.includes(row.ok)||opposed.includes(row.success)||
+    [row.statusCode,row.status_code,row.code].some(n=>n!=null&&![0,'0',200,'200',201,'201'].includes(n))||
+    [row.errCode,row.err_code,row.errcode,row.errorCode].some(n=>n!=null&&!codes.includes(n)))))return null
   const ids=[data?.appMsgId,data?.appmsgid].filter(value=>value!=null&&value!==''&&value!==0&&value!=='0')
-  if(ids.length&&(data.success===false||!ids.every(value=>(typeof value==='string'||Number.isSafeInteger(value))&&String(value)===String(ids[0]))))return null
+  if(!ids.every(value=>(typeof value==='string'||Number.isSafeInteger(value))&&String(value)===String(ids[0])))return null
   const digest=data?.digest0??data?.digest
   const compact=value=>value.trim().replace(/\s+/g,' ')
   const mismatch=excerpt&&typeof digest==='string'&&compact(digest)!==compact(excerpt)
-  return {ok: response.ok, code: data?.base_resp?.ret, reason: data?.base_resp?.err_msg,
+  return {ok: response.ok, code: ret, reason: data?.base_resp?.err_msg,
     mediaId: ids[0],...(mismatch?{excerptMismatch:true}:{})}
 }
 
 const validCode=value=>(Number.isSafeInteger(value)||typeof value==='string'&&/^-?\d{1,10}$/.test(value))
-const validFileId=value=>typeof value==='string'?!!value.trim()&&value!=='0':Number.isSafeInteger(value)&&value>0
+const validFileId=value=>typeof value==='string'?
+  /^\w[\w-]*$/.test(value)&&!/^(?:0+|null|undefined|false|true|nan|none)$/i.test(value):
+  Number.isSafeInteger(value)&&value>0
 
 export async function wechatDraft({taskId, title, html, images, cover, excerpt}, report,
   beforeSubmit = async () => {}, onRejected = async () => {}, onConfirmed = async () => {}) {
+  const render=articlePicturePlan('公众号',{html,images,cover})
   report(32, '检查公众号登录状态')
   return withAccountPage(async ({target, tabId, token, lock,connect,transfers}) => {
     let coverId = '', coverUrl = ''
@@ -165,6 +188,7 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
     })
     const cache=await uploadCache('wechat',taskId,account,false,{deferWrites:true})
     const assets=articleImageBatch('公众号',images.length)
+    const uploadedIds=new Map(),urls=new Map()
     const sameAccount=async page=>{
       if(!account)return
       const current=await readAccount(page)
@@ -186,6 +210,7 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
           .catch(error => {if(error.pageTimeout)throw error;throw new Error('上传' + label + '中断，请检查公众号连接')})
         const result = upload?.result
         if(result?.changed)throw Error('公众号账号或页面已切换，未上传' + label + '，请切回原账号后重试')
+        if(result?.conflict)throw Error('公众号未确认' + label + '上传结果，已停止写入，请稍后重试此平台')
         if (!result || !validCode(result.code)) throw new Error('上传' + label + '未收到微信回执')
         if (![0,'0'].includes(result.code)) throw refused('上传' + label, Number(result.code), result.reason)
         if (result.status !== 200 || typeof result.cdnUrl!=='string'|| !/^https?:\/\/[^\s/]+\/[^\s]+$/i.test(result.cdnUrl)) throw new Error('公众号未返回' + label + '的地址')
@@ -196,6 +221,15 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
       try{
         assets.record(digest,asset,index+1)
         if(cover===marker&&!validFileId(asset.fileId))throw new Error('公众号未返回封面编号')
+        // The cover is saved by material ID as well as URL. A stale ID
+        // shared with a different body image could select the wrong file.
+        if(cover&&validFileId(asset.fileId)){
+          const id=String(asset.fileId)
+          const previous=uploadedIds.get(id)
+          const shared=previous&&previous.digest!==digest
+          if(shared&&(previous.cover||cover===marker))throw Error('公众号封面编号与正文图片重复，已停止写入')
+          uploadedIds.set(id,{digest:shared?null:digest,cover:previous?.cover||cover===marker})
+        }
       }catch(error){
         // An older cached first link may be the stale one. Do not let a
         // later retry reuse either side of an ambiguous pair.
@@ -203,13 +237,14 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
         throw error
       }
       await cache.flush()
-      const escaped = asset.url.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
-      html = html.replaceAll('src="' + marker + '"', () => 'src="' + escaped + '"')
+      urls.set(marker,asset.url)
       if (cover === marker) {
         coverId = asset.fileId
         coverUrl = asset.url
       }
     }
+    assets.assertFresh({permanent:true})
+    const content=render(urls).html
     report(84, '打开公众号图文编辑器')
     const editor = await loadEditor(tabId, token)
     await sameAccount(editor)
@@ -217,7 +252,7 @@ export async function wechatDraft({taskId, title, html, images, cover, excerpt},
     report(88, '保存公众号草稿')
     lock()
     await beforeSubmit()
-    const [saved] = await draftScript({target: editor, func: saveArticle, args: [{title, html, excerpt: excerpt || '', coverId, coverUrl},token,account||null]},35000,uncertain)
+    const [saved] = await draftScript({target: editor, func: saveArticle, args: [{title, html:content, excerpt: excerpt || '', coverId, coverUrl},token,account||null]},35000,uncertain)
       .catch(() => {throw new Error(uncertain)})
     const result = saved?.result
     if(result?.changed){

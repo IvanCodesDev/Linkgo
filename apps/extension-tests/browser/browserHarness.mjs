@@ -290,13 +290,14 @@ export async function browserWriter(t,primary){
   pictures.forEach(({source},i)=>images.set('/image-'+i+'.png',Buffer.from(source.split(',')[1],'base64')))
   async function deliver(article,timeout=90000){
     const {platform,taskId=randomUUID()}=article
-    const start=await send({type:'deliveryStart',taskId,...article})
+    const channel=platform==='wechat'?'wechat':'delivery'
+    const start=await send({type:channel+'Start',taskId,...article})
     assert.equal(start?.accepted,true,JSON.stringify(start))
     const end=Date.now()+timeout
     let status,last
     do{
       await delay(250)
-      status=await send({type:'deliveryStatus',platform,taskId})
+      status=await send({type:channel+'Status',platform,taskId})
       assert.deepEqual(errors,[])
       assert.ok(!status?.error,JSON.stringify(status))
       if(process.env.LINKGO_TRACE&&last!==status?.progress?.label){
