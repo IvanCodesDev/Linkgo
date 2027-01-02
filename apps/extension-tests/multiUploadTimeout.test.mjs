@@ -28,7 +28,7 @@ const pictures=[1,2,3,4,5,6,7]
 const images=pictures.map(i=>({marker:'linkgoasset'+String(i).repeat(32),source:'data:image/png;base64,'+btoa(String(i))}))
 const html='<p>正文</p>'+images.map(item=>'<p><img src="'+item.marker+'"></p>').join('')
 const markdown='正文\n\n'+images.map(item=>'![示例]('+item.marker+')').join('\n\n')
-const hosts={'51cto':'51cto.com',cnblogs:'cnblogs.com',modelscope:'modelscope.cn',aistudio:'bcebos.com'}
+const hosts={'51cto':'51cto.com',cnblogs:'cnblogs.com',modelscope:'modelscope.cn',aistudio:'bcebos.com',csdn:'csdnimg.cn'}
 
 // Exercise the real adapters and worker clocks. A late fifth reply must not
 // affect the new tab. Stop at the save boundary with an explicit refusal so
@@ -96,8 +96,9 @@ async function exercise(t,platform,mode){
         case 'folders':return reply({uid:account,folders:[{id:'15'}],routes:{}})
         case 'create':created.push(tabId);return reply({id:'1257'})
         case 'empty':return reply({empty:mode!=='edited'&&args[1].id==='1257'&&args[1].book==='15'})
-        case 'layout':return reply(html)
-        case 'slots':return reply({slots:images.map(item=>item.marker)})
+        case 'layout':return reply(mode==='reordered'?html.replace(images[0].marker,'swap')
+          .replace(images[1].marker,images[0].marker).replace('swap',images[1].marker):html)
+        case 'slots':return reply({slots:(mode==='reordered'?images.toReversed():images).map(item=>item.marker)})
         case 'upload':case 'image':{
           const n=1+images.findIndex(item=>JSON.stringify(args).includes(item.source))
           uploads.push([tabId,n,removed.includes(1)])
@@ -138,6 +139,13 @@ async function exercise(t,platform,mode){
   finally{clearTimeout(timer)}
   const note=platform+' '+error?.message+' '+JSON.stringify(calls.slice(-6))
   assert.notEqual(error?.message,'任务仍在等待页面回执',note)
+  if(mode==='reordered'){
+    assert.match(error?.message||'',/图片数量或顺序/,note)
+    assert.deepEqual(uploads,[])
+    assert.deepEqual(writes,[])
+    assert.deepEqual(removed,[1])
+    return
+  }
   const count=['refused','unknown','close'].includes(mode)?1:2
   const expected=['resume','expired'].includes(mode)?[1,2,3,4,5,5,6,7]:mode==='twice'?[1,2,3,4,5,5]:[1,2,3,4,5]
   assert.deepEqual(uploads,expected.map((n,i)=>[i<5?1:2,n,i>=5]),note)
@@ -166,6 +174,8 @@ for(const platform of Object.keys(adapters)){
 test('CSDN without a confirmed owner does not reopen the writer',t=>exercise(t,'csdn','unknown'))
 test('a failed close prevents a competing upload',t=>exercise(t,'wechat','close'))
 test('Yuque stops if the original document has been edited',t=>exercise(t,'yuque','edited'))
+for(const platform of ['toutiao','baijiahao'])
+  test(platform+' / a changed picture order during layout stops before any upload',t=>exercise(t,platform,'reordered'))
 for(const platform of ['csdn','wechat','sohu','primebot','oschina','baijiahao','yuque','toutiao','bilibili'])
   test(platform+' / a first URL expiring during recovery stops before saving',t=>exercise(t,platform,'expired'))
 

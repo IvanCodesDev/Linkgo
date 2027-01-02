@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test,{after} from 'node:test'
 import {JSDOM} from 'jsdom'
 import {hooks,studio} from './studioHooks.mjs'
+import {articlePicturePlan} from '../../extension/imageData.js'
 
 const dom=new JSDOM('',{url:'http://127.0.0.1:5176/'})
 after(()=>{hooks.deregister();dom.window.close()})
@@ -9,7 +10,7 @@ for(const key of ['window','document','location','Node','NodeFilter','HTMLElemen
 const {zipSync,unzipSync,strFromU8,strToU8}=studio('fflate')
 const {inspectArchive}=await import('../../studio/src/markdownArchive.ts')
 const {importMarkdown}=await import('../../studio/src/markdownImport.ts')
-const {renderDraftBody,renderMarkdown,sourcePictures}=await import('../../studio/src/markdown.ts')
+const {renderDraftBody,renderMarkdown,sourcePictures,replacePictures}=await import('../../studio/src/markdown.ts')
 const {articleResources}=await import('../../studio/src/editorResources.ts')
 const {prepareContent}=await import('../../studio/src/deliveryContent.ts')
 const {notionBlocks}=await import('../../studio/src/notionPageBlocks.ts')
@@ -88,6 +89,66 @@ test('table pictures survive real Markdown replacement, 51CTO conversion and bot
   assert.deepEqual(draft,original)
 })
 
+function verifySlots(draft,id){
+  const {fragment,markers,markdown}=prepareContent(draft,id,renderDraftBody(draft))
+  const images=Array.from(markers.values(),marker=>({marker}))
+  const plan=articlePicturePlan(id,{html:fragment.innerHTML,markdown,images})
+  assert.deepEqual(plan.order,photos(fragment.content))
+  const urls=new Map(images.map(({marker},i)=>[marker,'https://static.example.org/'+(i+1)+'.png']))
+  const result=plan(urls)
+  const rendered=parse(renderMarkdown(result.markdown,new Map()))
+  assert.deepEqual(photos(rendered),photos(parse(result.html)))
+  return {rendered,markdown:result.markdown}
+}
+for(const id of ['csdn','juejin','51cto','huawei','oschina','volcengine','aliyun','yuque','feishu']){
+  test(id+' binds ZIP table images in reading order on the first delivery',async()=>{
+    const draft=await restored()
+    const saved=structuredClone(draft)
+    const {rendered}=verifySlots(draft,id)
+    assert.deepEqual(photos(rendered),[1,2,3,4].map(n=>'https://static.example.org/'+n+'.png'))
+    assert.deepEqual(Array.from(rendered.querySelectorAll('img'),el=>el.alt),['图 1','图 2','图 3','图 4'])
+    assert.match(text(rendered),/表一流量时段数量高峰58平峰4总计最后一节$/)
+    assert.deepEqual(draft,saved)
+  })
+}
+for(const [name,wrap] of [
+  ['top level',s=>s],['details',s=>'<details><summary>数据</summary>'+s+'</details>'],
+  ['nested',s=>'<table><tbody><tr><td>'+s+'</td></tr></tbody></table>'],
+  ['adjacent',s=>s+s],['trailing heading',s=>s+'<h2>表后内容</h2>']
+]){
+  test('only reorder real table sections for delivery with repeated pictures and '+name,()=>{
+    const prefix='  # 题目\r\n\r\n~~~html\r\n'+ordered+'\r\n~~~\r\n\r\n'
+    const suffix='\r\n\r\n末段  \r\n保留换行'
+    const content='<table><tfoot><tr><td>合计'+picture(3)+'</td></tr></tfoot>\r\n'+
+      '<tbody><tr><td><a href="https://example.org/page">正文'+picture(2)+'</a></td></tr></tbody>\r\n'+
+      '<caption>标题'+picture(1)+'</caption><thead><tr><th>表头'+picture(2)+'</th></tr></thead></table>'
+    const markdown=prefix+wrap(content)+suffix
+    const draft={id:'table',body:'',title:'表格',targets:['csdn'],markdown}
+    const result=verifySlots(draft,'csdn')
+    assert.ok(result.markdown.startsWith(prefix))
+    assert.ok(result.markdown.endsWith(suffix))
+    assert.equal(draft.markdown,markdown)
+    const links=Array.from(result.rendered.querySelectorAll('td a'))
+    assert.equal(links.length,name==='adjacent'?2:1)
+    assert.ok(links.every(a=>a.getAttribute('href')==='https://example.org/page'&&a.querySelector('img').alt==='图 2'))
+    assert.equal(result.rendered.querySelectorAll('img').length,4*links.length)
+    assert.match(text(result.rendered),/标题表头正文合计/)
+  })
+}
+
+for(const [name,rows] of [
+  ['bare rows','<tr><td rowspan="0">甲'+picture(1)+'</td></tr><tfoot><tr><td>末'+picture(3)+'</td></tr></tfoot><tr><td>乙'+picture(2)+'</td></tr>'],
+  ['omitted colgroup end','<colgroup><col><tfoot><tr><td>末'+picture(3)+'</td></tr></tfoot><tbody><tr><td>甲'+picture(1)+'</td></tr></tbody>'],
+  ['optional footer tags','<tfoot><tr><td>末'+picture(3)+'<tbody><tr><td>甲'+picture(1)+'</td></tr></tbody>']
+]){
+  test('delivery preserves implicit table groups with '+name,()=>{
+    const markdown='<table>'+rows+'</table>'
+    const {rendered}=verifySlots({id:'implicit',title:'表格',markdown,body:'',targets:['csdn']},'csdn')
+    assert.equal(rendered.querySelector('td').rowSpan,1)
+    assert.equal(text(rendered),name==='bare rows'?'甲乙末':'甲末')
+  })
+}
+
 test('Word and Notion keep a zero rowspan within its own group and preserve picture and text order',async()=>{
   const draft=await restored()
   const {fragment,markers}=prepareContent(draft,'tencentdocs',renderDraftBody(draft))
@@ -110,6 +171,13 @@ test('forum measurements accept visual table order only for individual image edi
   const images=Array.from(markers.values(),marker=>({marker,source:''}))
   const measure=(ranges,source=markdown,html=fragment.innerHTML)=>postPage('reddit','measure',{html,markdown:source,postPictures:ranges,images,recordPlan:true})
   assert.equal((await measure(postPictures)).picturePlan,'pppp')
+  // Older workbenches pass the original HTML order with the same offsets
+  // mapped into reading order. They must still work after an update.
+  const legacy=replacePictures(draft.markdown,sourcePictures(draft.markdown),[...fragment.content.querySelectorAll('img')])
+  const oldRanges=sourcePictures(legacy).pictures
+  assert.ok(oldRanges[2].from>oldRanges[3].from)
+  assert.equal((await measure(oldRanges,legacy)).picturePlan,'pppp')
+  assert.match((await measure(oldRanges.map(p=>({...p,html:false})),legacy)).error,/配图位置/)
   const [a,b,c,d]=postPictures
   for(const ranges of [[d,c,b,a],[a,b,c,{...d,to:d.to+7}],[a,b,c,{...d,from:-1}],[a,b,{...c,html:false},d]]){
     assert.match((await measure(ranges)).error,/配图位置/)

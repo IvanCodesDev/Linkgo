@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {setTimeout as delay} from 'node:timers/promises'
 import {browserWriter} from './browserHarness.mjs'
 import {huaweiSite,origin as cloud,entry as cloudEntry,article as cloudArticle} from './huaweiWriter.mjs'
 import {title} from './articleFlow.mjs'
@@ -20,19 +19,6 @@ function aliyun(log){
     log.writes.push(input)
     return ok({aid:107})
   }}
-}
-
-async function sendWechat(client,article=post){
-  const {taskId}=article
-  const started=await client.send({type:'wechatStart',...article})
-  assert.equal(started?.accepted,true,JSON.stringify(started))
-  for(let i=0;i<240;i++){
-    await delay(250)
-    const status=await client.send({type:'wechatStatus',taskId})
-    client.assertHealthy()
-    if(status?.result)return status.result
-  }
-  assert.fail('WeChat stayed pending after the renderer was suspended')
 }
 
 async function freeze(context,page){
@@ -83,7 +69,7 @@ for(const platform of ['csdn','wechat'])test(platform+' / a frozen fifth picture
   const html=images.map(({marker})=>'<p><img src="'+marker+'"></p>').join('')
   const markdown=images.map(({marker})=>'![图]('+marker+')').join('\n\n')
   const data={...post,images,html,markdown,platform}
-  const result=await (wechat?sendWechat(client,data):client.deliver(data))
+  const result=await client.deliver(data,wechat?60000:90000)
   client.assertHealthy()
   assert.ok(suspended?.isClosed(),JSON.stringify(result))
   assert.equal(result.error,undefined)
@@ -108,7 +94,7 @@ for(const platform of ['aliyun','wechat'])test(platform+' / a frozen reply after
     }
     return response
   }})
-  const run=()=>platform==='wechat'?sendWechat(client):client.deliver({...post,platform},65000)
+  const run=()=>client.deliver({...post,platform},platform==='wechat'?60000:65000)
   const result=await run()
   assert.match(result.error||'',platform==='wechat'?/尚未确认结果。请先到公众号草稿箱核对/:/核对平台草稿箱/,JSON.stringify(result))
   assert.equal(log.writes.length,1)
@@ -138,7 +124,7 @@ for(const platform of ['wechat','juejin'])test(platform+' / the first suspended 
     const event=await client.context.waitForEvent('console',{predicate:e=>e.text()==='pause-this-document',timeout:18000})
     return freeze(client.context,event.page())
   }
-  const run=()=>platform==='wechat'?sendWechat(client):client.deliver({...post,platform})
+  const run=()=>client.deliver({...post,platform},platform==='wechat'?60000:90000)
   const [page,result]=await Promise.all([pause(),run()])
   if(platform==='wechat'){
     assert.equal(result.mediaId,wxId,JSON.stringify(result))

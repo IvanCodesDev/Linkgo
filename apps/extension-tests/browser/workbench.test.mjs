@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {browserWriter} from './browserHarness.mjs'
+import {juejinWriter,logger} from './articleTargets.mjs'
+import {technicalPost} from './technicalPost.mjs'
 
 const title='四个技术社区的图文分发'
 const excerpt='多张配图和一段代码'
@@ -123,6 +125,36 @@ function volcWriter(uploads,writes,stall,repeat){
       return ok({...writes[0],draft_id:draft,user_id:author})
     }}
 }
+
+for(const platform of ['juejin','volcengine'])test(platform+' / ImageX checks picture positions before the first upload',async t=>{
+  const log=logger()
+  const app=await browserWriter(t,platform==='juejin'?juejinWriter(log):volcWriter(log.uploads,log.writes,false,false))
+  const post=technicalPost(app,platform)
+  const [a,b,c]=post.images
+  for(const patch of [
+    {attempt:'missing',images:[a,b]},
+    {attempt:'order',html:post.html.replace(a.marker,b.marker)},
+    {attempt:'extra',images:[a,b,c,{...a,marker:'unused'}]},
+    {attempt:'duplicate',images:[a,b,c,a]}
+  ]){
+    const result=await app.deliver({...post,...patch})
+    assert.match(result.error||'',/图片|配图/,JSON.stringify(result))
+    assert.deepEqual(log.uploads,[])
+    assert.deepEqual(log.writes,[])
+  }
+  const intro='正文 '+a.marker+' [链接]('+b.marker+')\n\n'
+  const result=await app.deliver({...post,attempt:'fixed',markdown:intro+post.markdown})
+  app.assertHealthy()
+  assert.ok(result.url,JSON.stringify(result))
+  assert.deepEqual(log.uploads,[0,1,2])
+  assert.equal(log.writes.length,1)
+  const body=log.writes[0].mark_content??log.writes[0].content
+  assert.ok(body.startsWith(intro))
+  const pictures=[...body.matchAll(/!\[\]\((https:[^)]+)\)/g)].map(m=>m[1])
+  assert.equal(pictures.length,4)
+  assert.equal(new Set(pictures).size,3)
+  assert.equal(pictures[1],pictures[3])
+})
 
 for(const scenario of ['and after reload','with a partial Aliyun reply','with a stalled Volcengine profile'])
 test('Workbench / four community drafts in one task '+scenario,async t=>{

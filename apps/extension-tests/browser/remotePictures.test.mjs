@@ -162,6 +162,93 @@ test('One source read per picture across review, confirmation and three uploader
   }
 })
 
+test('Three writers survive a cold worker cache read without re-fetching originals or repeating uploads',async t=>{
+  const job=await targets(t)
+  const {page,context}=job.app
+  const worker=context.serviceWorkers().find(w=>new URL(w.url()).host===new URL(page.url()).host)
+  const reads=[]
+  page.on('request',req=>{
+    if(req.resourceType()==='fetch'&&req.url().includes('sig=private'))reads.push(req.url())
+  })
+  await worker.evaluate(()=>{
+    const match=Cache.prototype.match
+    self.coldReads=0
+    Cache.prototype.match=async function(key,...args){
+      if(String(key).startsWith('https://linkgo.invalid/_linkgo/files/image/')&&++self.coldReads===1)
+        throw new DOMException('cache starting','AbortError')
+      return match.call(this,key,...args)
+    }
+  })
+  await article(page,cdn)
+  await distribute(job)
+  assert.ok(await worker.evaluate(()=>self.coldReads)>images.length)
+  assert.equal(reads.length,images.length)
+  assert.equal(new Set(reads).size,images.length)
+})
+
+test('Packaged writers can decode local pictures when the worker cannot fetch data URLs',async t=>{
+  const job=await targets(t)
+  const {page,context}=job.app
+  const worker=context.serviceWorkers().find(w=>new URL(w.url()).host===new URL(page.url()).host)
+  await article(page,cdn)
+  await worker.evaluate(()=>{
+    const read=self.fetch.bind(self)
+    self.blockedInline=0
+    self.fetch=(input,options)=>{
+      if(String(input).startsWith('data:image/')){
+        self.blockedInline++
+        return Promise.reject(new TypeError('Failed to fetch'))
+      }
+      return read(input,options)
+    }
+  })
+  await distribute(job)
+  assert.ok(await worker.evaluate(()=>self.blockedInline)>=images.length)
+})
+
+test('CSDN uploads all local pictures when the writing page refuses data URL requests',async t=>{
+  const log=logger()
+  const app=await browserWriter(t,{...csdnWriter(log),options:{bundled:true},imageHosts:['mmbiz.qpic.cn']})
+  await app.context.addInitScript(()=>{
+    if(location.origin!=='https://editor.csdn.net')return
+    const read=window.fetch.bind(window)
+    window.fetch=(input,options)=>String(input).startsWith('data:')?
+      Promise.reject(new TypeError('Disabled in writer')):read(input,options)
+  })
+  await article(app.page,cdn)
+  await chooseTargets(app.page,['csdn'])
+  const row=app.page.locator('.delivery-row')
+  await row.filter({hasText:/已建稿|需要处理|保存待确认/}).waitFor({timeout:25000})
+  app.assertHealthy()
+  assert.match(await row.innerText(),/已建稿/)
+  assert.deepEqual(log.uploads,images)
+  assert.equal(log.writes.length,1)
+})
+
+test('Bundled editor serves a seek after a cold local cache exception without a page refresh',async t=>{
+  const {page,context,assertHealthy}=await browserWriter(t,{origin:blocked,options:{bundled:true},pages:()=>''})
+  const worker=context.serviceWorkers().find(w=>new URL(w.url()).host===new URL(page.url()).host)
+  const path='/_linkgo/files/video/test-video'
+  await worker.evaluate(async path=>{
+    const cache=await caches.open('linkgo-article-files-v1')
+    const url='https://linkgo.invalid'+path
+    await cache.put(url,new Response('abcdef',{headers:{'Content-Type':'video/mp4','Content-Length':'6'}}))
+    const match=Cache.prototype.match
+    self.reads=0
+    Cache.prototype.match=async function(key,...args){
+      if(key===url&&++self.reads===1)throw new DOMException('starting','AbortError')
+      return match.call(this,key,...args)
+    }
+  },path)
+  const result=await page.evaluate(async path=>{
+    const response=await fetch(path,{headers:{Range:'bytes=1-3'}})
+    return [response.status,response.headers.get('Content-Range'),await response.text()]
+  },path)
+  assert.deepEqual(result,[206,'bytes 1-3/6','bcd'])
+  assert.equal(await worker.evaluate(()=>self.reads),2)
+  assertHealthy()
+})
+
 test('51CTO bundled editor restores compact photos on a queued handoff and saves exactly once',async t=>{
   const origin='https://blog.51cto.com'
   const uploads=[],writes=[]
