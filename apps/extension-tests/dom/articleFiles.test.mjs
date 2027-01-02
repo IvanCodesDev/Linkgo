@@ -34,11 +34,11 @@ function localWorker(t){
   const listeners={}
   const self={location:new URL(origin),addEventListener:(type,fn)=>{listeners[type]=fn}}
   const worker=readFileSync(new URL('../../studio/public/article-files.js',import.meta.url),'utf8')
-  runInNewContext(worker,{self,URL,Response,Headers,caches})
+  runInNewContext(worker,{self,URL,Response,Headers,caches,setTimeout:fn=>queueMicrotask(fn)})
   cache.match=async url=>entries.get(new URL(url,origin).pathname)?.clone()
-  function request(path,range,method='GET'){
+  function request(path,range,method='GET',signal){
     let pending
-    listeners.fetch({request:new Request(new URL(path,origin),{method,headers:range?{Range:range}:{}}),
+    listeners.fetch({request:new Request(new URL(path,origin),{method,signal,headers:range?{Range:range}:{}}),
       respondWith(value){pending=value}})
     return pending
   }
@@ -69,6 +69,57 @@ test('local worker never serves partial cache entries as full files or turns the
   }
   cache.match=async()=>{throw new Error('cache unavailable')}
   assert.equal((await request(key)).status,503)
+})
+
+test('local worker reopens a transiently interrupted cache once for preview, metadata and range reads',async t=>{
+  const {cache,request}=localWorker(t)
+  const key='/_linkgo/files/video/clip'
+  const headers={'Content-Type':'video/mp4','Content-Length':'6','Content-Security-Policy':'sandbox'}
+  for(const [failure,range,method,status,body] of [
+    ['open',undefined,'GET',200,'abcdef'],
+    ['match',undefined,'HEAD',200,''],
+    ['body','bytes=1-3','GET',206,'bcd']
+  ]){
+    let attempts=0
+    caches.open=async()=>{
+      attempts++
+      if(failure==='open'&&attempts===1)throw new DOMException('starting','AbortError')
+      return cache
+    }
+    cache.match=async url=>{
+      assert.equal(url,origin+key)
+      if(failure==='match'&&attempts===1)throw new TypeError('interrupted')
+      const data=failure==='body'&&attempts===1?
+        new ReadableStream({start(c){c.error(new TypeError('closed'))}}):'abcdef'
+      return new Response(data,{headers})
+    }
+    const response=await request(key,range,method)
+    assert.equal(response.status,status,failure)
+    assert.equal(attempts,2)
+    assert.equal(response.headers.get('Content-Security-Policy'),'sandbox')
+    if(range)assert.equal(response.headers.get('Content-Range'),'bytes 1-3/6')
+    assert.equal(await response.text(),body)
+  }
+})
+
+test('cancelled, denied, missing and damaged local files never cause repeated reads',async t=>{
+  const {cache,request}=localWorker(t)
+  for(const [issue,status,attempts] of [['aborted',503,1],['denied',503,1],['missing',404,1],['broken',422,1],['offline',503,2]]){
+    const controller=new AbortController()
+    let count=0
+    cache.match=async()=>{
+      count++
+      if(issue==='denied')throw new DOMException('denied','SecurityError')
+      if(issue==='missing')return undefined
+      if(issue==='broken')return new Response('ab',{headers:{'Content-Length':'4'}})
+      if(issue==='aborted')controller.abort()
+      throw new DOMException('offline','AbortError')
+    }
+    const response=await request(path('abcd'),undefined,'GET',controller.signal)
+    assert.equal(response.status,status,issue)
+    assert.equal(count,attempts,issue)
+    assert.equal(response.headers.get('Cache-Control'),'no-store')
+  }
 })
 
 test('local worker supports metadata requests, media seeks and repaired originals without leaking other routes',async t=>{
@@ -244,6 +295,66 @@ test('large file hashing stays compatible with existing SHA-256 and cancellation
   }
   await assert.rejects(digest(blob,controller.signal),{name:'AbortError'})
   assert.equal(reads,1)
+})
+
+for(const failure of ['open','match'])test('a cold '+failure+' during local import reopens the cache once and keeps the exact original',async t=>{
+  const {cache,entries}=browser(t)
+  const original=image('local original')
+  const url=await storeFile(original)
+  let opens=0
+  const open=caches.open
+  caches.open=async name=>{
+    if(++opens===1){
+      if(failure==='open')throw new DOMException('waking up','UnknownError')
+      return {match:async()=>{throw new TypeError('disconnected')}}
+    }
+    return open(name)
+  }
+  assert.equal(await storeFile(original),url)
+  assert.equal(opens,2)
+  assert.equal(cache.writes,1)
+  assert.equal(await entries.get(url).clone().text(),'local original')
+})
+
+test('a cancelled, denied or repeatedly interrupted local import does not start a write',async t=>{
+  const {cache}=browser(t)
+  for(const issue of ['denied','cancelled','offline']){
+    const controller=new AbortController()
+    let reads=0
+    cache.match=async()=>{
+      reads++
+      if(issue==='denied')throw new DOMException('restricted','SecurityError')
+      if(issue==='cancelled')controller.abort()
+      throw new DOMException('lost','AbortError')
+    }
+    await assert.rejects(storeFile(image(issue),controller.signal),issue==='cancelled'?{name:'AbortError'}:/无法保存本地文件/)
+    assert.equal(reads,issue==='offline'?2:1)
+    assert.equal(cache.writes,0)
+  }
+})
+
+test('a lost local import acknowledgement verifies the complete content without writing twice',async t=>{
+  const {entries,cache}=browser(t)
+  const put=cache.put
+  let mode,calls=0
+  cache.put=async(key,response)=>{
+    calls++
+    if(mode==='missing')throw new DOMException('disconnected','NetworkError')
+    if(mode==='changed')response=new Response('other',{headers:response.headers})
+    if(mode==='partial')response=new Response('short',{headers:response.headers,status:206})
+    if(mode==='wrong-name')response.headers.set('Content-Disposition',"attachment; filename*=UTF-8''other.pdf")
+    await put(key,response)
+    throw new DOMException('lost response','AbortError')
+  }
+  for(mode of ['missing','partial','changed','wrong-name']){
+    const file=mode==='wrong-name'?new File(['hello'],'name.pdf',{type:'application/pdf'}):image(mode==='partial'?'short':'hello')
+    await assert.rejects(storeFile(file),/无法保存本地文件/)
+    entries.clear()
+  }
+  mode='saved'
+  assert.equal(await storeFile(image('hello')),path('hello'))
+  assert.equal(calls,5)
+  assert.equal(await entries.get(path('hello')).clone().text(),'hello')
 })
 
 test('cancelled uploads do not start a cache write while waiting for an existing key',async t=>{

@@ -62,3 +62,37 @@ export async function openFileCache(){
   await ensureFileService()
   return reader(await caches.open(cacheName))
 }
+
+export function cacheInterrupted(error:unknown){
+  return (error instanceof Error||error instanceof DOMException)&&
+    ['TypeError','AbortError','NetworkError','NotReadableError','TimeoutError','UnknownError'].includes(error.name)
+}
+
+// One reader per scan or export. A cold open can reject every concurrent
+// lookup. Share the replacement as well, even when the first handle breaks
+// while reading a response body. Only read operations may run in consume.
+export function localFileReader(open:typeof existingFileCache=openFileCache){
+  let first:ReturnType<typeof open>|undefined
+  let replacement:ReturnType<typeof open>|undefined
+  return async function read<T>(path:string,signal:AbortSignal,consume:(stored:Response|undefined)=>Promise<T>){
+    signal.throwIfAborted()
+    const handle=replacement??(first??=open())
+    async function inspect(pending:typeof handle){
+      const cache=await pending
+      signal.throwIfAborted()
+      const stored=await cache?.match(path)
+      signal.throwIfAborted()
+      const result=await consume(stored)
+      signal.throwIfAborted()
+      return result
+    }
+    try{return await inspect(handle)}
+    catch(error){
+      signal.throwIfAborted()
+      if(handle!==first||!cacheInterrupted(error))throw error
+      if(!replacement)await new Promise(resolve=>setTimeout(resolve,150))
+      signal.throwIfAborted()
+      return inspect(replacement??=open())
+    }
+  }
+}

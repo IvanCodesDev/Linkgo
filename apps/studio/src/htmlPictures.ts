@@ -128,6 +128,45 @@ export function renderedBlockPictures(source:string,block:Range){
   return indices.map(i=>pictures[i])
 }
 
+// The extension walks Markdown slots in source order. Reorder whole row
+// groups on the outgoing copy, leaving the article and neighbouring examples
+// untouched. The inert parser materializes optional TBODY tags, so moving
+// a footer cannot join two groups and change the scope of rowspan="0".
+export function orderPictureTables(html:string){
+  if(!articleHtmlBlock(html)||!/<(?:caption|thead|tfoot)\b/i.test(html))return html
+  const chunks:string[]=[]
+  let cursor=0
+  parser.parse(html).iterate({enter(node){
+    if(node.name!=='Element'||!/^<table[\s>]/i.test(html.slice(node.from,node.from+7)))return
+    if(node.node.lastChild?.name!=='CloseTag')return false
+    const original=html.slice(node.from,node.to)
+    const template=document.createElement('template')
+    template.innerHTML=original
+    const root=template.content.firstChild
+    if(root?.nodeName!=='TABLE'||root.nextSibling)return false
+    const pictures=Array.from(template.content.querySelectorAll('img'))
+    if(pictures.length<2)return false
+    for(const table of template.content.querySelectorAll('table')){
+      const header=table.tHead
+      const rank=(el:Element)=>el.tagName==='CAPTION'?0:el.tagName==='COLGROUP'?1:
+        el===header?2:el.tagName==='TFOOT'?4:3
+      const order=Array.from(table.children).sort((a,b)=>rank(a)-rank(b))
+      let index=0
+      // Keep whitespace in place. A new blank line could end the HTML block.
+      const children=Array.from(table.childNodes,n=>n.nodeType===1?order[index++]:n)
+      table.replaceChildren(...children)
+    }
+    const after=template.content.querySelectorAll('img')
+    if(pictures.some((img,i)=>after[i]!==img)){
+      const output=template.innerHTML
+      chunks.push(html.slice(cursor,node.from),original.includes('\r\n')?output.replaceAll('\n','\r\n'):output)
+      cursor=node.to
+    }
+    return false
+  }})
+  return cursor?chunks.join('')+html.slice(cursor):html
+}
+
 export function pictureTag(url:string,label:string){
   const escape=(s:string)=>s.replaceAll('&','&amp;').replaceAll('"','&quot;').replaceAll('<','&lt;').replaceAll('>','&gt;')
   return '<img src="'+escape(url)+'" alt="'+escape(label)+'">'

@@ -8,8 +8,21 @@ self.addEventListener('message',event=>{
 self.addEventListener('fetch',event=>{
   const url=new URL(event.request.url)
   if(url.origin!==self.location.origin||!url.pathname.startsWith(prefix))return
-  event.respondWith(readFile(event.request).catch(()=>failure(503)))
+  event.respondWith(serveFile(event.request))
 })
+async function serveFile(request){
+  // A cold Cache Storage handle or an interrupted body can fail before
+  // the preview gets any bytes. Reopen it once for the original request,
+  // including its Range. Never retry a missing or invalid cache entry.
+  try{return await readFile(request)}
+  catch(error){
+    if(request.signal.aborted||!['TypeError','AbortError','NetworkError','NotReadableError','TimeoutError','UnknownError'].includes(error?.name))
+      return failure(503)
+    await new Promise(resolve=>setTimeout(resolve,250))
+    if(request.signal.aborted)return failure(503)
+    return readFile(request).catch(()=>failure(503))
+  }
+}
 function failure(status,headers={}){
   return new Response(null,{status,headers:{...headers,'Cache-Control':'no-store'}})
 }

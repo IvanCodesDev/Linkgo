@@ -1,5 +1,6 @@
 import {Zip,ZipPassThrough} from 'fflate'
-import {assetFragment,canRestoreFile,completeCachedFile,digest,filePath,matchesAsset,openFileCache,originalName} from './articleFiles'
+import {inlineRaster} from './embeddedPicture'
+import {assetFragment,canRestoreFile,completeCachedFile,digest,filePath,localFileReader,matchesAsset,originalName} from './articleFiles'
 import {blockLinks} from './htmlPictures'
 import {articleResources,resourceAddress} from './editorResources'
 import {checkConvertedMarkdown,clipboardTemplate,compactDeliveryTables,linkDestination,markdownFormulaRanges,markdownParser,openMarkdown,protectTableCells,renderMarkdown} from './markdown'
@@ -26,16 +27,26 @@ export function safeName(title:string){
 }
 
 export function archiveFileReader(){
-  let cache:ReturnType<typeof openFileCache>|undefined
+  const read=localFileReader()
   return async (src:string,signal:AbortSignal,remaining=payloadLimit)=>{
+    signal.throwIfAborted()
+    const raster=inlineRaster(src)
+    if(raster){
+      if(raster.size>remaining)throw new CapacityError(tooLarge)
+      // The exporter uses the detected MIME for new archives, but old
+      // Obsidian reservations still need their original declared suffix.
+      return new Blob([raster.decode()],{type:raster.declared})
+    }
     // Never send requests to a URL supplied by a pasted article.
     const local=filePath(src)
-    const response=local?await (await (cache??=openFileCache())).match(local):
-      src===sample||inlineImage.test(src)?await fetch(src,{signal,redirect:'error'}):undefined
-    if(!response?.ok)throw new Error('文件不存在')
-    signal.throwIfAborted()
-    if(Number(response.headers.get('Content-Length'))>remaining)throw new CapacityError(tooLarge)
-    const blob=await response.blob()
+    async function consume(response:Response|undefined){
+      if(!response?.ok)throw new Error('文件不存在')
+      signal.throwIfAborted()
+      if(Number(response.headers.get('Content-Length'))>remaining)throw new CapacityError(tooLarge)
+      return {response,blob:await response.blob()}
+    }
+    const {response,blob}=local?await read(local,signal,consume):
+      await consume(src===sample||inlineImage.test(src)?await fetch(src,{signal,redirect:'error'}):undefined)
     if(blob.size>remaining)throw new CapacityError(tooLarge)
     if(local&&!completeCachedFile(response,blob))throw new Error('本地文件不完整')
     const name=local?.startsWith('/_linkgo/files/file/')?originalName(response):undefined

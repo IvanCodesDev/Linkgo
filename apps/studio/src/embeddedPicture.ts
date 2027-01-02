@@ -1,32 +1,54 @@
 import {imageType} from '../../extension/imageMetadata.mjs'
 import {formats,inlinePicture,pictureBytes} from './markdownMetadata'
 
-// Decode locally, without a data URL fetch or a canvas round trip. The
-// declared type may be a thumbnail's type rather than the actual original.
-export function embeddedPicture(src:string){
-  const match=inlinePicture.test(src)&&/^data:(image\/[\w.+-]+)(?:;[^,<>]{1,512})?;base64,([a-z\d+/=%\s]*)$/i.exec(src)
-  if(!match)throw Error('不支持该内嵌图片格式')
-  let binary:string,encoded=match[2]
-  if(encoded.includes('%')){
-    try{encoded=decodeURIComponent(encoded)}
-    catch{throw Error('内嵌图片数据损坏，请检查原图后重试')}
+// Keep the original bytes intact. A fragment belongs to this occurrence,
+// whitespace may be escaped, and the MIME label can describe a thumbnail.
+// Only sample the header until a caller actually needs the full file.
+export function inlineMetadata(src:string){
+  const header=/^data:((image\/[\w.+-]+)(?:;[^,<>#]{1,512})?);base64,/i.exec(src)
+  if(!header)return
+  const fragment=src.indexOf('#',header[0].length)
+  let payload=src.slice(header[0].length,fragment<0?undefined:fragment)
+  const corrupt='内嵌图片数据损坏，请检查原图后重试'
+  if(payload.includes('%')){
+    try{payload=decodeURIComponent(payload)}
+    catch{throw Error(corrupt)}
   }
-  // Reject oversized data before atob allocates a second large string.
-  // Line-wrapped Base64 can still represent a picture within the limit.
-  const limit=Math.ceil(pictureBytes/3)*4
-  if(encoded.length>limit){
-    encoded=encoded.replace(/[\t\n\f\r ]+/g,'')
-    if(encoded.length>limit)throw Error('内嵌图片超过 24 MB，请压缩后再试')
-  }
-  try{binary=atob(encoded)}
-  catch{throw Error('内嵌图片数据损坏，请检查原图后重试')}
-  if(!binary)throw Error('内嵌图片内容为空，请检查原图后重试')
-  if(binary.length>pictureBytes)throw Error('内嵌图片超过 24 MB，请压缩后再试')
-  const bytes=new Uint8Array(binary.length)
-  for(let i=0;i<bytes.length;i++)bytes[i]=binary.charCodeAt(i)
-  const declared=imageType(match[1],bytes.subarray(0,256))
-  const type=declared==='image/apng'?'image/png':declared
-  const suffix=formats[type]
+  if(/[\t\n\f\r ]/.test(payload))payload=payload.replace(/[\t\n\f\r ]+/g,'')
+  if(!payload)throw Error('内嵌图片内容为空，请检查原图后重试')
+  if(!/^[a-z\d+/]+={0,2}$/i.test(payload))throw Error(corrupt)
+  const tail=payload.length%4
+  if(tail===1||tail&&payload.endsWith('='))throw Error(corrupt)
+  if(tail)payload+='='.repeat(4-tail)
+  const size=payload.length/4*3-(payload.endsWith('==')?2:payload.endsWith('=')?1:0)
+  const head=Uint8Array.from(atob(payload.slice(0,344)),ch=>ch.charCodeAt(0)).subarray(0,256)
+  const type=imageType(header[2],head)
+  return {payload,head,size,type:type==='image/apng'?'image/png':type,declared:header[1]}
+}
+
+export function inlineRaster(src:string){
+  if(!inlinePicture.test(src))return
+  const info=inlineMetadata(src)
+  if(!info)return
+  const suffix=formats[info.type]
   if(!suffix)throw Error('不支持该内嵌图片格式')
-  return {bytes,type,suffix}
+  const {payload,size}=info
+  function decode(){
+    const bytes=new Uint8Array(size)
+    // Split on a Base64 boundary to avoid a second full-size binary string.
+    for(let i=0;i<payload.length;i+=65536){
+      const binary=atob(payload.slice(i,i+65536))
+      const offset=i/4*3
+      for(let j=0;j<binary.length;j++)bytes[offset+j]=binary.charCodeAt(j)
+    }
+    return bytes
+  }
+  return {...info,suffix,decode}
+}
+
+export function embeddedPicture(src:string){
+  const picture=inlineRaster(src)
+  if(!picture)throw Error('不支持该内嵌图片格式')
+  if(picture.size>pictureBytes)throw Error('内嵌图片超过 24 MB，请压缩后再试')
+  return {bytes:picture.decode(),type:picture.type,suffix:picture.suffix}
 }

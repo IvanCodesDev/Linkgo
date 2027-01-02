@@ -20,7 +20,7 @@ import css from 'highlight.js/lib/languages/css'
 import xml from 'highlight.js/lib/languages/xml'
 import bash from 'highlight.js/lib/languages/bash'
 import {cleanBody,cleanBodyElement,type Draft} from './data'
-import {articleHtmlBlock,figureBlock,renderedBlockPictures,pictureTag} from './htmlPictures'
+import {articleHtmlBlock,figureBlock,orderPictureTables,renderedBlockPictures,pictureTag} from './htmlPictures'
 import {markdownFileAddress,pictureLabel} from './articleFiles'
 export {pictureLabel} from './articleFiles'
 
@@ -861,15 +861,24 @@ export function distributionMarkdown(source:string|undefined,html:string|HTMLTem
   const plan=sourcePictures(source)
   if(plan.pictures.length!==images.length)return fallback()
   const marked=replacePictures(source,plan,images)
-  if(!/<figure[\s>]/i.test(marked))return marked
+  const reorder=plan.pictures.some((picture,i)=>i>0&&picture.from<plan.pictures[i-1].from)
+  if(!reorder&&!/<figure[\s>]/i.test(marked))return marked
   // Keep working Markdown outside the group byte-for-byte, including
   // fences with HTML samples. Convert uploaded, sanitized images only.
   const parts:string[]=[]
   let cursor=0
   markdownParser.parse(marked).iterate({enter({name,from,to,node}){
-    if(name!=='HTMLBlock'||node.parent?.name!=='Document')return
+    if(name!=='HTMLBlock')return
     const block=marked.slice(from,to)
-    if(!figureBlock(block))return
+    if(reorder&&/<table[\s>]/i.test(block)){
+      const ordered=orderPictureTables(block)
+      if(ordered!==block){
+        parts.push(marked.slice(cursor,from),ordered)
+        cursor=to
+        return
+      }
+    }
+    if(node.parent?.name!=='Document'||!figureBlock(block))return
     const converted=pastedMarkdown(cleanBody(block),undefined,undefined,true)
     const before=marked.slice(cursor,from)
     parts.push(before)

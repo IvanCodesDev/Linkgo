@@ -160,15 +160,17 @@ export function temporaryImageLink(href:string,candidates:string[],base?:string)
 
 async function embeddedFile(src:string,signal:AbortSignal){
   signal.throwIfAborted()
-  if(src.length>pictureBytes*4/3+1024)return
   try{
     // Use the same byte checks as Markdown, HTML and ZIP imports. Never
     // retry invalid raster data as a URL or save an error page as an image.
     if(inlinePicture.test(src)&&/;base64,/i.test(src.slice(0,580))){
-      const {bytes,type,suffix}=embeddedPicture(src.split('#',1)[0])
+      // A valid picture can exceed the raw URL budget through line breaks
+      // or percent escapes. embeddedPicture checks size before decoding.
+      const {bytes,type,suffix}=embeddedPicture(src)
       return new File([bytes],'image.'+suffix,{type})
     }
     // Preserve browser decoding for non-Base64 input and SVG.
+    if(src.length>pictureBytes*4/3+1024)return
     const blob=await (await fetch(src,{signal})).blob()
     if(blob.size&&blob.size<=pictureBytes&&blob.type.startsWith('image/'))
       return new File([blob],'image',{type:blob.type})

@@ -1,5 +1,5 @@
 import {archiveLimit,payloadLimit as limit,storedArchive} from './storedArchive'
-import {assetFragment,assetKey,attachmentName,canRestoreFile,completeCachedFile,digest,existingFileCache,filePath,kindOf,matchesAsset,openFileCache,originalName,storeBackupAsset} from './articleFiles'
+import {assetFragment,assetKey,attachmentName,canRestoreFile,completeCachedFile,digest,ensureFileService,existingFileCache,filePath,kindOf,localFileReader,matchesAsset,originalName,storeBackupAsset} from './articleFiles'
 import {cleanBody,platforms,type Draft} from './data'
 import {markdownParser} from './markdown'
 import {inlinePicture,isObsidianNoteId} from './markdownMetadata'
@@ -81,19 +81,19 @@ export async function backupLibrary(drafts:Draft[],signal:AbortSignal,progress:P
   }
   if(paths.size>maxFiles)throw new Error('文件数量超过 10000 个，请分批备份。')
   const zip=archive(signal,tooLarge)
-  const cache=paths.size?await existingFileCache():undefined
+  const read=localFileReader(existingFileCache)
   let total=0
   for(const [path,title] of paths){
     signal.throwIfAborted()
     const step='正在备份文件 '+(resources.length+1)+' / '+paths.size
     progress(step)
-    const response=await cache?.match(path)
-    signal.throwIfAborted()
     const missing='《'+title.slice(0,60)+'》缺少本地文件，请补回后再备份。'
-    if(!response?.ok)throw new Error(missing)
-    // Reject large video attachments before materializing their payload.
-    if(Number(response.headers.get('Content-Length'))>limit-total)throw new Error(tooLarge)
-    const blob=await response.blob()
+    const {response,blob}=await read(path,signal,async response=>{
+      if(!response?.ok)throw new Error(missing)
+      // Reject large video attachments before materializing their payload.
+      if(Number(response.headers.get('Content-Length'))>limit-total)throw new Error(tooLarge)
+      return {response,blob:await response.blob()}
+    })
     if(!blob.size)throw new Error(missing)
     if(!completeCachedFile(response,blob))throw new Error('《'+title.slice(0,60)+'》的本地文件不完整，请补回原文件后再备份。')
     total+=blob.size
@@ -191,7 +191,7 @@ export async function repairFromBackup(backup:Blob,missing:string[],signal:Abort
     if(!needed.delete(path))continue
     progress('正在补回文件 '+(repaired.length+1))
     signal.throwIfAborted()
-    if(!repaired.length)await openFileCache()
+    if(!repaired.length)await ensureFileService()
     signal.throwIfAborted()
     repaired.push(await storeBackupAsset(file,key,signal))
   }
@@ -262,7 +262,7 @@ function remap(article:Saved,resolve:(path:string)=>string):Saved{
 async function restoreAssets(plan:Plan,signal:AbortSignal,progress:Progress){
   const urls=new Map<string,string>()
   if(!plan.files.size)return urls
-  const cache=await openFileCache()
+  const read=localFileReader()
   const pending=new Map<string,File>()
   let bytes=0
   for(const [path,{file,digest:hash}] of plan.files){
@@ -273,9 +273,9 @@ async function restoreAssets(plan:Plan,signal:AbortSignal,progress:Progress){
     const target='/_linkgo/files/'+kind+'/'+key
     let reuse=false
     for(const candidate of new Set([path,target])){
-      const stored=await cache.match(candidate)
-      if(!stored)continue
-      const blob=await stored.blob()
+      const entry=await read(candidate,signal,async stored=>stored?{stored,blob:await stored.blob()}:undefined)
+      if(!entry)continue
+      const {stored,blob}=entry
       if(completeCachedFile(stored,blob)&&blob.type.split(';')[0]===file.type&&blob.size===file.size&&await digest(blob,signal)===hash&&
         (kind!=='file'||(originalName(stored)??candidate.split('/').at(-1))===file.name)){
         urls.set(path,candidate)

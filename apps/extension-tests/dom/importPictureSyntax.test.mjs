@@ -2,10 +2,11 @@ import assert from 'node:assert/strict'
 import test,{after} from 'node:test'
 import {JSDOM} from 'jsdom'
 import {hooks,studio} from './studioHooks.mjs'
+import {articlePicturePlan} from '../../extension/imageData.js'
 
 const dom=new JSDOM('',{url:'http://127.0.0.1:5176/'})
 after(()=>{hooks.deregister();dom.window.close()})
-for(const key of ['window','document','location','Node','NodeFilter','HTMLElement','Element','CustomEvent','DOMParser'])globalThis[key]=dom.window[key]
+for(const key of ['window','document','location','Node','NodeFilter','HTMLElement','Element','CustomEvent','DOMParser','HTMLImageElement','HTMLAnchorElement'])globalThis[key]=dom.window[key]
 const {zipSync,strToU8}=studio('fflate')
 const {openArticleZip}=await import('../../studio/src/markdownArchive.ts')
 const {inspectMarkdown,importMarkdown,supplyImportPictures}=await import('../../studio/src/markdownImport.ts')
@@ -18,6 +19,27 @@ function file(path,data){
   return f
 }
 const root='/_linkgo/files/image/'
+test('the workbench can distribute tutorials about asset markers without changing their examples',async()=>{
+  const {renderDraftBody}=await import('../../studio/src/markdown.ts')
+  const {prepareContent}=await import('../../studio/src/deliveryContent.ts')
+  const key='linkgoasset'+'f'.repeat(32)
+  const example='![图文]('+key+')'
+  const tag='<img src="'+key+'">'
+  const sample='![photo](https://example.org/example.png)'
+  for(const prefix of ['~~~md\n'+example+'\n~~~','    '+example,'\\'+example,
+    '> ~~~html\n> '+tag+'\n> ~~~','\x60'+example+'\x60','\x60\x60跨行\n'+tag+'\x60\x60']){
+    const markdown=prefix+'\n\n'+sample
+    const article={id:'demo',title:'示例',markdown,body:'',targets:['csdn']}
+    const prepared=prepareContent(article,'csdn',renderDraftBody(article))
+    const images=Array.from(prepared.markers.values(),marker=>({marker}))
+    assert.equal(images.length,1,prefix)
+    const render=articlePicturePlan('CSDN',{html:prepared.fragment.innerHTML,markdown:prepared.markdown,images})
+    assert.deepEqual(render.order,[images[0].marker])
+    const result=render(new Map([[images[0].marker,'https://example.org/uploaded.png']]))
+    assert.equal(result.markdown,markdown.replace('example.png','uploaded.png'))
+    assert.equal(article.markdown,markdown)
+  }
+})
 async function restore(plan){
   const files=[]
   const draft=await importMarkdown(plan,signal,()=>{},async image=>{
@@ -405,7 +427,8 @@ test('folder, ZIP and Obsidian references resolve APNG and JFIF aliases without 
   }
 })
 
-test('inline JPG and APNG aliases save their actual type on export and restore without a server',async()=>{
+test('inline JPG and APNG aliases save their actual type on export and restore without a server',async t=>{
+  t.mock.method(globalThis,'fetch',()=>assert.fail('no request for an embedded raster'))
   for(const [label,payload,ext] of [['jpg',gif1,'gif'],['apng',png1,'png'],['pjpeg',png1,'png']]){
     const url='data:image/'+label+';name=a.'+label+';base64,'+payload.toString('base64')
     const {blob,filename}=await exportMarkdown({source:'![图]('+url+')',title:'内嵌图片',images:new Map()},signal,()=>{})
@@ -693,6 +716,19 @@ test('unsupported and corrupt embedded Markdown images fail before storage with 
     'image/png;base64,'+'A'.repeat(4000)+'PRIVATE%']){
     const doc=file('文档.md','前文\n\n![插图](data:'+value+')\n\n尾段')
     await assert.rejects(inspectMarkdown(doc,[doc]),e=>/内嵌图片/.test(e.message)&&e.message.length<80&&!e.message.includes('PRIVATE'))
+  }
+})
+
+test('embedded raster bytes stay identical across Base64 chunk boundaries and short final blocks',async()=>{
+  const {embeddedPicture}=await import('../../studio/src/embeddedPicture.ts')
+  for(const length of [49151,49152,49153,98306]){
+    const original=Buffer.alloc(length)
+    for(let i=0;i<length;i++)original[i]=i%251
+    png1.copy(original)
+    const encoded=original.toString('base64').replace(/=+$/,'').replace(/.{99}/g,'$&%0D%0A')
+    const picture=embeddedPicture('data:image/gif;base64,'+encoded+'#xywh=0,0,12,12')
+    assert.equal(picture.type,'image/png')
+    assert.deepEqual(Buffer.from(picture.bytes),original)
   }
 })
 

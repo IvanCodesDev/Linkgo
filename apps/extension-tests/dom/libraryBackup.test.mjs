@@ -157,6 +157,69 @@ test('library ZIP keeps Markdown, shared cover, audio/video and file names acros
   assert.equal(writes.length,4)
 })
 
+test('a cold backup read is retried before any bytes are added to the archive',async t=>{
+  const {reads}=cache(t)
+  const open=caches.open
+  const notes=[{...draft,cover:image,markdown:'[附件]('+pdf+')'}]
+  let opens=0
+  caches.open=async()=>{
+    const reader=await open()
+    if(++opens!==1)return reader
+    return {match:async path=>{
+      const response=await reader.match(path)
+      if(reads.length===2)response.blob=async()=>{throw new DOMException('cold','NotReadableError')}
+      return response
+    }}
+  }
+  const {blob}=await backupLibrary(notes,signal,noop)
+  const plan=await inspectLibrary(blob,signal,noop)
+  assert.equal(opens,2)
+  assert.equal(reads.length,3)
+  assert.equal(reads[1],reads[2])
+  assert.equal(plan.files.size,2)
+  assert.equal(await plan.files.get(image).file.text(),'photo')
+  assert.equal(await plan.files.get(pdf).file.text(),'pdf')
+  caches.has=async()=>false
+  await assert.rejects(backupLibrary(notes,signal,noop),/缺少本地文件/)
+  assert.equal(opens,2,'inventory must not create a missing cache')
+})
+
+test('restore checks the original again after an interrupted lookup before reusing or rejecting it',async t=>{
+  cache(t)
+  const {blob}=await backupLibrary([{...draft,cover:image}],signal,noop)
+  const plan=await inspectLibrary(blob,signal,noop)
+  const {stored,writes}=destination(t)
+  const open=caches.open
+  let reads=0
+  caches.open=async()=>({...await open(),match:async path=>{
+    if(++reads%2===1)throw new TypeError('disconnected')
+    return stored.get(path)?.clone()
+  }})
+  stored.set(image,new Response('wrong',{headers:{'Content-Type':'image/png'}}))
+  await assert.rejects(restoreLibrary(plan,signal,noop),/未覆盖/)
+  assert.equal(await stored.get(image).clone().text(),'wrong')
+  stored.set(image,new Response('photo',{headers:{'Content-Type':'image/png'}}))
+  assert.equal((await restoreLibrary(plan,signal,noop))[0].cover,image)
+  assert.equal(reads,4)
+  assert.deepEqual(writes,[])
+})
+
+test('repairing a missing local photo does not require an extra cache open before writing',async t=>{
+  cache(t)
+  const {blob}=await backupLibrary([{...draft,cover:image}],signal,noop)
+  const {stored,writes}=destination(t)
+  let opens=0
+  const open=caches.open
+  caches.open=async()=>{
+    if(++opens===1)throw new DOMException('starting','AbortError')
+    return open()
+  }
+  assert.deepEqual(await repairFromBackup(blob,[image],signal,noop),[image])
+  assert.equal(opens,2)
+  assert.deepEqual(writes,[image])
+  assert.equal(await stored.get(image).clone().text(),'photo')
+})
+
 test('backup refuses missing files, corrupt cached pictures and invalid cover links',async t=>{
   const {files}=cache(t)
   files.delete(pdf)

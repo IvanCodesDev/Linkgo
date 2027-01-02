@@ -326,7 +326,12 @@ export function MarkdownEditor({draft,update,notify,onBusy,coverBusy,repair,save
               const {source,missing,linked,unloadedYuque,deniedCount,deniedProvider}=await paste(signal,
                 (done,total)=>progress('正在保存粘贴的图片 '+done+'/'+total),undefined,undefined,access.ask)
               signal.throwIfAborted()
-              if(deniedCount)callbacks.current.notify((deniedProvider==='图床'?'图床':deniedProvider+' ')+'拒绝读取 '+deniedCount+' 处图片，请更新链接后重新复制，或在「管理文件」中补选原图。')
+              if(deniedCount){
+                const documentName=dingTalk?'钉钉文档':tencentDocs?'腾讯文档':''
+                const count=missing&&documentName?documentName+'有 '+missing+' 处图片未导入。':''
+                const provider=deniedProvider==='图床'?'图床':deniedProvider+' '
+                callbacks.current.notify(count+provider+'拒绝读取 '+deniedCount+' 处图片，请更新链接后重新复制，或在「管理文件」中补选原图。')
+              }
               else if(unloadedYuque&&unloadedYuque===missing)callbacks.current.notify('语雀有 '+unloadedYuque+' 张图未加载。请在原文滚动查看图片后重新复制，或在「管理文件」中补图。')
               else if(missing&&dingTalk)callbacks.current.notify('钉钉文档有 '+missing+' 处图片未导入。请在原文加载后重新复制，或在「管理文件」中补图。')
               else if(missing&&tencentDocs)callbacks.current.notify('腾讯文档有 '+missing+' 处图片未导入。请等原文加载完成后重新复制，或在「管理文件」中补图。')

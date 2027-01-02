@@ -1,7 +1,7 @@
 import {pictureMime} from './markdownMetadata.ts'
 import {rasterType} from '../../extension/imageMetadata.mjs'
-import {cacheName,ensureFileService,fileCacheKey} from './fileService.ts'
-export {ensureFileService,existingFileCache,openFileCache,resumeFileService} from './fileService.ts'
+import {cacheInterrupted,cacheName,ensureFileService,fileCacheKey} from './fileService.ts'
+export {ensureFileService,existingFileCache,localFileReader,openFileCache,resumeFileService} from './fileService.ts'
 
 export type FileKind='image'|'video'|'audio'|'file'
 export const fileKinds:Record<FileKind,string>={image:'图片',video:'视频',audio:'音频',file:'附件'}
@@ -186,21 +186,42 @@ async function writeFile(file:File,kind:FileKind,url:string,signal?:AbortSignal,
   const headers=new Headers({'Content-Type':storedType(file),'Accept-Ranges':'bytes',
     'Content-Length':String(file.size),'X-Content-Type-Options':'nosniff','Content-Security-Policy':"sandbox; default-src 'none'"})
   if(kind==='file')headers.set('Content-Disposition',"attachment; filename*=UTF-8''"+encodeURIComponent(file.name))
-  try{
+  const key=fileCacheKey(url)
+  async function inspect(){
+    signal?.throwIfAborted()
     const cache=await caches.open(cacheName)
+    signal?.throwIfAborted()
     if(reuseHash){
-      const existing=await cache.match(fileCacheKey(url))
+      const existing=await cache.match(key)
       signal?.throwIfAborted()
       if(existing?.ok&&existing.headers.get('Content-Length')===String(file.size)&&
         existing.headers.get('Content-Type')===storedType(file)&&(kind!=='file'||originalName(existing)===file.name)){
         // A valid-looking cache key and byte count do not prove the stored
         // content survived intact. A fresh original can heal that exact key.
         const cached=await existing.blob().catch(()=>undefined)
-        if(cached&&completeCachedFile(existing,cached)&&await digest(cached,signal)===reuseHash)return url
+        if(cached&&completeCachedFile(existing,cached)&&await digest(cached,signal)===reuseHash)return {cache,matched:true}
       }
     }
+    return {cache,matched:false}
+  }
+  try{
+    // Reopen a cold handle once, before writing. A miss is a valid lookup.
+    const {cache,matched}=await inspect().catch(async error=>{
+      signal?.throwIfAborted()
+      if(!cacheInterrupted(error))throw error
+      await new Promise(resolve=>setTimeout(resolve,150))
+      return inspect()
+    })
     signal?.throwIfAborted()
-    await cache.put(fileCacheKey(url),new Response(file,{headers}))
+    if(matched)return url
+    try{
+      await cache.put(key,new Response(file,{headers}))
+    }catch(error){
+      // A lost acknowledgement can follow a successful local commit. Only
+      // exact readback of the original is proof. Never send a second put.
+      signal?.throwIfAborted()
+      if(!reuseHash||!cacheInterrupted(error)||!(await inspect()).matched)throw error
+    }
     // Cache.put cannot be interrupted. Never delete a content-addressed
     // file shared by other drafts, but stop the cancelled caller here.
     signal?.throwIfAborted()
