@@ -6,7 +6,8 @@ import {articleLines} from './articleLines'
 import {forTarget} from './variants'
 import type {Draft} from './data'
 import type {Target} from './tasks'
-import {canRestoreImage,checkedLocalImage,filePath,isLocalImage,openFileCache} from './articleFiles'
+import {canRestoreImage,checkedLocalImage,filePath,isLocalImage,localFileReader} from './articleFiles'
+import {inlineMetadata} from './embeddedPicture'
 import {assetMarker,compactDeliveryTables,coverMarkdown,distributionMarkdown,renderDraftBody,startsWithCover} from './markdown'
 import {unwrapLocalPictures,unwrapMarkedPictures} from './deliveryPictureLinks'
 import {hasFormula} from './formulaSyntax'
@@ -182,7 +183,7 @@ export function inspectArticle(article:Draft,selected:Target[],info?:BodyInfo,re
 }
 
 export function plannedCovers(article:Draft,allowed:Target[]){
-  return Object.fromEntries(allowed.map(id=>[id,id==='baijiahao'?'':forTarget(article,id).cover||'']))
+  return Object.fromEntries(allowed.map(id=>[id,forTarget(article,id).cover||'']))
 }
 
 // Keep the inspection result in memory. Never put signed image URLs in the route.
@@ -235,17 +236,14 @@ function loadImage(src:string,signal:AbortSignal,measure?:(image:HTMLImageElemen
 // Browsers may still display a decoded image after the underlying file has
 // been evicted. A later upload needs the original bytes as well as a preview.
 function pictureLoader(metadata?:Map<string,PictureInfo>,files?:ReadonlyMap<string,Blob>,measureRemote=false){
-  let local:ReturnType<typeof openFileCache>|undefined
+  const read=localFileReader()
   // A full URL, a relative path and several crop fragments can refer to
   // one cached file. Keep just its metadata for this scan. Each distinct
   // view still needs its own decode and dimensions.
   const originals=new Map<string,ReturnType<typeof inspectOriginal>>()
   async function inspectOriginal(path:string,signal:AbortSignal){
-    const cache=await (local??=openFileCache())
-    signal.throwIfAborted()
-    const stored=await cache.match(path)
-    if(!stored?.ok)return
-    const blob=await checkedLocalImage(stored,path,signal)
+    const blob=await read(path,signal,async stored=>stored?.ok?checkedLocalImage(stored,path,signal):undefined)
+    if(!blob)return
     const head=metadata?new Uint8Array(await blob.slice(0,256).arrayBuffer()):undefined
     const type=imageType(blob.type,head)
     const animated=!!head&&animationContainer.test(type)&&await pictureAnimation(blob,head)
@@ -278,21 +276,14 @@ function pictureLoader(metadata?:Map<string,PictureInfo>,files?:ReadonlyMap<stri
         animated=info.animated
       }catch{return false}
     }else if(metadata){
-      const prefix=/^data:(image\/[\w.+-]+)(?:;[^,]{1,512})?;base64,/i.exec(src)
-      if(prefix){
-        type=imageType(prefix[1])
-        // The data URL decoder ignores ASCII whitespace. Count and sample
-        // the same payload, including images wrapped across several lines.
-        const raw=src.slice(prefix[0].length)
-        const payload=/[\t\n\f\r ]/.test(raw)?raw.replace(/[\t\n\f\r ]/g,''):raw
-        try{
-          const head=(length:number)=>Uint8Array.from(atob(payload.slice(0,Math.ceil(length/3)*4)),char=>char.charCodeAt(0))
-          const sample=head(256)
-          type=imageType(type,sample)
-          if(animationContainer.test(type))animated=await pictureAnimation(payload,sample)
-        }catch{/* The decoder below reports invalid image data. */}
-        bytes=Math.floor(payload.length*3/4)-(payload.endsWith('==')?2:payload.endsWith('=')?1:0)
-      }
+      try{
+        const info=inlineMetadata(src)
+        if(info){
+          type=info.type
+          bytes=info.size
+          if(animationContainer.test(type))animated=await pictureAnimation(info.payload,info.head)
+        }
+      }catch{return false}
     }
     return loadImage(src,signal,ifLoaded=>{
       metadata?.set(src,{type:type.toLowerCase(),bytes,animated,width:ifLoaded.naturalWidth,height:ifLoaded.naturalHeight})

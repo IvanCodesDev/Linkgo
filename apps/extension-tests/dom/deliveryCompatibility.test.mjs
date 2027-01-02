@@ -12,6 +12,7 @@ const {targets}=await import('../../studio/src/deliveryTargets.ts')
 const {taskBodies}=await import('../../studio/src/sendDraft.ts')
 const {deliverySnapshot}=await import('../../studio/src/deliverySnapshot.ts')
 const {renderDraftBody}=await import('../../studio/src/markdown.ts')
+const {forTarget,coversFor}=await import('../../studio/src/variants.ts')
 
 const source='https://example.org/share.png'
 const signed=source+'?token=PRIVATE'
@@ -23,6 +24,26 @@ const check=(doc,prepare=taskBodies(doc),signal=new AbortController().signal,pro
 const note=(result,id,label)=>result.compatibility.platforms[id]?.find(item=>item.label===label)
 const complex=[prose+' $x$','![]('+source+')','| a | b |\n|---|---|\n| 2 | $c$ |','$$\nx\n=\ny\n$$',
   '~~~md\n$$sample$$\n![example](https://example.org/fake.png)\n~~~'].join('\n\n')
+
+for(const [name,variant] of [['default',null],['edited title',{title:'自定义文章标题'}],['legacy',{cover:source}]]){
+  test('Baijiahao / keep the manual cover reminder but exclude the file on '+name,async()=>{
+    const coverCrop={original:local,ratio:'16:9',x:.5,y:.5,zoom:1}
+    const doc=article(['baijiahao','juejin'],{cover:signed,coverCrop,variants:variant?{baijiahao:variant}:undefined})
+    const before=structuredClone(doc)
+    const result=await check(doc)
+    assert.deepEqual(result.blocked,[])
+    assert.equal(note(result,'baijiahao','封面')?.value,'请在百家号编辑页自行选择')
+    const output=forTarget(doc,'baijiahao')
+    assert.equal(output.cover,undefined)
+    assert.equal(output.coverCrop,undefined)
+    assert.equal(output.title,variant?.title??doc.title)
+    assert.deepEqual(coversFor(doc,['baijiahao']),[])
+    assert.deepEqual(coversFor(doc,doc.targets),[signed])
+    assert.equal(forTarget(doc,'juejin').coverCrop,coverCrop)
+    assert.equal(note(await check(article(['baijiahao'])),'baijiahao','封面'),undefined)
+    assert.deepEqual(doc,before)
+  })
+}
 
 test('all targets rehearse the actual article without reading files, calling extensions or exposing content',async t=>{
   const doc=article(Object.keys(targets),{markdown:complex,cover:signed,excerpt:'介'.repeat(99)+'🌱'+'字'.repeat(22)})

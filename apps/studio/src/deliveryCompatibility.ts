@@ -103,7 +103,7 @@ function conversionKey(id:Target,format:Format,article:Draft,original:Body){
   return [media,table,!!prefix].join(':')
 }
 
-function describe(article:Draft,id:Target,format:Format,original:Body,result:Converted){
+function describe(article:Draft,id:Target,format:Format,original:Body,result:Converted,sourceHasCover:boolean){
   const {textPost,cloudDrive,renderMath,personal}=format
   const {math,images,tables,code}=original
   const {mathImages,pipeTables,post}=result
@@ -114,7 +114,7 @@ function describe(article:Draft,id:Target,format:Format,original:Body,result:Con
     details.push({label,value,tone})
     if(confirm||tone==='repair')alerts.push(label+' · '+value)
   }
-  const cover=id==='baijiahao'?undefined:article.cover
+  const cover=article.cover
   const reused=!!cover&&original.first(cover)
   const word=cloudDrive||personal||id==='netease'
   const unresolved=id==='feishu'&&!format.destination
@@ -138,7 +138,7 @@ function describe(article:Draft,id:Target,format:Format,original:Body,result:Con
     if(limited)add('正文',limited+' 模式超过 40000 个字符，请缩短正文或链接','change',true)
     else add('正文','按发帖页的编辑模式填写文字帖')
   }else if(id==='stackoverflow'&&post)add('正文','Markdown '+post.markdownSize+' / 30000 字符，等待提问页自动保存')
-  if(id==='baijiahao'&&article.cover)add('封面','请在百家号编辑页自行选择','change')
+  if(id==='baijiahao'&&sourceHasCover)add('封面','请在百家号编辑页自行选择','change')
   if(cover){
     if(textPost){
       const linked=plan?.[0]==='l'
@@ -255,7 +255,7 @@ export async function inspectConversions(article:Draft,report:Preflight,session:
         signal.throwIfAborted()
         completed.set(key,{cover,value:result})
       }
-      const {details,alerts}=describe(outgoing,id,format,original,result)
+      const {details,alerts}=describe(outgoing,id,format,original,result,!!article.cover)
       compatibility.platforms[id]=details
       // Keep routine information tucked away. Confirm conversions that lose
       // editability, HTML fallbacks and the exact numbers of missing photos.

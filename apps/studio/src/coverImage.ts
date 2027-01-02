@@ -1,4 +1,5 @@
-import {checkedLocalImage,filePath,imageFile,storeFile} from './articleFiles'
+import {checkedLocalImage,existingFileCache,filePath,imageFile,localFileReader,storeFile} from './articleFiles'
+import {inlineRaster} from './embeddedPicture'
 import {pictureAnimation} from '../../extension/imageMetadata.mjs'
 import {coverPresets,defaultCrop,outputSize,presetSize,rectangle,type Crop,type SavedCrop,type Size} from './coverGeometry'
 import {usesNativeCover} from './deliveryFormats'
@@ -10,14 +11,22 @@ export type CoverSource={bitmap:ImageBitmap,file:File,animated:boolean}
 export type CroppedCover={cover:string,coverCrop:SavedCrop}
 
 export async function loadCover(src:string,signal:AbortSignal,checked?:Blob):Promise<CoverSource>{
+  signal.throwIfAborted()
   const path=filePath(src)
   let blob:Blob
   if(checked){
     blob=checked
   }else if(path?.startsWith('/_linkgo/files/image/')){
-    blob=await checkedLocalImage(await fetch(path,{signal}),path,signal)
+    // A saved cover can outlive the preview worker that first served it.
+    // Reopen an interrupted local read once, keeping integrity failures final.
+    const read=localFileReader(existingFileCache)
+    blob=await read(path,signal,async stored=>{
+      if(!stored)throw Error('无法读取封面原图')
+      return checkedLocalImage(stored,path,signal)
+    })
   }else if(src==='/assets/city-walk.webp'||/^data:image\//i.test(src)){
-    blob=await (await fetch(src,{signal})).blob()
+    const raster=inlineRaster(src)
+    blob=raster?new Blob([raster.decode()],{type:raster.type}):await (await fetch(src,{signal})).blob()
   }else{
     const {remotePicture}=await import('./distributionImages')
     blob=await remotePicture(src,signal)
@@ -80,22 +89,35 @@ async function render(source:CoverSource,crop:Crop,signal:AbortSignal,exact?:Siz
 
 export type CoverKey=Target|'general'
 export async function saveCovers(source:CoverSource,choices:ReadonlyMap<CoverKey,Crop>,signal:AbortSignal){
+  return generateCovers(source,choices,signal,'manual')
+}
+
+async function generateCovers<K extends CoverKey>(source:CoverSource,choices:ReadonlyMap<K,Crop>,signal:AbortSignal,mode:'manual'|'automatic'){
   // Pin the original locally even when a URL expires. Commit all article
   // changes together only after every selected crop has been written.
   const original=await storeFile(source.file,signal)
-  const copies=new Map<string,string>()
-  const results=new Map<CoverKey,CroppedCover>()
+  const copies=new Map<string,string|null>()
+  const results=new Map<K,CroppedCover>()
   for(const [id,{ratio,x,y,zoom}] of choices){
     signal.throwIfAborted()
     const crop={ratio,x,y,zoom}
     const exact=presetSize(id==='general'?undefined:id,crop)
     const key=JSON.stringify([rectangle(source.bitmap,crop),exact])
     let cover=copies.get(key)
-    if(!cover){
-      const file=await render(source,crop,signal,exact)
-      cover=await storeFile(file,signal)
+    if(cover===undefined){
+      try{
+        const file=await render(source,crop,signal,exact)
+        cover=await storeFile(file,signal)
+      }catch(error){
+        signal.throwIfAborted()
+        // Manual edits commit as a batch. Automatic preflight can instead
+        // ask approval for the original on just the affected dimensions.
+        if(mode==='manual')throw error
+        cover=null
+      }
       copies.set(key,cover)
     }
+    if(cover===null)continue
     results.set(id,{cover,coverCrop:{original,...crop}})
   }
   signal.throwIfAborted()
@@ -128,8 +150,12 @@ export async function automaticCovers(article:Draft,allowed:Target[],files:Reado
     try{
       image=await loadCover(src,signal,checked)
       if(image.animated)continue
-      const results=await saveCovers(image,choices,signal)
-      for(const [id,cover] of results)if(id!=='general')copies[id]=cover
+      const results=await generateCovers(image,choices,signal,'automatic')
+      for(const id of choices.keys()){
+        const cover=results.get(id)
+        if(cover)copies[id]=cover
+        else failed.push(id)
+      }
     }catch{
       signal.throwIfAborted()
       failed.push(...choices.keys())

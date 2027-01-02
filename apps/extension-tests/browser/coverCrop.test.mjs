@@ -29,6 +29,115 @@ async function dialog(page){
   return modal
 }
 
+test('cover / editing only the Baijiahao title keeps its manual cover reminder and the original article',async t=>{
+  const app=await browserWriter(t,{origin:'https://example.test',options:{bundled:true},pages:()=>''})
+  const {page}=app
+  await article(page,app.pictures[0].source)
+  const original=await cover(page).getAttribute('src')
+  await pickTarget(page,'百家号')
+  await page.locator('aside .inspect-delivery').click()
+  const review=page.locator('dialog.review[open]')
+  const row=review.locator('[data-platform=baijiahao]')
+  const reminder=row.getByText('封面 · 请在百家号编辑页自行选择',{exact:true})
+  await row.locator('.review-target summary').click()
+  assert.equal(await reminder.count(),1)
+  await row.getByLabel('百家号本次标题').fill('这是百家号的临时标题')
+  await button(review,'重新检查').click()
+  await review.getByRole('button',{name:/^(分发到 1 个平台|确认转换并分发)$/}).waitFor()
+  assert.equal(await reminder.count(),1)
+  assert.equal(await row.locator('.review-cover').count(),0)
+  await button(review,'返回编辑').click()
+  assert.equal(await page.getByLabel('文章标题').inputValue(),title)
+  assert.equal(await cover(page).getAttribute('src'),original)
+  app.assertHealthy()
+})
+
+for(const mode of ['cold','partial','wrong','cancel'])test('cover / a disconnected local preview does not prevent safe original reads on '+mode,async t=>{
+  const app=await browserWriter(t,{origin:'https://example.test',options:{bundled:true},pages:()=>''})
+  const {page}=app
+  await article(page,app.pictures[0].source)
+  const original=await cover(page).getAttribute('src')
+  await page.evaluate(({original,mode})=>{
+    const fetch=window.fetch,match=Cache.prototype.match
+    const counts=window.cropIO={preview:0,cache:0}
+    window.fetch=async function(input,...args){
+      if(String(input).includes(original)){
+        counts.preview++
+        throw TypeError('preview unavailable')
+      }
+      return fetch.call(this,input,...args)
+    }
+    Cache.prototype.match=async function(input,...args){
+      if(String(input).endsWith(original)&&++counts.cache===1){
+        if(mode==='cold')throw new DOMException('cold cache','AbortError')
+        if(mode==='partial')return new Response('a',{status:206,headers:{'Content-Type':'image/png'}})
+        if(mode==='wrong'){
+          const file=await match.call(this,input,...args)
+          return new Response(new Blob([await file.blob(),'x']),{headers:{'Content-Type':'image/png'}})
+        }
+        await new Promise(resolve=>{window.finishCrop=resolve})
+        throw new DOMException('interrupted','AbortError')
+      }
+      return match.call(this,input,...args)
+    }
+  },{original,mode})
+  await button(page,'调整封面').click()
+  const modal=page.getByRole('dialog',{name:'调整封面'})
+  if(mode==='cancel'){
+    await page.waitForFunction(()=>typeof window.finishCrop==='function')
+    await button(modal,'取消').click()
+    await page.evaluate(()=>window.finishCrop?.())
+    await page.waitForTimeout(250)
+  }else{
+    await modal.locator('.crop-frame,[role=alert]').first().waitFor()
+    if(mode!=='cold'){
+      assert.equal(await modal.locator('.crop-frame').count(),0)
+      assert.deepEqual(await page.evaluate(()=>window.cropIO),{preview:0,cache:1})
+      await button(modal,'重新读取').click()
+    }
+    await modal.locator('.crop-frame').waitFor()
+    assert.match(await modal.innerText(),/原图 128 × 120/)
+    await button(modal,'取消').click()
+  }
+  assert.deepEqual(await page.evaluate(()=>window.cropIO),{preview:0,cache:mode==='cancel'?1:2})
+  assert.equal(await cover(page).getAttribute('src'),original)
+  app.assertHealthy()
+})
+
+test('cover / first import survives a cold cache and a lost write response with one local write',async t=>{
+  const app=await browserWriter(t,{origin:'https://example.test',options:{bundled:true},pages:()=>''})
+  const {page}=app
+  const source=await page.evaluate(()=>{
+    const match=Cache.prototype.match,put=Cache.prototype.put
+    const picture=key=>String(key).startsWith('https://linkgo.invalid/_linkgo/files/image/')
+    window.coverIO={reads:0,writes:0}
+    Cache.prototype.match=async function(key,...args){
+      if(picture(key)&&++window.coverIO.reads===1)throw new DOMException('starting','AbortError')
+      return match.call(this,key,...args)
+    }
+    Cache.prototype.put=async function(key,...args){
+      await put.call(this,key,...args)
+      if(picture(key)&&++window.coverIO.writes===1)throw new DOMException('ack lost','NetworkError')
+    }
+    const canvas=document.createElement('canvas')
+    canvas.width=480;canvas.height=240
+    canvas.getContext('2d').fillRect(0,0,480,240)
+    return canvas.toDataURL()
+  })
+  await article(page,source)
+  assert.deepEqual(await shape(cover(page)),[480,240])
+  const io=await page.evaluate(()=>window.coverIO)
+  assert.equal(io.writes,1)
+  assert.ok(io.reads>=3)
+  const src=await cover(page).getAttribute('src')
+  assert.match(src,/\/_linkgo\/files\/image\/[a-f0-9]{64}$/)
+  await page.reload()
+  await button(page,'调整封面').waitFor()
+  assert.equal(await cover(page).getAttribute('src'),src)
+  assert.deepEqual(await shape(cover(page)),[480,240])
+  app.assertHealthy()
+})
+
 test('cover / the crop remains editable from the original across reloads and can be cancelled or restored',async t=>{
   const app=await browserWriter(t,{origin:'https://example.test',options:{bundled:true},pages:()=>''})
   const {page}=app
@@ -184,6 +293,41 @@ test('cover / a single batch sends distinct native covers without changing a fir
   app.assertHealthy()
 })
 
+test('cover / review recovers the first interrupted read of the automatic crop without rewriting it',async t=>{
+  const app=await browserWriter(t,{origin:'https://example.test',options:{bundled:true},pages:()=>''})
+  const {page}=app
+  await article(page,app.pictures[0].source)
+  const original=await cover(page).getAttribute('src')
+  await pickTarget(page,'微信公众号')
+  await page.evaluate(()=>{
+    const put=Cache.prototype.put,match=Cache.prototype.match
+    const counts=window.reviewIO={writes:0,reads:0}
+    let crop
+    Cache.prototype.put=async function(key,...args){
+      await put.call(this,key,...args)
+      if(String(key).startsWith('https://linkgo.invalid/_linkgo/files/image/')){
+        crop=String(key)
+        counts.writes++
+      }
+    }
+    Cache.prototype.match=async function(key,...args){
+      if(String(key)===crop&&++counts.reads===1)throw new DOMException('cold','AbortError')
+      return match.call(this,key,...args)
+    }
+  })
+  await page.locator('aside .inspect-delivery').click()
+  const review=page.locator('dialog.review[open]')
+  await review.waitFor()
+  assert.deepEqual(await page.evaluate(()=>window.reviewIO),{writes:1,reads:2})
+  assert.doesNotMatch(await review.textContent(),/无法读取|补回原图/)
+  const target=review.locator('[data-platform=wechat]')
+  await target.locator('summary').click()
+  assert.deepEqual(await shape(target.locator('.review-crop img')),[900,383])
+  await button(review,'关闭').click()
+  assert.equal(await cover(page).getAttribute('src'),original)
+  app.assertHealthy()
+})
+
 test('cover / a per-platform upload adapts without a shared cover and preflight never overwrites the draft',async t=>{
   const app=await browserWriter(t,{origin:'https://example.test',options:{bundled:true},pages:()=>''})
   const {page}=app
@@ -208,6 +352,43 @@ test('cover / a per-platform upload adapts without a shared cover and preflight 
   await page.getByLabel('平台组合与单独设置').click()
   assert.deepEqual(await shape(settings.locator('.cover-upload img')),original)
   assert.equal(await cover(page).count(),0)
+  app.assertHealthy()
+})
+
+test('cover / one failed automatic size leaves other platform crops ready and sends only after confirmation',async t=>{
+  const wechat=logger(),juejin=logger()
+  const site=juejinWriter(juejin)
+  const sizes=[]
+  const app=await browserWriter(t,{...wechatWriter(wechat),options:{bundled:true},otherSites:[{...site,api:req=>{
+    const offset=req.body.indexOf(Buffer.from('89504e470d0a1a0a','hex'))
+    if(offset>=0)sizes.push([req.body.readUInt32BE(offset+16),req.body.readUInt32BE(offset+20)])
+    return site.api(req)
+  }}]})
+  const {page}=app
+  await article(page,app.pictures[0].source)
+  await pickTarget(page,'微信公众号')
+  await pickTarget(page,'稀土掘金')
+  await page.evaluate(()=>{
+    const toBlob=HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.toBlob=function(callback,...args){
+      if(this.width===900&&this.height===383)return callback(null)
+      return toBlob.call(this,callback,...args)
+    }
+  })
+  await button(page,'一键分发').click()
+  const review=page.locator('dialog.review[open]')
+  await review.waitFor()
+  const failed=review.locator('[data-platform=wechat]')
+  const ready=review.locator('[data-platform=juejin]')
+  assert.match(await failed.textContent(),/自动调整封面未完成/)
+  assert.doesNotMatch(await ready.textContent(),/自动调整封面未完成/)
+  await ready.locator('summary').click()
+  assert.deepEqual(await shape(ready.locator('.review-crop img')),[1280,720])
+  assert.deepEqual([wechat.uploads,juejin.uploads],[[],[]])
+  await button(review,'确认转换并分发').click()
+  await page.locator('.delivery-status').filter({hasText:'已建稿'}).nth(1).waitFor({timeout:35000})
+  assert.deepEqual(wechat.uploads,[0])
+  assert.deepEqual(sizes,[[1280,720]])
   app.assertHealthy()
 })
 
@@ -362,6 +543,43 @@ test('cover / storage failure keeps the previous cover and the same crop can be 
   })
   assert.equal(out.type,'image/jpeg')
   assert.ok(out.bytes>0&&out.bytes<=2*1024*1024)
+  app.assertHealthy()
+})
+
+test('cover / a legacy embedded original can be cropped and restored without fetching a data URL',async t=>{
+  const app=await browserWriter(t,{origin:'https://example.test',options:{bundled:true},pages:()=>''})
+  const {page}=app
+  page.setDefaultTimeout(7000)
+  const url=app.pictures[0].source
+  await page.getByText('新建文章',{exact:true}).click()
+  await page.getByLabel('文章标题').fill(title)
+  await page.locator('.md-source .cm-content').click()
+  await page.keyboard.insertText('本机配图\n\n![图]('+url+')')
+  await page.getByLabel('我的文章').click()
+  await page.locator('.article-name').filter({hasText:title}).click()
+  await page.locator('.article-options summary').click()
+  await button(page,'文章封面').click()
+  await page.getByRole('option',{name:/正文第 1 张图/}).click()
+  assert.equal(await cover(page).getAttribute('src'),url)
+  await page.evaluate(()=>{
+    const read=window.fetch
+    window.inlineFetches=0
+    window.fetch=async function(url,...rest){
+      if(String(url).startsWith('data:image/')){
+        window.inlineFetches++
+        throw new TypeError('Failed to fetch')
+      }
+      return read.call(this,url,...rest)
+    }
+  })
+  const modal=await dialog(page)
+  await button(modal,'1:1').click()
+  await button(modal,'确认').click()
+  await modal.waitFor({state:'detached'})
+  assert.deepEqual(await shape(cover(page)),[120,120])
+  await button(page,'恢复原图').click()
+  assert.deepEqual(await shape(cover(page)),[128,120])
+  assert.equal(await page.evaluate(()=>window.inlineFetches),0)
   app.assertHealthy()
 })
 
