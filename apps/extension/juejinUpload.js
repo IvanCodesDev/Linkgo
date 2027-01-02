@@ -1,29 +1,37 @@
-import {insertMarkdownImage,readUploadImage} from './imageData.js'
-import {imageXBatch,imageXLink,imageXObject,mediaRequest,uploadImageX} from './imageX.js'
+import {articlePicturePlan,readUploadImage} from './imageData.js'
+import {imageXBatch,imageXConflicts,imageXLink,imageXObject,mediaRequest,uploadImageX} from './imageX.js'
 import {AwsClient} from './vendor/aws4fetch.js'
-import {checkJuejin,recoverJuejin,saveJuejin} from './juejinDraft.js'
+import {checkJuejin,juejinIssue,recoverJuejin,saveJuejin} from './juejinDraft.js'
 import {bindDraftAccount,mediaLinkReady} from './uploadCache.js'
 
 // The account key is also the namespace for the upload checkpoint. Keep
 // decimal IDs intact even when the API returns them as JSON numbers.
 async function json(response){
   const raw=await response.text()
-  return JSON.parse(raw.replace(/("user_id"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
+  const result=JSON.parse(raw.replace(/("user_id"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
+  const issue=juejinIssue(result)
+  // Only these read-only calls may use the bounded network retry budget.
+  if(issue?.gateway)throw Object.assign(Error(),{serviceCode:issue.gateway})
+  if(issue?.state==='blocked')throw Object.assign(Error(),{backoff:true})
+  return {result,issue}
 }
 async function juejin(stage,path){
-  const result=await mediaRequest('掘金'+stage,signal=>fetch('https://api.juejin.cn'+path,{credentials:'include',signal,cache:'no-store'}),json)
-  if(![0,'0'].includes(result?.err_no)||result.success===false||!result.data){
-    const detail=String(result?.err_msg||'未返回数据').slice(0,100)
-    if(/not logged in|login required|未登[录陆]|请先登[录陆]/i.test(detail))throw new Error('请登录掘金后继续分发')
-    if(!Number.isInteger(result?.err_no)||result.err_no===0)throw new Error('掘金'+stage+'失败，未收到有效回执')
-    throw new Error('掘金'+stage+'失败（'+result.err_no+'）：'+detail)
+  const {result,issue}=await mediaRequest('掘金'+stage,signal=>fetch('https://api.juejin.cn'+path,
+    {credentials:'include',signal,cache:'no-store',redirect:'error'}),json).catch(error=>{
+    if(error.status===401&&!error.delayed)throw Error('请登录掘金后继续分发')
+    throw error
+  })
+  if(issue||![0,'0'].includes(result?.err_no)||!result.data){
+    if(issue?.state==='out'||issue?.state==='expired')throw new Error('请登录掘金后继续分发')
+    const code=Number.isSafeInteger(result?.err_no)&&result.err_no?'（'+result.err_no+'）':''
+    throw new Error('掘金'+stage+'失败'+code+'，未收到有效回执')
   }
   return result.data
 }
 
 async function readAccount(stage){
   const user=await juejin(stage,'/user_api/v1/user/get')
-  if(!user.user_id||user.user_id==='0')throw new Error('请先在当前浏览器登录掘金')
+  if(user.user_id==='0')throw new Error('请先在当前浏览器登录掘金')
   if(typeof user.user_id!=='string'||!/^[1-9]\d{0,24}$/.test(user.user_id))throw new Error('未能确认掘金账号，请稍后重试')
   return user.user_id
 }
@@ -55,7 +63,7 @@ async function upload(source,session,reserved,refreshing){
   return uploadImageX(file,{serviceId:'73owjymdk6',platform:'掘金',session,reserved,getClient:()=>uploader(session.uuid),refreshing})
 }
 
-export async function distributeJuejin({taskId,title,markdown,images,cover,coverFirst,excerpt,verifyOnly,confirmedNoDraft,receiptId,requireDraftId},report,recordId,onFirstImage,onMismatch){
+export async function distributeJuejin({taskId,title,html='',markdown,images,cover,coverFirst,excerpt,verifyOnly,confirmedNoDraft,receiptId,requireDraftId},report,recordId,onFirstImage,onMismatch){
   const review={excerpt,onMismatch}
   const account=await readAccount('检查登录状态')
   await bindDraftAccount('juejin',taskId,account,verifyOnly)
@@ -79,6 +87,7 @@ export async function distributeJuejin({taskId,title,markdown,images,cover,cover
     if(url)return url
     if(verifyOnly||!confirmedNoDraft)throw new Error('未确认掘金草稿编号，请核对草稿箱')
   }
+  const render=articlePicturePlan('掘金',{html,markdown,images,cover})
   report(40,images.length?'准备上传图片':'账号已确认')
   let coverUrl=''
   let checkpoint
@@ -120,18 +129,21 @@ export async function distributeJuejin({taskId,title,markdown,images,cover,cover
     }
     // Re-sign once per object. Keep the original markers until all links
     // are ready so duplicate positions and the cover share the fresh URL.
+    const conflicts=imageXConflicts(resolved)
     for(const [uri,url] of resolved){
-      if(mediaLinkReady(new URL(url)))continue
-      report(80,'更新即将过期的图片链接')
+      if(!conflicts.has(uri)&&mediaLinkReady(new URL(url)))continue
+      report(80,conflicts.has(uri)?'重新核对图片链接':'更新即将过期的图片链接')
       resolved.set(uri,await pictureUrl(uuid,uri,()=>report(80,'等待更新图片链接')))
     }
+    if(imageXConflicts(resolved).size)throw Error('掘金图片链接重复，请重试此平台')
   }
   if(await readAccount('核对账号')!==account)throw new Error('掘金账号已切换，请确认后重试')
+  const links=new Map()
   for(const [marker,uri] of objects){
     const url=resolved.get(uri)
     if(!mediaLinkReady(new URL(url)))throw Error('掘金图片链接已过期，请重试此平台')
-    markdown=insertMarkdownImage(markdown,marker,url)
+    links.set(marker,url)
     if(cover===marker)coverUrl=url
   }
-  return saveJuejin({key,title,markdown,coverUrl,coverFirst,excerpt,checkpoint,useEditor:!!saved?.expected,onFirstImage,review},report,recordId)
+  return saveJuejin({key,title,markdown:render(links).markdown,coverUrl,coverFirst,excerpt,checkpoint,useEditor:!!saved?.expected,onFirstImage,review},report,recordId)
 }

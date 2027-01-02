@@ -1,6 +1,6 @@
 import {AwsClient} from './vendor/aws4fetch.js'
-import {imageData,insertMarkdownImage} from './imageData.js'
-import {imageXBatch,imageXBody,imageXLink,imageXObject,uploadImageX} from './imageX.js'
+import {articlePicturePlan,imageFile} from './imageData.js'
+import {imageXBatch,imageXBody,imageXConflicts,imageXLink,imageXObject,uploadImageX} from './imageX.js'
 import {draftDocumentReady,draftScript,withDraftTab} from './draftTabs.js'
 import {bindDraftAccount,mediaLinkReady} from './uploadCache.js'
 
@@ -24,8 +24,8 @@ async function digest(value){
 export async function communityRequest(path,data){
   const identity=path==='/api/fe/v1/user'&&data==null
   const dashboard=identity&&location.pathname==='/'
-  const restriction=text=>/安全验证|访问受限|人机验证|captcha|too many requests|access denied/i.test(text)?403:
-    /请先登录|请重新登录|登录后继续|登录已过期|login required/i.test(text)?401:0
+  const restriction=text=>/安全验证|访问受限|人机验证|请求已被拦截|(?:请求|操作|访问)(?:过于)?频繁|验证码错误|captcha|too many requests|access denied/i.test(text)?403:
+    /请先登录|请重新登录|登录后继续|(?:登录|会话|授权).{0,5}(?:过期|失效)|(?:session|login) (?:has )?expired|login required/i.test(text)?401:0
   // The same owner may be quoted in a profile and numeric in a draft.
   // Capture decimal tokens before conversion to a JS number loses precision.
   // Unquoted user IDs must fit a signed 64-bit integer. Reject any already
@@ -44,7 +44,7 @@ export async function communityRequest(path,data){
   try{
     const response=await fetch(path,options)
     if(response.headers.has('retry-after'))return {status:response.status,retryLater:true}
-    if(response.status===206||response.headers.has('content-range'))return {status:response.status,incomplete:true}
+    if(response.redirected||response.status===206||response.headers.has('content-range'))return {status:response.status,incomplete:true}
     let result=null
     if(response.ok){
       if(path.startsWith('/proxy_tech_api/v1/draft/')&&typeof response.text==='function'){
@@ -59,14 +59,34 @@ export async function communityRequest(path,data){
         }
       }else result=await response.json()
     }
-    if(identity&&result){
-      // Some error envelopes still carry the previous user's ID. Never
-      // accept that as current identity or forward the site's raw message.
-      const status=restriction([result.err_msg,result.message].filter(x=>typeof x==='string').join(' '))
-      if(status&&![result.err_no,result.code].some(n=>Number(n)>=500&&Number(n)<600))return {status}
-      // Account checks need no profile fields other than the identifier.
-      return {status:response.status,result:{err_no:result.err_no,code:result.code,
-        success:result.success,error:!!result.error,data:{user_id:result.data?.user_id}}}
+    if(result){
+      // Proxies can attach an error to stale success data. Inspect only the
+      // envelope, never the article text, and discard all data on a conflict.
+      const hint=restriction([result.err_msg,result.message,result.Message,result.status_msg,result.errorMsg,result.error,result.msg,result.errmsg]
+        .filter(x=>typeof x==='string').join(' '))
+      const rows=[result,result.data,result.data?.article_info].filter(row=>row&&typeof row==='object'&&!Array.isArray(row))
+      const codes=rows.flatMap(row=>[row.err_no,row.errno,row.code,row.Code,row.errorCode,row.error_code,row.statusCode,row.status_code])
+        .filter(x=>typeof x==='string'||typeof x==='number').map(Number).filter(Number.isSafeInteger)
+      // A challenge overrides retries. A gateway failure overrides a stale
+      // sign-in prompt, including when the SSO helper page is doing the read.
+      const blocked=codes.find(n=>[403,429,451].includes(n))||(hint===403?403:0)
+      const gateway=codes.find(n=>n>=500&&n<600)
+      const code=blocked||gateway||(hint===401||codes.includes(401)?401:codes.find(n=>n>=400))
+      const present=v=>v&&v!=='0'&&(typeof v!=='object'||Object.keys(v).length)
+      const failed=rows.some(row=>[row.success,row.ok].some(v=>[false,0,'0','false'].includes(v))||
+        [row.error,row.errors].some(present)||row.err_no!==undefined&&![0,'0'].includes(row.err_no)||
+        [row.errno,row.errorCode,row.error_code].some(n=>n!=null&&!['',0,'0'].includes(n)))
+      if(code||failed||![0,'0'].includes(result.err_no)){
+        if(path==='/proxy_tech_api/v1/draft/publish'&&result.data?.article_info?.draft_id)
+          return {status:response.status,uncertain:true}
+        const err_no=code??(Number.isSafeInteger(result.err_no)?result.err_no:undefined)
+        return {status:response.status,result:{err_no,error:Boolean(failed)}}
+      }
+      if(identity){
+        const value=result.data?.user_id
+        const id=Number.isSafeInteger(value)?String(value):value
+        return {status:response.status,result:{err_no:0,data:{user_id:typeof id==='string'&&/^\d{1,25}$/.test(id)?id:null}}}
+      }
     }
     return {status:response.status,result}
   }catch(error){return {timeout:error.name==='TimeoutError'}}
@@ -104,10 +124,13 @@ async function api(tab,stage,path,data){
       }))[0]?.result
     if(response?.wrongPage)throw new Error('火山引擎写作页未就绪')
     const status=response?.status
+    if(response?.uncertain)throw Error(uncertain)
+    if(response?.retryLater&&!save){
+      throw Object.assign(Error('火山引擎'+stage+'暂不可用（HTTP '+status+'），请稍后重试'),{backoff:true})
+    }
     if(status===401)throw new Error(login)
     if(response?.incomplete)throw Error(save?uncertain:'火山引擎'+stage+'返回内容不完整，请稍后重试')
     if(identity&&response?.timeout&&i>=1)throw Error('火山引擎账号页面未响应，请稍后重试')
-    if(response?.retryLater&&!save)throw Object.assign(Error('火山引擎'+stage+'暂不可用（HTTP '+status+'），请稍后重试'),{backoff:true})
     if(identity&&response?.unreadable){
       if(i===2)throw Object.assign(Error('火山引擎暂未返回有效的登录状态，请稍后重试'),{unreadable:true})
       await new Promise(resolve=>setTimeout(resolve,600*(i+1)))
@@ -130,9 +153,9 @@ async function api(tab,stage,path,data){
       continue
     }
     if(save&&![400,403,413,422,429].includes(status))throw new Error(uncertain)
-    if(save||i===2||status<500||response?.retryLater){
+    if(save||i===2||status<500){
       const cause=status?'（HTTP '+status+'）':response?.timeout?'超时':'连接中断'
-      throw Object.assign(new Error('火山引擎'+stage+cause),{gateway:status>=500&&status<600&&!response?.retryLater})
+      throw Object.assign(new Error('火山引擎'+stage+cause),{gateway:status>=500&&status<600})
     }
     await new Promise(resolve=>setTimeout(resolve,600*(i+1)))
   }
@@ -162,7 +185,8 @@ async function dashboardAccount(){
       const url=new URL(page.url)
       if(url.origin!==site||url.pathname!=='/')return
       if(!await draftDocumentReady(tab.id,page,site))continue
-      const {status,result}=await readAccountPage(tab)||{}
+      const {status,result,retryLater,incomplete}=await readAccountPage(tab)||{}
+      if(retryLater||incomplete)return
       if(status===401||Number(result?.err_no)===401||Number(result?.code)===401)return null
       if(status!==200||![0,'0'].includes(result?.err_no)||Number(result.code)>=400||result.error||result.success===false)return
       const id=userId(result.data?.user_id)
@@ -288,22 +312,21 @@ async function pictureAddress(tab,uri,waiting){
 async function prepareImages(tab,message,key,saved,report){
   const session={}
   const images=message.images||[]
-  let body=message.markdown
+  // Volcengine expects the cover in the article, not a separate attachment.
+  const render=articlePicturePlan('火山引擎',{html:message.html??'',markdown:message.markdown,images})
   const age=Date.now()-saved?.startedAt
   const resume=age>=0&&age<30*60*1000
   const objects=new Map(),resolved=new Map()
   const {uploaded,reserved}=imageXBatch(resume?saved.uploaded:null,'tlddhu82om')
   const startedAt=resume?saved.startedAt:Date.now()
   for(const [i,{marker,source}] of images.entries()){
-    if(!marker||!body.includes(marker))throw new Error('火山引擎稿件缺少图片位置')
     const position=(i+1)+'/'+images.length
     const percent=40+Math.floor(44*i/images.length)
     try{
       const hash=await digest(source)
       if(!imageXObject(uploaded[hash],'tlddhu82om')){
         report(percent,'上传图片 '+position)
-        const data=await imageData(source,{portable:true,maxBytes:5*1024*1024})
-        const file=await (await fetch(data)).blob()
+        const file=await imageFile(source,{portable:true,maxBytes:5*1024*1024})
         if(!file.size)throw new Error('图片为空')
         uploaded[hash]=await uploadImageX(file,{session,reserved,platform:'火山引擎',serviceId:'tlddhu82om',getClient:()=>getClient(tab),
           refreshing:()=>report(percent,'重新申请图片地址 '+position)})
@@ -321,10 +344,11 @@ async function prepareImages(tab,message,key,saved,report){
       throw new Error('火山引擎第 '+position+' 张图片：'+error.message.replace(/^火山引擎/,''))
     }
   }
-  // Refresh only expired objects. Do not expand the markers until all
+  // Refresh expired or conflicting links. Do not expand the markers until all
   // occurrences (including a reused cover) can share the same fresh link.
+  const conflicts=imageXConflicts(resolved)
   for(const [uri,entry] of resolved){
-    if(mediaLinkReady(new URL(entry.link)))continue
+    if(!conflicts.has(uri)&&mediaLinkReady(new URL(entry.link)))continue
     report(84,'更新图片链接 '+entry.position)
     try{entry.link=await pictureAddress(tab,uri,()=>report(84,'等待图片链接 '+entry.position))}
     catch(error){
@@ -332,8 +356,10 @@ async function prepareImages(tab,message,key,saved,report){
       throw Error('火山引擎第 '+entry.position+' 张图片：'+error.message.replace(/^火山引擎/,''))
     }
   }
-  for(const [marker,uri] of objects)body=insertMarkdownImage(body,marker,resolved.get(uri).link)
-  if(/linkgoasset[a-f0-9]{32}/.test(body))throw new Error('火山引擎正文中还有未上传的图片')
+  if(imageXConflicts(resolved).size)throw Error('火山引擎图片链接重复，请重试此平台')
+  const links=new Map()
+  for(const [marker,uri] of objects)links.set(marker,resolved.get(uri).link)
+  const body=render(links).markdown
   return {body,uploaded,startedAt,resolved}
 }
 

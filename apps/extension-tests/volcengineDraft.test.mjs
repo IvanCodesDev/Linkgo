@@ -18,7 +18,7 @@ const article={
 
 function setup(t){
   const state={storage:{},puts:0,creates:0,reads:0,grants:0,closed:0}
-  const ok=data=>Response.json({err_no:0,data})
+  const ok=(data,stage)=>Response.json({err_no:0,data,...state.envelopes?.[stage]})
   const timer=globalThis.setTimeout
   t.mock.method(globalThis,'setTimeout',(fn,ms)=>ms>=9000?timer(fn,40):queueMicrotask(fn))
   globalThis.location=new URL(editor)
@@ -72,9 +72,9 @@ function setup(t){
       state.checks=(state.checks||0)+1
       if(state.sessions?.length)return state.sessions.shift()
       if(state.checks<=state.unavailable)return Response.json({err_no:500})
-      return state.loggedOut?Response.json({err_no:401}):ok({user_id:state.user||'42'})
+      return state.loggedOut?Response.json({err_no:401}):ok({user_id:state.user||'42'},'session')
     }
-    if(u.pathname==='/api/fe/v1/image/get-token')return ok({access_key_id:'A',secret_access_key:'secret',session_token:'temporary'})
+    if(u.pathname==='/api/fe/v1/image/get-token')return ok({access_key_id:'A',secret_access_key:'secret',session_token:'temporary'},'token')
     if(u.searchParams.get('Action')==='ApplyImageUpload'){
       assert.equal(u.searchParams.get('ServiceId'),'tlddhu82om')
       state.grants++
@@ -93,20 +93,20 @@ function setup(t){
     }
     if(u.pathname==='/api/fe/v1/image/get-url'){
       const key=u.searchParams.get('uri').split('/').pop()
-      return ok(state.links?.(key)??{main_url:cdn+key+'~tplv-image.image?sign=old'})
+      return ok(state.links?.(key)??{main_url:cdn+key+'~tplv-image.image?sign=old'},'link')
     }
     if(u.pathname==='/proxy_tech_api/v1/draft/publish'){
       state.creates++
       state.saved=JSON.parse(init.body).article_info
       if(state.saveGateway)return Response.json({err_no:502})
       if(state.lost)throw new DOMException('timeout','TimeoutError')
-      return ok({article_info:{draft_id:id}})
+      return ok({article_info:{draft_id:id}},'save')
     }
     if(u.pathname==='/proxy_tech_api/v1/draft/get'){
       state.reads++
       assert.equal(JSON.parse(init.body).draft_id,id)
       const content=state.saved.content.replaceAll('sign=old','sign=fresh').replace(/!\[.*?\]/g,'![picture.image]')
-      return ok({title:article.title,draft_id:id,summary:state.summary,content:state.wrong?content.replace('######','###'):content})
+      return ok({title:article.title,draft_id:id,summary:state.summary,content:state.wrong?content.replace('######','###'):content},'verify')
     }
     assert.fail('Unexpected request '+u.pathname)
   })
@@ -151,6 +151,21 @@ for(const stage of ['get-token','get-url','publish','get'])test('Volcengine boun
   }
 })
 
+test('Volcengine requires an embedded cover and leaves marker text outside picture slots intact',async t=>{
+  const s=setup(t)
+  const intro=marker(0)+' [链接]('+marker(1)+')\n\n'
+  const html=article.images.map(i=>'<img src="'+i.marker+'">').join('')
+  await assert.rejects(s.run({markdown:intro+'![]('+marker(1)+')'}),/图片位置/)
+  await assert.rejects(s.run({html:html.replace(marker(1),marker(0))}),/顺序/)
+  await assert.rejects(s.run({images:article.images.slice(0,1)}),/第 2 张图片/)
+  assert.equal(s.grants,0)
+  assert.equal(s.creates,0)
+  assert.equal((await s.run({html,markdown:intro+article.markdown})).url,url)
+  assert.ok(s.saved.content.startsWith(intro+'![封面]('+cdn))
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+})
+
 test('Volcengine accepts summary line wrapping without modifying the submitted text',async t=>{
   const s=setup(t)
   s.summary=' 图文 \n  记录 '
@@ -192,6 +207,79 @@ test('Volcengine lets SSO return to the writer and retries only the initial gues
 })
 
 const identity=user_id=>Response.json({err_no:0,data:{user_id}})
+
+for(const warning of [{statusCode:503,errorMsg:'请重新登录'},{errorCode:'429',Code:503},{status_msg:'安全验证',code:401},
+  {errors:['private']},{success:'false'},{errno:23},{errors:true},{errorCode:'INVALID_SESSION'}])
+  test('Volcengine refuses conflicting profile '+JSON.stringify(warning),async t=>{
+    const s=setup(t)
+    s.envelopes={session:warning}
+    s.home=[Response.json({err_no:0,status_code:503,data:{user_id:'42'}})]
+    await assert.rejects(s.run(),error=>/拒绝|稍后|有效账号/.test(error.message)&&!/private|请登录/.test(error.message))
+    assert.equal(s.checks,warning.statusCode===503?3:1)
+    assert.equal(s.dashboardChecks||0,Number(warning.statusCode===503))
+    assert.equal(s.grants,0)
+    assert.equal(s.creates,0)
+  })
+
+test('Volcengine discards profile fields and stale data before returning from the page',async t=>{
+  const s=setup(t)
+  const data={user_id:'42',name:'private'}
+  s.sessions=[Response.json({err_no:0,data,code:{hint:'private'}}),Response.json({err_no:0,errors:['private'],data})]
+  assert.deepEqual(await communityRequest('/api/fe/v1/user'),{status:200,result:{err_no:0,data:{user_id:'42'}}})
+  assert.deepEqual(await communityRequest('/api/fe/v1/user'),{status:200,result:{err_no:0,error:true}})
+})
+
+test('Volcengine honors Retry-After even on a 401 in the editor and the SSO helper',async t=>{
+  const s=setup(t)
+  const backoff=()=>new Response(null,{status:401,headers:{'Retry-After':'30'}})
+  s.sessions=[backoff(),identity('0'),identity('0'),identity('0')]
+  s.home=[backoff()]
+  await assert.rejects(s.run(),/暂不可用/)
+  assert.equal(s.checks,1)
+  await assert.rejects(s.run(),/暂时无法核对/)
+  assert.equal(s.checks,4)
+  assert.equal(s.dashboardChecks,1)
+  assert.equal(s.puts,0)
+})
+
+test('Volcengine retries a temporary JSON outage but rejects a challenged pre-save identity',async t=>{
+  const s=setup(t)
+  const profile={err_no:0,data:{user_id:'42'}}
+  s.sessions=[Response.json({...profile,statusCode:'502'}),identity('42'),Response.json({...profile,errorMsg:'需要安全验证'})]
+  await assert.rejects(s.run(),/拒绝|403/)
+  assert.equal(s.checks,3)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,0)
+  s.envelopes={session:{errors:[],errno:0,errorCode:'0',statusCode:200,success:true}}
+  assert.equal((await s.run()).url,url)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+})
+
+for(const stage of ['token','link','verify'])test('Volcengine only resumes from confirmed data after a rejected '+stage,async t=>{
+  const s=setup(t)
+  s.envelopes={[stage]:{errors:{reason:'private'}}}
+  await assert.rejects(s.run(),stage==='verify'?/核对平台草稿箱/:/未返回有效数据/)
+  assert.equal(s.puts,{token:0,link:1,verify:2}[stage])
+  assert.equal(s.creates,Number(stage==='verify'))
+  s.envelopes={}
+  assert.equal((await s.run()).url,url)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
+  assert.equal(s.reads,stage==='verify'?2:1)
+})
+
+for(const warning of [{status_code:503},{Code:401},{errorMsg:'安全验证'},{errorCode:429},{errors:['old']}])
+  test('Volcengine does not trust a draft ID or resubmit after '+JSON.stringify(warning),async t=>{
+    const s=setup(t)
+    s.envelopes={save:warning}
+    await assert.rejects(s.run(),/核对平台草稿箱/)
+    s.envelopes={}
+    await assert.rejects(s.run(),/核对平台草稿箱/)
+    assert.equal(s.creates,1)
+    assert.equal(s.reads,0)
+    assert.equal(s.puts,2)
+  })
 for(const stall of ['writer','home'])test('Volcengine releases both tabs on a suspended '+stall+' account check',{timeout:1600},async t=>{
   const s=setup(t)
   s.sessions=[identity(0),identity(0),identity(0)]
@@ -209,6 +297,22 @@ for(const stall of ['writer','home'])test('Volcengine releases both tabs on a su
   assert.equal(s.closed,stall==='home'?2:1)
   assert.equal(s.grants,0)
   assert.equal(s.creates,0)
+})
+
+test('Volcengine refreshes colliding aliases only once and preserves both original uploads',async t=>{
+  const s=setup(t)
+  let reads=0
+  s.links=key=>{
+    reads++
+    return {main_url:'https://p3-volc-community-sign.byteimg.com/shared.png?signature='+key}
+  }
+  await assert.rejects(s.run(),/图片链接重复/)
+  assert.equal(reads,4)
+  assert.equal(s.creates,0)
+  s.links=null
+  assert.equal((await s.run()).url,url)
+  assert.equal(s.puts,2)
+  assert.equal(s.creates,1)
 })
 
 test('Volcengine does not accept partial HTTP profiles or create receipts',async t=>{

@@ -30,7 +30,7 @@ test('Juejin keeps both ends of multiline TeX and all following Markdown outside
 function setup(t){
   const writes=[],puts=[],storage={},commits=[],progress=[]
   const batch={writes,puts,commits,storage,progress,grants:0,tokens:0}
-  const ok=data=>Response.json({err_no:0,data})
+  const ok=(data,stage)=>Response.json({err_no:0,data,...batch.responses?.[stage]?.shift()})
   const timeout=()=>{throw new DOMException('signal timed out','TimeoutError')}
   // Shorten waits without moving the metadata deadline ahead of fulfilled
   // Chrome API promises. Preserve normal timer cancellation as well.
@@ -43,17 +43,21 @@ function setup(t){
       if(batch.forbidden)return new Response('',{status:403})
       if(batch.rejected)return Response.json({err_no:403,err_msg:'拒绝保存'})
       if(batch.dropReply)timeout()
-      return ok({id:'123456'})
+      return ok({id:'123456'},'save')
     }
     if(u.protocol==='data:'&&batch.original)return batch.original()
     if(u.protocol==='data:')return new Response('image',{headers:{'Content-Type':'image/png'}})
-    if(u.pathname.endsWith('/user/get'))return ok({user_id:batch.user??(batch.switchUser&&batch.commits.length?'456':'123')})
+    if(u.pathname.endsWith('/user/get')){
+      batch.profiles=(batch.profiles||0)+1
+      return ok({user_id:batch.user??(batch.switchUser&&batch.commits.length?'456':'123')},'profile')
+    }
     if(u.pathname.endsWith('/gen_token')){
       batch.tokens++
-      return ok({token:{AccessKeyId:'test',SecretAccessKey:'test',SessionToken:'test'}})
+      return ok({token:{AccessKeyId:'test',SecretAccessKey:'test',SessionToken:'test'}},'token')
     }
     if(u.searchParams.get('Action')==='ApplyImageUpload'){
       batch.grants++
+      if(batch.grantReply)return batch.grantReply()
       if(batch.failGrant?.(batch.grants))return Response.json({ResponseMetadata:{Error:{Code:'NoGrant'}}})
       return Response.json({Result:{UploadAddress:{
         StoreInfos:[{StoreUri:batch.uri??'tos-cn-i-73owjymdk6/'+(batch.allocate?.(batch.grants)??batch.grants),Auth:'test'}],
@@ -71,11 +75,12 @@ function setup(t){
     if(u.searchParams.get('Action')==='CommitImageUpload'){
       const Uri='tos-cn-i-73owjymdk6/'+batch.grants
       commits.push(Uri)
+      if(batch.commitReply)return batch.commitReply(Uri)
       return Response.json({Result:{Results:[{Uri,UriStatus:2000}]}})
     }
     if(u.pathname.endsWith('/get_img_url')){
       const uri=u.searchParams.get('uri')
-      return ok(batch.links?.(uri)??{main_url:'https://p0-xt.juejin.cn/'+uri})
+      return ok(batch.links?.(uri)??{main_url:'https://p0-xt.juejin.cn/'+uri},'link')
     }
     assert.fail('Unexpected request')
   })
@@ -121,6 +126,24 @@ function setup(t){
   return batch
 }
 
+test('Juejin checks native covers and only expands actual Markdown picture slots',async t=>{
+  const batch=setup(t)
+  const images=['pic','picture'].map((marker,i)=>({marker,source:'data:image/png;base64,'+btoa(String(i))}))
+  const intro='pic [参考](picture)\n\n'
+  const post={taskId:'positions',title:'封面',images,cover:'pic',html:'<img src="picture">',markdown:intro+'![pic](picture)'}
+  const send=patch=>distributeJuejin({...post,...patch},()=>{})
+  await assert.rejects(send({cover:'missing'}),/封面/)
+  await assert.rejects(send({cover:''}),/图片位置/)
+  await assert.rejects(send({html:'<img src="pic">'}),/顺序/)
+  assert.equal(batch.grants,0)
+  assert.equal(batch.writes.length,0)
+  await send({})
+  assert.equal(batch.writes.length,1)
+  assert.match(batch.writes[0].cover_image,/73owjymdk6\/1$/)
+  assert.ok(batch.writes[0].mark_content.startsWith(intro+'![pic](https://'))
+  assert.match(batch.writes[0].mark_content,/73owjymdk6\/2\)$/)
+})
+
 test('Juejin checks a visible summary in the verified editor without resubmitting a changed digest',async t=>{
   const batch=setup(t)
   const input={taskId:'brief',title:'简介比对',excerpt:'文字摘要',markdown:'仅正文',images:[]}
@@ -136,6 +159,78 @@ test('Juejin checks a visible summary in the verified editor without resubmittin
   assert.equal(different,1)
   assert.equal(batch.writes.length,1)
 })
+
+for(const [stage,issue] of [['profile',{errorCode:429,statusCode:503,message:'请先登录'}],
+  ['token',{errorMsg:'请完成人机验证'}],['link',{errors:['private']}],['link',{success:'false'}],
+  ['token',{errno:9}],['profile',{errorCode:'INVALID_RESPONSE'}],['profile',{errors:true}]]){
+  test('Juejin ignores stale '+stage+' results with '+JSON.stringify(issue),async t=>{
+    const batch=setup(t)
+    batch.responses={[stage]:[issue]}
+    await assert.rejects(batch.run(1),error=>/暂不可用|未收到有效回执/.test(error.message)&&!/private|请登录/.test(error.message))
+    assert.equal(batch.profiles,1)
+    assert.equal(batch.grants,Number(stage==='link'))
+    assert.equal(batch.puts.length,Number(stage==='link'))
+    assert.equal(batch.writes.length,0)
+    assert.equal(await batch.run(1),'https://juejin.cn/editor/drafts/123456')
+    assert.equal(batch.puts.length,1)
+    assert.equal(batch.writes.length,1)
+  })
+}
+
+test('Juejin respects a cooldown before interpreting a profile HTTP 401 as sign-out',async t=>{
+  const batch=setup(t)
+  const original=globalThis.fetch
+  let reads=0
+  globalThis.fetch=(url,init)=>{
+    if(!String(url).endsWith('/user/get'))return original(url,init)
+    return new Response(null,{status:401,headers:++reads===1?{'Retry-After':'15'}:{}})
+  }
+  await assert.rejects(batch.run(1),/HTTP 401|稍后重试/)
+  await assert.rejects(batch.run(1),/请登录掘金/)
+  assert.equal(reads,2)
+  assert.equal(batch.puts.length,0)
+})
+
+test('Juejin stops on temporary errors after a bounded number of GETs, including the last account check',async t=>{
+  const batch=setup(t)
+  const fault={statusCode:503,message:'请重新登录'}
+  batch.responses={profile:[{},fault,fault,fault]}
+  await assert.rejects(batch.run(1),/返回码 503/)
+  assert.equal(batch.profiles,4)
+  assert.equal(batch.puts.length,1)
+  assert.equal(batch.writes.length,0)
+  batch.responses={profile:[fault,{status_code:'502'}],link:[{code:504}]}
+  assert.equal(await batch.run(1),'https://juejin.cn/editor/drafts/123456')
+  assert.equal(batch.profiles,8)
+  assert.equal(batch.puts.length,1)
+  assert.equal(batch.writes.length,1)
+})
+
+test('Juejin distinguishes explicit sign-out from a missing profile and accepts clean status fields',async t=>{
+  const batch=setup(t)
+  batch.responses={profile:[{data:{}},{status_code:401},{errmsg:'会话已失效'},{data:{user_id:'0'}}]}
+  await assert.rejects(batch.run(1),/未能确认掘金账号/)
+  for(let i=0;i<3;i++)await assert.rejects(batch.run(1),/登录掘金/)
+  assert.equal(batch.puts.length,0)
+  batch.responses={profile:[{err_no:'0',errors:[],statusCode:'200',errorCode:0,errno:'0',success:true}],
+    token:[{errors:{}}],link:[{code:200}],save:[{status_code:200}]}
+  assert.equal(await batch.run(1),'https://juejin.cn/editor/drafts/123456')
+})
+
+for(const issue of [{statusCode:502},{errorCode:429},{errors:{reason:'private'}},{err_msg:'登录已过期'}])
+  test('Juejin saves no untrusted ID and rechecks by content after '+JSON.stringify(issue),async t=>{
+    const batch=setup(t)
+    batch.responses={save:[issue]}
+    await assert.rejects(batch.run(1),/核对草稿箱/)
+    const stored=batch.storage['juejin-draft:123:test']
+    assert.ok(stored.expected)
+    assert.equal(stored.id,undefined)
+    batch.cards=['98765']
+    batch.documents=new Map([['98765',batch.writes[0].mark_content]])
+    assert.equal(await batch.run(1,'img',true),'https://juejin.cn/editor/drafts/98765')
+    assert.equal(batch.writes.length,1)
+    assert.equal(batch.puts.length,1)
+  })
 
 test('Juejin resolves one object once for duplicate image bytes, including the cover',async t=>{
   const batch=setup(t)
@@ -186,6 +281,35 @@ test('Juejin quarantines conflicting old cache entries and reserves later valid 
   assert.deepEqual(batch.puts.map(p=>p.split('/').pop()),['1','2','3','5','6'])
   assert.equal(batch.writes.length,1)
   assert.deepEqual([...batch.writes[0].mark_content.matchAll(/73owjymdk6\/(\d+)/g)].map(m=>m[1]),['5','6','3'])
+})
+
+test('Juejin re-resolves both colliding aliases and a pending placeholder without another upload',async t=>{
+  const batch=setup(t)
+  const root='https://p0-xt.juejin.cn/'
+  const reads=new Map()
+  batch.links=uri=>{
+    reads.set(uri,(reads.get(uri)||0)+1)
+    if(reads.get(uri)>1)return
+    if(uri.endsWith('/1')||uri.endsWith('/2'))return {main_url:root+'alias.jpg?sign='+reads.size}
+    if(uri.endsWith('/3'))return {main_url:root+'placeholder.png'}
+  }
+  await batch.run(4)
+  assert.deepEqual([...reads.values()],[2,2,2,1])
+  assert.equal(batch.puts.length,4)
+  assert.equal(batch.writes.length,1)
+  assert.equal(batch.writes[0].cover_image,root+batch.commits[0])
+  assert.equal(batch.writes[0].mark_content,batch.commits.map(uri=>'![]('+root+uri+')').join('\n'))
+})
+
+test('Juejin stops on a repeated link, then resumes from the committed images',async t=>{
+  const batch=setup(t)
+  batch.links=()=>({main_url:'https://p0-xt.juejin.cn/shared.webp'})
+  await assert.rejects(batch.run(2),/图片链接重复/)
+  assert.equal(batch.writes.length,0)
+  batch.links=null
+  await batch.run(2)
+  assert.equal(batch.writes.length,1)
+  assert.equal(batch.puts.length,2)
 })
 
 test('Juejin waits for delayed URLs, chooses the matching backup and never re-uploads a committed object',async t=>{
@@ -715,4 +839,32 @@ for(const [status,headers] of [[429,{}],[503,{'Retry-After':'30'}]])test('ImageX
   batch.putReply=()=>new Response(null,{status,headers})
   await assert.rejects(batch.run(1),new RegExp('HTTP '+status))
   assert.deepEqual([batch.grants,batch.puts.length,batch.commits.length,batch.writes.length],[1,1,0,0])
+})
+
+for(const [name,init] of [['partial',{status:206}],['range',{headers:{'Content-Range':'bytes 0-1/3'}}],
+  ['backoff',{headers:{'Retry-After':'30'}}]])test('ImageX does not commit a 2xx '+name+' upload response',async t=>{
+  const batch=setup(t)
+  batch.putReply=()=>new Response(null,init)
+  await assert.rejects(batch.run(1),name==='backoff'?/稍后/:/不完整/)
+  assert.deepEqual([batch.grants,batch.puts.length,batch.commits.length,batch.writes.length],[1,1,0,0])
+})
+
+test('ImageX observes a JSON throttle before allocating another slot',async t=>{
+  const batch=setup(t)
+  batch.grantReply=()=>Response.json({ResponseMetadata:{Error:{Code:'Throttling.Request'}}})
+  await assert.rejects(batch.run(1),/稍后/)
+  assert.deepEqual([batch.tokens,batch.grants,batch.puts.length,batch.writes.length],[1,1,0,0])
+})
+
+for(const conflict of ['metadata','mixed','partial'])test('ImageX does not checkpoint a contradictory '+conflict+' commit',async t=>{
+  const batch=setup(t)
+  batch.commitReply=Uri=>{
+    const Results=[{Uri,UriStatus:2000}]
+    if(conflict==='mixed')Results.push({Uri,UriStatus:3000})
+    return Response.json({Result:{Results},ResponseMetadata:conflict==='metadata'?{Error:{Code:'Failed'}}:{}},
+      {status:conflict==='partial'?206:200})
+  }
+  await assert.rejects(batch.run(1),/未获确认|不完整/)
+  assert.deepEqual([batch.grants,batch.puts.length,batch.commits.length,batch.writes.length],[1,1,1,0])
+  assert.ok(!JSON.stringify(batch.storage).includes(batch.commits[0]))
 })

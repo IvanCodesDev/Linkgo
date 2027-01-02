@@ -241,16 +241,43 @@ async function findCreatorDraft(title,expected,recovering=false){
   return found
 }
 
+// An HTTP 200 can contain an old profile, upload slot or draft ID alongside
+// a gateway error. Inspect status fields on the envelope and the returned
+// record, never article content, titles, summaries or user profile text.
+export function juejinIssue(result){
+  if(!result||typeof result!=='object'||Array.isArray(result))return {state:'unknown'}
+  const rows=[result,result.data,result.data?.token].filter(row=>row&&typeof row==='object'&&!Array.isArray(row))
+  const codes=rows.flatMap(row=>[row.err_no,row.errno,row.code,row.Code,row.errorCode,row.error_code,row.statusCode,row.status_code])
+    .filter(value=>typeof value==='number'||typeof value==='string').map(Number).filter(Number.isSafeInteger)
+  const hint=[result.err_msg,result.message,result.Message,result.errorMsg,result.status_msg,result.msg,result.errmsg,result.error]
+    .filter(value=>typeof value==='string').join(' ')
+  if(codes.some(n=>[403,429,451].includes(n))||
+    /安全验证|访问受限|人机验证|请求已被拦截|(?:请求|操作|访问)(?:过于)?频繁|验证码错误|captcha|too many requests|access denied/i.test(hint))
+    return {state:'blocked'}
+  const gateway=codes.find(n=>n>=500&&n<600)
+  if(gateway)return {state:'unknown',gateway}
+  if(/请稍后再试/.test(hint))return {state:'blocked'}
+  if(/(?:登录|会话|授权).{0,5}(?:过期|失效)|请重新登录|(?:session|login) (?:has )?expired/i.test(hint))return {state:'expired'}
+  if(codes.includes(401)||/not logged in|login required|未登[录陆]|请先登[录陆]/i.test(hint))return {state:'out'}
+  const present=v=>v&&v!=='0'&&(typeof v!=='object'||Object.keys(v).length)
+  if(codes.some(n=>n>=400)||rows.some(row=>
+    [row.success,row.ok].some(v=>[false,0,'0','false'].includes(v))||
+    [row.error,row.errors].some(present)||row.err_no!==undefined&&![0,'0'].includes(row.err_no)||
+    [row.errno,row.errorCode,row.error_code].some(n=>n!=null&&!['',0,'0'].includes(n))))return {state:'unknown'}
+}
+
 // Run in the extension worker, just like the account and image requests.
 // A cross-origin fetch injected in a creator tab can lose its response
 // when the tab navigates or its page request fails. Never retry this POST.
 export async function createJuejinDraft(body){
   const uncertain={error:'未确认掘金草稿编号，请核对草稿箱'}
+  const deferred={...uncertain,deferReview:true}
   try{
     const res=await fetch('https://api.juejin.cn/content_api/v1/article_draft/create',{
       method:'POST',credentials:'include',redirect:'error',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(25000)
     })
-    if(res.headers.has('content-range')||res.headers.has('retry-after'))return uncertain
+    if(res.headers.has('retry-after')||[429,451].includes(res.status))return deferred
+    if(res.redirected||res.headers.has('content-range'))return uncertain
     if(![200,201,403].includes(res.status))return {error:'掘金保存请求失败（HTTP '+res.status+'），请核对草稿箱'}
     const raw=await res.text()
     // Only an unambiguous transport refusal may switch writers. A truncated
@@ -258,7 +285,11 @@ export async function createJuejinDraft(body){
     if(res.status===403&&/^(?:403\s+)?(?:forbidden)?$/i.test(raw.trim()))return {useEditor:true}
     const result=JSON.parse(raw.replace(/("(?:id|draft_id)"\s*:\s*)(\d+)(?=\s*[,}])/g,'$1"$2"'))
     const ids=[result?.data?.id,result?.data?.draft_id].filter(value=>value!=null)
-    if(ids.length&&(res.status===403||result.err_no!==0||result.success===false))return uncertain
+    const issue=juejinIssue(result)
+    // Neither adopt the conflicting ID nor clear the pre-submit proof.
+    // Even an ID-less gateway error may follow a successful write.
+    if(issue?.gateway||issue&&ids.length||issue?.state==='blocked'&&result.err_no!==403)return deferred
+    if(ids.length&&(res.status===403||result.err_no!==0))return uncertain
     if(res.status===403){
       if(!Number.isInteger(result?.err_no)||!result.err_no)return uncertain
       const detail=String(result.err_msg||result.err_no).slice(0,100)
@@ -375,6 +406,7 @@ export async function saveJuejin(options,report,recordId){
   await chrome.storage.local.set({[key]:{...checkpoint,expected,version:2}})
   report(89,'等待掘金草稿编号')
   const result=await createJuejinDraft(body)
+  if(result.deferReview)throw Error(result.error)
   if(result.useEditor){
     await chrome.storage.local.set({[key]:checkpoint||{}})
     return autosave(options,report,recordId)

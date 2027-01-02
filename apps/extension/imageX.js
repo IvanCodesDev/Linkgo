@@ -1,4 +1,5 @@
 import {mediaLinkReady} from './uploadCache.js'
+import {markdownPictures} from './imageData.js'
 
 // Retry only media operations and reads. A draft create may have succeeded
 // even when the response was lost and must never enter this loop.
@@ -9,17 +10,23 @@ export async function mediaRequest(stage,send,read,attempts=3,timeoutMs=25000){
       const response=await send(AbortSignal.timeout(timeoutMs),attempt)
       // A service-wide cooldown also rules out a new grant or another host.
       delayed=response.status===429||!!response.headers?.has?.('retry-after')
-      if(!response.ok){
+      const partial=response.redirected||response.status===206||!!response.headers?.has?.('content-range')
+      if(!response.ok||delayed||partial){
         await response.body?.cancel().catch(()=>{})
+        if(response.ok)throw Object.assign(Error(),{incomplete:!delayed,backoff:delayed})
         throw Object.assign(new Error('HTTP '+response.status),{status:response.status})
       }
       return await read(response)
     }catch(error){
+      if(error.backoff)throw Error(stage+'暂不可用，请稍后重试')
+      if(error.unconfirmed)throw Error(stage+'未获确认，请稍后重试')
+      if(error.incomplete)throw Error(stage+'返回内容不完整，请稍后重试')
       const timeout=error.name==='TimeoutError'||error.name==='AbortError'||/timed out/i.test(error.message)
-      const transient=!delayed&&(timeout||error instanceof TypeError||error.status===408||error.status>=500)
+      const transient=!delayed&&(timeout||error instanceof TypeError||error.status===408||error.status>=500||error.serviceCode>=500)
       if(!transient||attempt+1===attempts){
-        const reason=timeout?'超时':error.status?'失败（HTTP '+error.status+'）':'失败，请检查网络连接'
-        throw Object.assign(new Error(stage+reason),{transient})
+        const reason=timeout?'超时':error.serviceCode?'暂不可用（返回码 '+error.serviceCode+'），请稍后重试':
+          error.status?'失败（HTTP '+error.status+'）':'失败，请检查网络连接'
+        throw Object.assign(new Error(stage+reason),{transient,status:error.status,delayed})
       }
       await new Promise(resolve=>setTimeout(resolve,600*2**attempt))
     }
@@ -103,15 +110,64 @@ export async function uploadImageX(file,options){
   }
 }
 
+// ImageX can attach an error to the envelope or the single object even
+// when the HTTP response is 200. Empty error collections are harmless.
+function imageXFailed(reply,...records){
+  const present=value=>value&&value!=='0'&&(typeof value!=='object'||Object.keys(value).length)
+  const no=value=>value===false||value===0||typeof value==='string'&&/^(?:false|0)$/i.test(value)
+  const rows=[reply,reply?.ResponseMetadata,reply?.Result,reply?.data,...records].filter(row=>row!=null)
+  return rows.some(row=>[row.success,row.Success,row.ok].some(no)||
+    [row.error,row.Error,row.errors,row.Errors].some(present)||
+    [row.code,row.Code,row.status_code,row.statusCode].some(code=>code!=null&&!/^(?:0+|200|201|204|2000|ok|success)$/i.test(String(code)))||
+    [row.error_code,row.errorCode,row.err_no,row.errno].some(present)||
+    /^(?:[45]\d\d|error|denied|failed?)$/i.test(row.status)||
+    [row.message,row.Message,row.msg].some(hint=>typeof hint==='string'&&
+      /拒绝|失败|请登录|access\s*denied|forbidden|failed|unauthorized|login required/i.test(hint)))
+}
+
+function checkCooldown(reply){
+  const codes=[reply?.ResponseMetadata?.Error?.Code,reply?.code,reply?.Code,reply?.statusCode,
+    reply?.Result?.Code,reply?.Result?.Error?.Code,reply?.data?.code]
+  if(codes.some(code=>/^(?:429|throttl\w*|tooManyRequests|rateLimit\w*|limitExceeded)(?:[._-]|$)/i.test(String(code))))
+    throw Object.assign(Error(),{backoff:true})
+}
+
+// The node may send an empty acknowledgement, or echo the checksum
+// as hexadecimal or unsigned decimal. Check only fields it returned.
+async function confirmPut(response,crc,size){
+  const reject=()=>{throw Object.assign(Error(),{unconfirmed:true})}
+  const matches=value=>String(value).toLowerCase().replace(/^0x/,'')===crc||
+    String(value)===String(parseInt(crc,16))
+  const checksum=response.headers?.get?.('Content-CRC32')
+  if(checksum!=null&&!matches(checksum))reject()
+  if(response.status===204)return
+  if(/html/i.test(response.headers?.get?.('Content-Type')))reject()
+  const text=(await response.text()).trim()
+  if(!text||/^(?:ok|success)$/i.test(text))return
+  if(!text.startsWith('{'))reject()
+  let reply
+  try{reply=JSON.parse(text)}catch{reject()}
+  checkCooldown(reply)
+  if(imageXFailed(reply,reply.Data))reject()
+  for(const row of [reply,reply.data,reply.Data,reply.Result]){
+    if(!row||typeof row!=='object')continue
+    if([row.crc32,row.CRC32].some(v=>v!=null&&!matches(v))||
+      [row.size,row.Size].some(v=>v!=null&&String(v)!==String(size)))reject()
+  }
+}
+
 async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,refreshing,reserved}){
-  const request=(stage,send,read)=>mediaRequest(platform+stage,send,read)
-  const json=response=>response.json()
   const endpoint=new URL('https://imagex.bytedanceapi.com/')
   endpoint.search=new URLSearchParams({Action:'ApplyImageUpload',Version:'2018-08-01',ServiceId:serviceId})
-  const signed=(stage,method)=>request(stage,async signal=>{
+  const signed=(stage,method)=>mediaRequest(platform+stage,async signal=>{
     const req=await session.client.sign(endpoint.href,{method})
-    return fetch(req.url,{method,headers:req.headers,signal,cache:'no-store'})
-  },json)
+    return fetch(req.url,{method,headers:req.headers,signal,cache:'no-store',redirect:'error',credentials:'omit'})
+  },async response=>{
+    const reply=await response.json()
+    checkCooldown(reply)
+    if(!reply||typeof reply!=='object'||Array.isArray(reply))throw Object.assign(Error(),{unconfirmed:true})
+    return reply
+  })
   // ImageX can return HTTP 200 with no usable grant mid-batch. Retry the
   // allocation with a fresh token, not the article or earlier images.
   let address,store,hosts,alternateOnly
@@ -133,7 +189,8 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
     // A fresh signature does not mean the storage slot is new. A second
     // PUT to an earlier object's key can replace a confirmed picture.
     const repeated=usable&&reserved?.has(store.StoreUri)
-    if(usable&&!repeated&&store.Auth&&address.SessionKey&&!reply.ResponseMetadata?.Error){
+    if(usable&&!repeated&&typeof store.Auth==='string'&&store.Auth.trim()&&
+      typeof address.SessionKey==='string'&&address.SessionKey.trim()&&!imageXFailed(reply,address,store)){
       const routes=alternateNodes(serviceId)
       // Prefer a fresh issued host over an alternate-only allocation.
       if(hosts.length||i>=2&&routes.length){
@@ -159,7 +216,7 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
       return fetch('https://'+hosts[attempt%hosts.length]+'/'+store.StoreUri,{
         method:'PUT',headers:{...headers,Authorization:store.Auth},body:bytes,signal,redirect:'error',credentials:'omit'
       })
-    },r=>r.arrayBuffer(),attempts,timeoutMs)
+    },r=>confirmPut(r,headers['Content-CRC32'],bytes.length),attempts,timeoutMs)
   }catch(error){
     if(error.transient)error.renewGrant=true
     throw error
@@ -167,8 +224,12 @@ async function uploadObject(bytes,headers,{serviceId,platform,session,getClient,
   endpoint.searchParams.delete('s')
   endpoint.searchParams.set('Action','CommitImageUpload')
   endpoint.searchParams.set('SessionKey',address.SessionKey)
-  const result=(await signed('确认图片上传','POST')).Result
-  if(!result?.Results?.some(item=>item.Uri===store.StoreUri&&item.UriStatus===2000))throw new Error(platform+'图片提交未获确认')
+  const receipt=await signed('确认图片上传','POST')
+  const results=receipt?.Result?.Results
+  // A single-file grant must confirm this exact object unambiguously.
+  const matches=Array.isArray(results)?results.filter(item=>item?.Uri===store.StoreUri):[]
+  if(matches.length!==1||matches[0].UriStatus!==2000||imageXFailed(receipt,matches[0]))
+    throw new Error(platform+'图片提交未获确认')
   reserved?.add(store.StoreUri)
   return store.StoreUri
 }
@@ -183,14 +244,35 @@ export function imageXLink(info,uri){
       const url=new URL(value)
       if(url.username||url.password||url.pathname==='/'||!mediaLinkReady(url))continue
       const link=url.href.replaceAll('(','%28').replaceAll(')','%29').replaceAll("'",'%27')
-      const path=url.pathname.split('~')[0]
+      const path=decodeURIComponent(url.pathname).split('~')[0]
       if(path==='/'+uri)return link
       // Older endpoints may return a short alias. Use it only when none
       // of the available addresses identifies this exact committed object.
-      if(!path.startsWith('/tos-'))fallback??=link
+      // A CDN prefix or encoded slash cannot hide a different object.
+      if(/\/tos-|[\\\x00-\x1f]|\/(?:placeholder|loading)(?:\.[a-z0-9]+)?$/i.test(path))continue
+      if(/\/(?:login|signin|403|404)(?:\.html?)?\/?$/i.test(path))continue
+      fallback??=link
     }catch{/* Try the next address. */}
   }
   return fallback
+}
+
+// Different committed objects can briefly resolve to the same CDN alias.
+// Refresh both sides. Repeated uses of one object already share a Map key.
+export function imageXConflicts(resolved){
+  const owners=new Map(),conflicts=new Set()
+  for(const [uri,entry] of resolved){
+    const url=new URL(typeof entry==='string'?entry:entry.link)
+    url.hash=''
+    for(const key of [...url.searchParams.keys()]){
+      if(/^(?:x-(?:orig-)?)?(?:sign|signature|expires)$/i.test(key))url.searchParams.delete(key)
+    }
+    url.searchParams.sort()
+    const previous=owners.get(url.href)
+    if(previous)conflicts.add(previous).add(uri)
+    else owners.set(url.href,uri)
+  }
+  return conflicts
 }
 
 // Both editors can re-sign ImageX URLs after saving. Normalize only the
@@ -225,66 +307,20 @@ export function imageXBody(source,platform,legacy=false){
       return prefix+quote+value+quote
     })
   }
-  const token=/\x60+|<!--|-->|<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>|(!\[(?:\\.|[^\]\\])*\]\(\s*<?)(https:\/\/[^\s<>)]+|linkgoasset[a-f0-9]{32})(>?(?:\s+(?:"[^"]*"|'[^']*'))?\s*\))/gi
-  const lines=text.split('\n')
-  // A code span can cross a soft line break, but never a blank line.
-  // Index the last run of each length once per paragraph.
-  const closes=new Map()
-  let next=0
-  function hasCloser(run,row,offset){
-    if(next<=row){
-      closes.clear()
-      for(next=row;next<lines.length&&lines[next].trim();next++){
-        for(const tick of lines[next].matchAll(/\x60+/g))closes.set(tick[0],{row:next,offset:tick.index})
-      }
+  const parts=[]
+  let cursor=0
+  for(const token of markdownPictures(text)){
+    if(token.tag){
+      parts.push(text.slice(cursor,token.index),picture(token.tag))
+      cursor=token.end
+      continue
     }
-    const last=closes.get(run)
-    return last&&(last.row>row||last.offset>offset)
+    const value=canonical(token.url)
+    if(!value)continue
+    // Volcengine supplies its own caption. Juejin keeps the author's
+    // complete label and title, including nested spans and line breaks.
+    parts.push(text.slice(cursor,jj?token.start:token.index),jj?value:'![]('+value+')')
+    cursor=jj?token.start+token.url.length:token.end
   }
-  let fence,raw,inline='',canIndent=true,inList=false
-  return lines.map((line,row)=>{
-    const inner=line.replace(/^(?: {0,3}>[ \t]?)+/,'')
-    if(fence){
-      if(fence.test(inner))fence=null
-      return line
-    }
-    if(!inner.trim()){canIndent=true;inline='';return line}
-    const indented=/^(?: {4}| {0,3}\t)/.test(inner)
-    if(!raw&&!inline&&!indented)inList=/^ {0,3}(?:\d{1,9}[.)]|[+*-])\s/.test(inner)
-    if(!raw&&!inList&&canIndent&&indented)return line
-    canIndent=false
-    const mark=!raw&&inner.match(/^ {0,3}(\x60{3,}|~{3,})/)
-    if(mark){
-      inline=''
-      fence=new RegExp('^ {0,3}'+mark[1][0]+'{'+mark[1].length+',}\\s*$')
-      return line
-    }
-    return line.replace(token,(match,before,url,after,index)=>{
-      if(raw){
-        if(match.toLowerCase().replace(/\s+>$/,'>')===raw)raw=null
-        return match
-      }
-      if(!inline&&line[index-1]==='\\'){
-        let slashes=1
-        while(line[index-slashes-1]==='\\')slashes++
-        if(slashes%2)return match
-      }
-      if(!inline&&match.startsWith('<')){
-        if(/^<img\b/i.test(match))return picture(match)
-        const open=match.match(/^<(pre|code|textarea|script|style)(?=[\s>])/i)
-        if(open)raw='</'+open[1].toLowerCase()+'>'
-        if(match==='<!--')raw='-->'
-        return match
-      }
-      if(/^\x60/.test(match)){
-        if(inline===match)inline=''
-        else if(!inline&&hasCloser(match,row,index))inline=match
-        return match
-      }
-      if(inline||!url)return match
-      const value=canonical(url)
-      // Volcengine substitutes a generated caption for the original alt.
-      return !value?match:jj?before+value+after:'![]('+value+')'
-    })
-  }).join('\n')
+  return parts.join('')+text.slice(cursor)
 }
