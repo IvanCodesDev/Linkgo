@@ -17,7 +17,9 @@ const subscribe=(notify:()=>void)=>{
   return ()=>{listeners.delete(notify)}
 }
 const checkedAt=new Map<Target,number>()
-const resumeChecks=new Set<()=>void>()
+let watchers=0
+let timer:ReturnType<typeof setTimeout>|undefined
+let returned=false
 let background:AbortController|undefined
 let dialogs=0
 
@@ -35,44 +37,61 @@ export function updateLoginHint(id:Target,result?:AccountResult){
 
 // Explicit checks, including scoped checks in the distribution preview,
 // take precedence over delayed responses from the picker.
+function stopChecks(){
+  clearTimeout(timer)
+  returned=false
+  background?.abort()
+}
+
 export function pauseLoginHints(){
   dialogs++
-  background?.abort()
+  stopChecks()
   return ()=>{
     dialogs--
-    if(!dialogs)for(const resume of resumeChecks)resume()
+    if(!dialogs)refresh()
   }
+}
+
+// Focus and visibilitychange describe one return. Keep that intent even
+// when a different platform is still checking, or a late logout arrives.
+function refresh(event?:Event){
+  clearTimeout(timer)
+  if(!watchers||dialogs||document.hidden)return
+  if(event)returned=true
+  if(background)return
+  timer=setTimeout(()=>{
+    if(document.hidden||dialogs||!watchers||background)return
+    const cutoff=Date.now()-120000
+    const ids=online.map(row=>row.id).filter(id=>
+      !checkedAt.has(id)||checkedAt.get(id)!<cutoff||(returned&&loggedOut.has(id)))
+    returned=false
+    if(!ids.length)return
+    const request=new AbortController()
+    background=request
+    void scanAccounts(ids,request.signal,updateLoginHint)
+      .catch(()=>{if(!request.signal.aborted)for(const id of ids)updateLoginHint(id)})
+      .finally(()=>{
+        if(background!==request)return
+        background=undefined
+        if(returned||request.signal.aborted)refresh()
+      })
+  },250)
 }
 
 export function useLoginHints(enabled=true){
   const hints=useSyncExternalStore(subscribe,snapshot)
   useEffect(()=>{
     if(!enabled)return
-    let timer:ReturnType<typeof setTimeout>
-    function refresh(event?:Event){
-      clearTimeout(timer)
-      if(document.hidden)return
-      timer=setTimeout(()=>{
-        if(document.hidden||dialogs||background)return
-        const cutoff=Date.now()-120000
-        const ids=online.map(row=>row.id).filter(id=>
-          !checkedAt.has(id)||checkedAt.get(id)!<cutoff||(event&&loggedOut.has(id)))
-        if(!ids.length)return
-        const request=new AbortController()
-        background=request
-        void scanAccounts(ids,request.signal,updateLoginHint)
-          .catch(()=>{if(!request.signal.aborted)for(const id of ids)updateLoginHint(id)})
-          .finally(()=>{if(background===request)background=undefined})
-      },250)
+    // The editor and distribution preview share one scan. Only the last
+    // consumer leaving can cancel it.
+    if(++watchers===1){
+      refresh()
+      window.addEventListener('focus',refresh)
+      document.addEventListener('visibilitychange',refresh)
     }
-    refresh()
-    resumeChecks.add(refresh)
-    window.addEventListener('focus',refresh)
-    document.addEventListener('visibilitychange',refresh)
     return ()=>{
-      clearTimeout(timer)
-      resumeChecks.delete(refresh)
-      background?.abort()
+      if(--watchers)return
+      stopChecks()
       window.removeEventListener('focus',refresh)
       document.removeEventListener('visibilitychange',refresh)
     }

@@ -85,38 +85,41 @@ export function AccountDialog({close,scope}:{close:()=>void,scope?:readonly stri
         left=false
         const ids=[...pending]
         pending.clear()
-        const deferred=all.filter(id=>latest.current[id]?.deferred&&!ids.includes(id))
+        const snapshot=latest.current
+        const deferred=all.filter(id=>snapshot[id]?.deferred&&!ids.includes(id))
         // A hidden workbench does not open tabs. Resume only checks that
         // were actually skipped, not a fresh scan of the entire list.
-        if(ids.length||deferred.length){
-          if(ids.length)void scan(ids,'return').then(()=>{
+        function continueChecks(confirm:Target[]){
+          if(confirm.length)void scan(confirm,'return').then(()=>{
             if(!document.hidden&&!active.current&&dialog.current?.open&&deferred.length)void scan(deferred,'resume')
           })
-          else void scan(deferred,'resume')
-          return
+          else if(deferred.length)void scan(deferred,'resume')
         }
-        const unresolved=all.filter(id=>latest.current[id]&&latest.current[id]?.status!=='in'&&
-          (id!=='feishu'||latest.current[id]?.personal))
-        if(!unresolved.length)return
+        if(ids.length){continueChecks(ids);return}
+        // A slow site may have been deferred while the user finished
+        // signing in on a different open tab. Recover both on this return.
+        const unresolved=all.filter(id=>snapshot[id]&&!snapshot[id]?.deferred&&snapshot[id]?.status!=='in'&&
+          (id!=='feishu'||snapshot[id]?.personal))
+        if(!unresolved.length){continueChecks([]);return}
         const request=new AbortController()
         background=request
-        const snapshot=latest.current
-        void readOpenAccounts(unresolved,request.signal).then(updates=>{
-          if(!request.signal.aborted&&!active.current&&latest.current===snapshot&&Object.keys(updates).length){
+        void readOpenAccounts(unresolved,request.signal).catch(()=>null).then(updates=>{
+          if(request.signal.aborted||active.current||latest.current!==snapshot||document.hidden)return
+          const confirm:Target[]=[]
+          if(updates&&Object.keys(updates).length){
             // A tab left over from yesterday may still show a profile. If the
             // service had indicated logout, confirm the change with it first.
-            const confirm:Target[]=[]
             for(const id of unresolved){
-              if(!needsLogin(snapshot[id]?.status))continue
+              if(!needsLogin(snapshot[id]?.status)&&!snapshot[id]?.verification)continue
               if(updates[id]?.status==='in')confirm.push(id)
               delete updates[id]
             }
             for(const id of unresolved)if(updates[id])updateLoginHint(id,updates[id])
             setResults(previous=>({...previous,...updates}))
             setTime(new Date().toLocaleTimeString('zh-CN',{hour12:false}))
-            if(confirm.length)void scan(confirm,'return')
           }
-        }).catch(()=>{})
+          continueChecks(confirm)
+        })
       },250)
     }
     window.addEventListener('focus',refresh)

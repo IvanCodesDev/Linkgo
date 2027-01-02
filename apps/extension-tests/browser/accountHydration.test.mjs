@@ -58,6 +58,15 @@ test('Account dialog / invisible or inert login controls cannot override a signe
   assert.deepEqual(result,{X:'已登录',CSDN:'已登录'})
 })
 
+test('Account dialog / split creator labels and nested hidden guest captions survive a cold start',async t=>{
+  const result=await dashboard(t,specs.slice(0,3),(guest,account,name)=>{
+    if(name==='抖音')return '<div role="menu"><button role="menuitem"><span>作品</span> 管理</button>'+
+      '<button role="menuitem" aria-label="互动管理"></button><span role="menuitem">数据<span>中心</span></span></div>'
+    return account+'<header><button style="width:40px;height:32px"><span hidden>登录</span></button></header>'
+  })
+  assert.deepEqual(result,{抖音:'已登录',X:'已登录',CSDN:'已登录'})
+})
+
 test('Account dialog / resume deferred CSDN and X checks only after returning to the task',async t=>{
   const group=specs.slice(1,3)
   // The quick response is a provisional guest, padded by a short network
@@ -95,6 +104,43 @@ test('Account dialog / resume deferred CSDN and X checks only after returning to
   assert.deepEqual(await states(dialog),signed)
   assert.deepEqual([...visits].sort(),['/','/home'])
   assert.equal(reader.isClosed(),false)
+  client.assertHealthy()
+})
+
+test('Account dialog / an HTTP 200 cooldown takes precedence over cached profile IDs until a fresh check',async t=>{
+  const group=[
+    ['抖音','https://creator.douyin.com','/creator-micro/home','/aweme/v1/creator/pc/user/info/',
+      {status_code:0,user_info:{uid:'67845'}},{errorCode:429}],
+    ['知乎','https://www.zhihu.com','/','/api/v4/me',{id:'private_9'},{errorMsg:'请求已被拦截'}],
+    ['百家号','https://baijiahao.baidu.com','/builder/rc/content','/builder/app/appinfo',
+      {errno:0,errmsg:'success',data:{user:{userid:4321}}},{Code:'403'}]
+  ]
+  let limited=true
+  const checks=[]
+  const sites=group.map(([,origin,path,endpoint,profile,warning])=>({
+    origin,
+    pages:url=>url.pathname===path?'<main>工作区</main>':undefined,
+    api:({url,method,headers})=>{
+      assert.equal(method,'GET')
+      assert.equal(url.pathname,endpoint)
+      if(headers['sec-fetch-site']!=='same-origin')return {json:{success:false}}
+      checks.push(origin)
+      return {json:limited?{...profile,...warning}:profile}
+    }
+  }))
+  const client=await browserWriter(t,{...sites[0],options:{bundled:true},otherSites:sites.slice(1)})
+  const dialog=await openScope(client.page,group.map(([name])=>name))
+  for(const status of ['平台拦截','已登录']){
+    assert.deepEqual(await states(dialog),Object.fromEntries(group.map(([name])=>[name,status])))
+    assert.deepEqual(checks.splice(0).sort(),sites.map(site=>site.origin).sort())
+    assert.doesNotMatch(await dialog.innerText(),/private_9|67845|4321/)
+    assert.equal(client.context.pages().filter(p=>/^https:/.test(p.url())).length,0)
+    if(limited){
+      limited=false
+      await dialog.getByRole('button',{name:'重新检测'}).click()
+    }
+  }
+  assert.equal(client.events.length,0)
   client.assertHealthy()
 })
 

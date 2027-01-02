@@ -758,7 +758,8 @@ test('legacy tab and layout errors distinguish a safe retry from readback only',
   assert.deepEqual([...infoq.querySelectorAll('button')].map(b=>b.textContent),['核对分发结果'])
 })
 
-for(const message of ['InfoQ 重开后配图顺序与保存前不符，请核对草稿箱','重开草稿后配图所在的列表项或引用段不符，请核对草稿箱'])
+for(const message of ['InfoQ 重开后配图顺序与保存前不符，请核对草稿箱','重开草稿后配图所在的列表项或引用段不符，请核对草稿箱',
+  '重开草稿后第 1、2 张配图指向同一地址，请核对草稿箱','重开草稿后原有的不同配图均指向同一地址，请核对草稿箱'])
 test('InfoQ image conflicts offer the official draft box and a read without any write action: '+message,async t=>{
   const id='infoq-image-conflict'
   const {show,saveTask}=await setup(t,id)
@@ -772,6 +773,17 @@ test('InfoQ image conflicts offer the official draft box and a read without any 
   assert.equal(box?.href,'https://xie.infoq.cn/draftbox')
   assert.equal(box.rel,'noreferrer')
   assert.equal(box.target,'_blank')
+})
+
+for(const message of ['知乎 重开后配图顺序与保存前不符，请核对草稿箱','重开草稿后第 1、2 张配图指向同一地址，请核对草稿箱'])
+test('Zhihu offers a read only when a saved draft has conflicting images: '+message,async t=>{
+  const id='zhihu-photo-conflict'
+  const {show,saveTask}=await setup(t,id)
+  const article={id:'a',title:'核对图片',body:'<p>正文</p>',targets:['zhihu']}
+  await saveTask({id,created:1,article,zhihu:{state:'error',message}})
+  show('task')
+  await t.waitFor(()=>assert.ok(document.querySelector('.delivery-row')))
+  assert.deepEqual([...document.querySelectorAll('.delivery-row button')].map(b=>b.textContent),['核对分发结果'])
 })
 
 test('confirmed content conflicts only offer a readback instead of repeating an unsafe write',async t=>{
@@ -910,6 +922,50 @@ test('task diagnostics copy only the preview, omit raw data and fall back to man
   panel().querySelector('button').click()
   await t.waitFor(()=>assert.match(panel().textContent,/手动选中/))
   assert.ok(calls.every(type=>type==='capabilities'))
+})
+
+test('delivery diagnostics distinguish image transfer, link expiry and editor previews without copying platform text',async t=>{
+  const id='picture-stages'
+  const {show,saveTask}=await setup(t,id)
+  const failures={
+    infoq:'InfoQ 第 11/15 张图片未确认上传或位置（仍为临时预览），请核对草稿箱',
+    huawei:'华为云第 1/10 张图片上传失败：华为云写作页已变化，已停止上传',
+    wechat:'第 1/8 张图片：原图未传输完整',
+    volcengine:'火山引擎第 4 张图片链接已过期，请重试此平台',
+    zhihu:'平台已接收部分内容，第 3 张配图尚未载入或解码，请核对草稿箱',
+    tencent:'腾讯云第 2/7 张图片上传失败：编辑器未插入上传的图片',
+    csdn:'原图地址未返回图片',
+    juejin:'图片服务请求受限，请稍后再试'
+  }
+  const article={id:'a',title:'私密标题',body:'<p>私人正文</p>',targets:Object.keys(failures)}
+  const task={id,created:1,article}
+  for(const [target,message] of Object.entries(failures))
+    task[target]={state:'error',message:message+' https://private.invalid/a?token=secret'}
+  await saveTask(task)
+  show('task')
+  await t.waitFor(()=>assert.ok(document.querySelector('.delivery-diagnostics pre')))
+  const report=document.querySelector('.delivery-diagnostics pre').textContent
+  for(const detail of ['临时预览 · 图片 11/15','写作页已变化 · 图片 1/10','传输不完整 · 图片 1/8',
+    '图片链接失效 · 图片 4','图片未加载 · 图片 3','图片未插入 · 图片 2/7','原图响应异常','图片服务限流'])
+    assert.ok(report.includes('图片处理 · '+detail),detail)
+  assert.doesNotMatch(report,/https|private|secret|私人|私密|核对草稿箱/)
+  const {failureLabels,summarizeFailure}=await import('../../studio/src/tasks.ts')
+  const repeated='重开草稿后原有的不同配图均指向同一地址，请核对草稿箱'
+  assert.deepEqual(failureLabels(summarizeFailure({state:'error',message:repeated})),['图片处理','图片地址重复'])
+  const partial='重开草稿后第 1、2 张配图指向同一地址，请核对草稿箱'
+  assert.deepEqual(failureLabels(summarizeFailure({state:'error',message:partial})),['图片处理','图片地址重复'])
+  for(const [message,labels] of [
+    ['第 3 张本机图片读取中断，请稍后重试',['本机图片读取中断','图片 3']],
+    ['第 4/8 张图片：本机原图读取失败，请检查图片文件',['本机原图读取失败','图片 4/8']],
+    ['第 8 张本机图片缺失或已损坏，请补回原图后重试',['本机图片缺失或损坏','图片 8']],
+    ['无法访问本机图片，请检查浏览器的存储权限',['本机图片访问受限']]
+  ])assert.deepEqual(failureLabels(summarizeFailure({state:'error',message})),['图片处理',...labels])
+  for(const message of ['第 999999 张图片','第 0 张图片','第 4/3 张图片','第 2、5 张图片']){
+    assert.deepEqual(failureLabels(summarizeFailure({state:'error',message})),['图片处理'])
+  }
+  for(const total of [-1,1,'3',null,100000]){
+    assert.deepEqual(failureLabels({stage:'图片处理',image:2,total}),['图片处理'])
+  }
 })
 
 test('recovered targets keep only the last safe failure category across tabs and reloads',async t=>{
@@ -3168,6 +3224,95 @@ test('platform login hints follow the account dialog, scoped refresh and sign-in
   await t.waitFor(()=>assert.ok(document.querySelector('.account-error')))
   assert.equal(hint('csdn'),undefined)
   assert.equal(hint('googledev'),'未登录')
+})
+
+for(const scenario of ['slow peer','late logout','shared watcher'])test('picker returns during account scan / '+scenario,async t=>{
+  const {root}=await setup(t,'unused')
+  const {createElement:h}=studio('react')
+  const {PlatformPicker}=await import('../../studio/src/PlatformPicker.tsx')
+  const {online,updateLoginHint}=await import('../../studio/src/platformAccounts.ts')
+  const reset=()=>{for(const {id} of online)updateLoginHint(id)}
+  reset()
+  Object.defineProperty(document,'hidden',{configurable:true,writable:true,value:false})
+  t.after(()=>{delete document.hidden;reset()})
+  const calls=[]
+  let finish,returned=false
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:['csdn','juejin','x']})
+    calls.push(msg.platform)
+    const status=msg.platform==='csdn'&&!returned?'expired':'in'
+    if(!returned&&msg.platform===(scenario==='slow peer'?'x':'csdn'))finish=()=>reply({status})
+    else reply({status})
+  }}}
+  const picker=key=>h(PlatformPicker,{key,targets:['csdn'],update:()=>assert.fail('selection must not change')})
+  const main=picker('main')
+  root.render(scenario==='shared watcher'?[main,picker('other')]:main)
+  const rows=()=>document.querySelectorAll('.platform img[data-icon*="/csdn."]')
+  const hint=()=>rows()[0]?.parentElement.querySelector('.platform-login')?.textContent
+  await t.waitFor(()=>assert.equal(calls.length,3),{timeout:2500})
+  if(scenario==='shared watcher'){
+    root.render([main])
+    await t.waitFor(()=>assert.equal(rows().length,1))
+    finish()
+    await t.waitFor(()=>assert.equal(hint(),'未登录'))
+  }else{
+    if(scenario==='slow peer')await t.waitFor(()=>assert.equal(hint(),'未登录'))
+    returned=true
+    for(const value of [true,false]){
+      document.hidden=value
+      document.dispatchEvent(new window.Event('visibilitychange'))
+    }
+    window.dispatchEvent(new window.Event('focus'))
+    await new Promise(resolve=>setTimeout(resolve,340))
+    finish()
+    await t.waitFor(()=>assert.equal(calls.filter(id=>id==='csdn').length,2),{timeout:1800})
+    await t.waitFor(()=>assert.equal(hint(),undefined))
+  }
+  await new Promise(resolve=>setTimeout(resolve,320))
+  assert.equal(calls.length,scenario==='shared watcher'?3:4)
+  assert.equal(rows()[0].parentElement.querySelector('input').checked,true)
+})
+
+for(const open of ['updated','disconnected','challenge'])test('dialog return refreshes unresolved tabs alongside deferred checks / '+open,async t=>{
+  const {root}=await setup(t,'unused')
+  const {createElement:h}=studio('react')
+  const {AccountDialog}=await import('../../studio/src/AccountDialog.tsx')
+  const proto=window.HTMLDialogElement.prototype
+  proto.showModal=function(){this.open=true}
+  proto.close=function(){this.open=false}
+  Object.defineProperty(document,'hidden',{configurable:true,writable:true,value:false})
+  t.after(()=>{delete proto.showModal;delete proto.close;delete document.hidden})
+  const scope=['csdn','wechat','x','douyin']
+  const calls=[]
+  let slow
+  window.chrome={runtime:{sendMessage(_,msg,reply){
+    if(msg.type==='capabilities')return reply({accountPlatforms:scope,reviewPlatforms:scope})
+    calls.push(msg)
+    if(msg.type==='openAccountStates')return reply(open==='disconnected'?undefined:
+      {states:{x:'in',wechat:'out',csdn:open==='challenge'?'in':'out'}})
+    if(msg.type==='accountStatus'&&msg.platform==='douyin'){slow=reply;return}
+    if(msg.type==='reviewAccount'&&msg.platform==='douyin')return reply({status:'in'})
+    reply({status:'unknown',reason:msg.platform==='csdn'?'verification':'unrecognized'})
+  }}}
+  root.render(h(AccountDialog,{scope,close:()=>{}}))
+  const list=()=>document.querySelector('.account-list')?.textContent
+  const leave=value=>{
+    document.hidden=value
+    document.dispatchEvent(new window.Event('visibilitychange'))
+  }
+  await t.waitFor(()=>assert.match(list(),/X未识别账号/))
+  leave(true)
+  slow({status:'unknown'})
+  await t.waitFor(()=>assert.match(list(),/抖音返回后复查/))
+  leave(false)
+  window.dispatchEvent(new window.Event('focus'))
+  await t.waitFor(()=>assert.match(list(),/抖音已登录/),{timeout:2500})
+  await t.waitFor(()=>assert.match(list(),open==='disconnected'?/X未识别账号/:/X已登录/))
+  assert.match(list(),/CSDN需安全验证/)
+  assert.match(list(),/微信公众号未识别账号/)
+  assert.equal(calls.filter(m=>m.type==='accountStatus').length,scope.length+Number(open==='challenge'))
+  assert.deepEqual(calls.filter(m=>m.type==='reviewAccount').map(m=>m.platform).sort(),['douyin','wechat','x'])
+  assert.equal(calls.filter(m=>m.type==='openAccountStates').length,1)
 })
 
 test('only the account dialog follows up app shells, without asking a signed-in author to log in',async t=>{

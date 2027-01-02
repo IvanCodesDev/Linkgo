@@ -8,6 +8,8 @@ const deferred=(id:Target):AccountResult=>({...unknown,personal:id==='feishu',re
 function status(value:unknown):AccountResult['status']{
   return value==='in'||value==='out'||value==='expired'?value:'unknown'
 }
+const provisionalGuest=(id:Target,state:AccountResult['status'])=>
+  state==='out'&&['douyin','x','csdn','wechat','aliyun','xiaohongshu'].includes(id)
 
 export async function readOpenAccounts(platforms:Target[],signal:AbortSignal){
   const reply=await sendExtensionMessage({type:'openAccountStates',platforms},'扩展未响应',
@@ -15,7 +17,8 @@ export async function readOpenAccounts(platforms:Target[],signal:AbortSignal){
   const updates:Partial<Record<Target,AccountResult>>={}
   for(const id of platforms){
     const state=status(reply.states?.[id])
-    if(state!=='unknown')updates[id]={status:state,personal:id==='feishu'}
+    // The same public shell can reappear briefly on an already open tab.
+    if(state!=='unknown'&&!provisionalGuest(id,state))updates[id]={status:state,personal:id==='feishu'}
   }
   return updates
 }
@@ -131,7 +134,7 @@ export async function scanAccounts(ids:Target[],signal:AbortSignal,update:(id:Ta
       if(signal.aborted)return
       // These sites can serve a guest shell to the extension while their
       // first-party dashboard is signed in. Only recheck in the open dialog.
-      const guest=result.status==='out'&&['douyin','x','csdn','wechat','aliyun','xiaohongshu'].includes(id)
+      const guest=provisionalGuest(id,result.status)
       const canReview=(guest||result.status==='unknown')&&supported.has(id)&&reviewable.has(id)&&
         !result.verification&&!result.blocked&&(id!=='feishu'||result.personal===true)
       if((mode==='dialog'||mode==='return')&&canReview)followups.push(followUp(id))
