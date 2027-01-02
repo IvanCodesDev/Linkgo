@@ -13,6 +13,9 @@ import {createBroker} from '../../studio/scripts/feishuAuth.mjs'
 const marker='linkgoasset'+'a'.repeat(32)
 const source='data:image/png;base64,iVBORw0KGgo='
 const draft={title:'晨间路线',images:[{marker,source}],markdown:'## 起点\n\n![公园]('+marker+')\n\n终点',html:'<h2>起点</h2><p><img/></p><p>终点</p>'}
+// The editor sends marked image sources. A converted Lake response may
+// contain only an image card or an unmarked placeholder.
+const marked={...draft,html:draft.html.replace('<img/>','<img src="'+marker+'">')}
 const noop=()=>{}
 const blankYuque=()=>({book_id:11,id:123,title:draft.title,status:0,public:0,draft_version:0,body_asl_draft:''})
 function setup(t,stub){
@@ -39,6 +42,48 @@ function setup(t,stub){
     if(data instanceof Response)return data
     return new Response(JSON.stringify({code:0,data}))
   })
+}
+
+for(const platform of ['yuque','feishu']){
+  test(platform+' rejects incomplete image maps and mismatched order before any document write',async t=>{
+    const requests=[]
+    const yuque=platform==='yuque'
+    setup(t,path=>{
+      requests.push(path)
+      if(path==='/api/mine')return {id:1}
+      if(path==='/api/books')return [{id:11,name:'私密',user_id:1,public:0}]
+      if(path.endsWith('/user_info'))return {open_id:'user_test'}
+      assert.fail(path)
+    })
+    const account=await imageDigest(yuque?'yuque:1':'feishu:user_test')
+    const second='linkgoasset'+'b'.repeat(32)
+    const images=[...marked.images,{marker:second,source}]
+    const html=marked.html+'<img src="'+second+'">'
+    const markdown=marked.markdown+'\n\n![]('+second+')'
+    const job={...marked,images,html,markdown,access:'fake',destination:{id:yuque?'11':'root',account}}
+    const send=patch=>(yuque?yuqueDraft:feishuDraft)({...job,...patch},noop,noop)
+    await assert.rejects(send({html:html.replace(marker,second)}),/顺序/)
+    await assert.rejects(send({images:marked.images}),/第 2 张图片/)
+    await assert.rejects(send({images:[...images,images[0]]}),/重复/)
+    await assert.rejects(send({markdown:marked.markdown+'\n'+second,html:marked.html+second}),/图片位置/)
+    assert.ok(requests.every(path=>path==='/api/mine'||path==='/api/books'||path.endsWith('/user_info')))
+  })
+  for(const mode of ['statusCode','success','content-range','retry-after']){
+    test(platform+' rejects stale identity with '+mode+' without loading folders',async t=>{
+      let calls=0
+      setup(t,()=>{
+        calls++
+        const data=platform==='yuque'?{id:1}:{open_id:'offline_id'}
+        const json={code:0,data}
+        if(mode==='statusCode')json.statusCode=503
+        if(mode==='success')json.success=false
+        const headers=mode==='content-range'?{'Content-Range':'bytes 0-2/7'}:mode==='retry-after'?{'Retry-After':'60'}:{}
+        return Response.json(json,{status:mode==='retry-after'?503:200,headers})
+      })
+      await assert.rejects(platform==='yuque'?yuqueFolders():feishuFolders('fake'),/语雀|飞书/)
+      assert.equal(calls,1)
+    })
+  }
 }
 
 test('Yuque lists private personal books only and checkpoints before uploading and saving a private document',async t=>{
@@ -76,7 +121,7 @@ test('Yuque lists private personal books only and checkpoints before uploading a
   })
   const {account,folders}=await yuqueFolders()
   assert.deepEqual(folders,[{id:'11',name:'个人'}])
-  const article={...draft,destination:{account,id:'11'}}
+  const article={...marked,destination:{account,id:'11'}}
   await assert.rejects(yuqueDraft({...article,destination:{account,id:'22'}},noop,noop),/不可用/)
   await assert.rejects(yuqueDraft({...article,destination:{account:'other',id:'11'}},noop,noop),/账号已变更/)
   const saved=await yuqueDraft(article,noop,value=>{id=value})
@@ -129,7 +174,8 @@ for(const mode of ['URL alias','same bytes','switch','switch during uploads','pa
       assert.fail(path)
     })
     const {account}=await yuqueFolders()
-    const article={...draft,html,destination:{id:'11',account},images:[{marker,source},{marker:second,source:mode==='same bytes'?source:different}],
+    const input='<p>始</p><img src="'+marker+'"><p>中</p><img src="'+second+'"><p>尾</p>'
+    const article={...draft,html:input,destination:{id:'11',account},images:[{marker,source},{marker:second,source:mode==='same bytes'?source:different}],
       markdown:'始\n\n![]('+marker+')\n\n中\n\n![]('+second+')\n\n尾'}
     const run=()=>yuqueDraft(article,noop,noop)
     if(mode==='same bytes')assert.equal((await run()).url,documentLink('yuque','123'))
@@ -138,6 +184,43 @@ for(const mode of ['URL alias','same bytes','switch','switch during uploads','pa
     assert.equal(calls.filter(path=>path==='/api/docs/123/content').length,mode==='same bytes'?1:0)
     assert.equal(calls.filter(path=>path==='/api/upload/attach').length,
       ['public','ID only public','wrong book','partial document'].includes(mode)?0:['switch during uploads','same bytes','partial attachment'].includes(mode)?1:2)
+  })
+}
+
+for(const format of ['img','card'])for(const stage of ['convert','read','signatures','duplicate','placeholder','fallback','opaque']){
+  test('Yuque verifies '+format+' sources during '+stage+' without resaving the document',async t=>{
+    t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+    const src=n=>'https://cdn.nlark.com/yuque/photo-'+n+'.png'
+    const doc=(a,b)=>'<p>标识 '+marker+'</p>'+a+'<p>中间</p>'+b+'<p>结束</p>'
+    const img=link=>'<img src="'+link+'">'
+    const lake=link=>format==='img'?img(link):'<card name="image" value="data:'+encodeURIComponent(JSON.stringify({src:link}))+'"></card>'
+    const html=doc(img(src(1)),img(src(2)))
+    const markdown='标识 '+marker+'\n\n![]('+src(1)+')\n\n中间\n\n![]('+src(2)+')\n\n结束'
+    const same=doc(lake(src(1)+'?signature=1'),lake(src(2)+'?signature=2'))
+    const swapped=doc(lake(src(2)),lake(src(1)))
+    let written=0
+    setup(t,(path,p)=>{
+      if(path==='/api/docs/convert'){
+        if(stage==='convert'||stage==='fallback'&&p.from==='markdown')return {content:swapped}
+        if(stage==='duplicate')return {content:doc(lake(src(1)),lake(src(1)))}
+        if(stage==='placeholder')return {content:doc(lake(marker),lake(src(2)))}
+        if(stage==='opaque')return {content:doc('<img>','<img>')}
+        return {content:same}
+      }
+      if(path==='/api/docs/123/content'){written++;assert.equal(p.body_asl,stage==='opaque'?doc('<img>','<img>'):same);return {id:123}}
+      if(path==='/api/docs/123')return written?{...blankYuque(),body_asl_draft:['read','opaque'].includes(stage)?swapped:html}:blankYuque()
+      assert.fail(path)
+    })
+    const result=await yuquePage('save',{...draft,id:'123',book:'11',imageCount:2,html,markdown})
+    if(['signatures','fallback'].includes(stage)){
+      assert.equal(result.saved,true)
+      assert.equal(written,1)
+    }else{
+      assert.equal(written,Number(['read','opaque'].includes(stage)))
+      assert.equal(result.saved,undefined)
+      assert.match(result.error,/图/)
+      assert.doesNotMatch(result.error,/cdn\.nlark|signature/)
+    }
   })
 }
 
@@ -334,7 +417,8 @@ test('Yuque 502 at image six: read-only checks, one private doc, resume confirme
     const attempt=String(++n)
     const images=Array.from({length:11},(_,i)=>({marker:'linkgoasset'+String(100*n+i).padStart(32,'0'),
       source:'data:image/png;base64,'+Buffer.concat([Buffer.from(source.split(',')[1],'base64'),Buffer.from([i+1])]).toString('base64')}))
-    await startDelivery({...job,attempt,images,markdown:images.map(img=>'![]('+img.marker+')').join('\n'),...options},origin,yuqueDraft)
+    const input=html.replace('<img>'.repeat(11),images.map(img=>'<img src="'+img.marker+'">').join(''))
+    await startDelivery({...job,attempt,images,html:input,markdown:images.map(img=>'![]('+img.marker+')').join('\n'),...options},origin,yuqueDraft)
     return t.waitFor(async()=>{
       const {result}=await deliveryStatus(job,origin)
       assert.ok(result)
@@ -384,7 +468,7 @@ test('Yuque resumes on the same private document after conversion outages but lo
   }}
   const origin='http://localhost:5176'
   const {account}=await yuqueFolders()
-  const job={...draft,platform:'yuque',taskId:'resume-conversion',destination:{id:'11',account}}
+  const job={...marked,platform:'yuque',taskId:'resume-conversion',destination:{id:'11',account}}
   const run=async options=>{
     await startDelivery({...job,attempt:String(++attempts),...options},origin,yuqueDraft)
     return t.waitFor(async()=>{
@@ -404,7 +488,11 @@ test('Yuque resumes on the same private document after conversion outages but lo
   assert.match(saved.error,/保存正文失败.*504/)
   assert.equal(saved.canResumeYuque,undefined)
   await assert.rejects(run(resume),/没有可续传/)
-  doc.body_asl_draft=draft.html
+  for(const image of ['<img/>','<img src="https://cdn.nlark.com/other.png">']){
+    doc.body_asl_draft=draft.html.replace('<img/>',image)
+    assert.match((await run({verifyOnly:true})).error,/图片/)
+  }
+  doc.body_asl_draft=draft.html.replace('<img/>','<img src="https://cdn.nlark.com/one.png?signature=changed">')
   assert.equal((await run({verifyOnly:true})).url,'https://www.yuque.com/go/doc/123/edit')
   assert.deepEqual({creates,uploads,converts,writes},{creates:1,uploads:1,converts:7,writes:1})
 })
@@ -630,8 +718,8 @@ test('Feishu replaces images in their own blocks and checks the page order acros
   const {account,folders}=await feishuFolders('fake')
   assert.equal(account,await imageDigest('feishu:user_test'))
   assert.deepEqual(folders.map(f=>f.id),['root','folder1'])
-  const article={...draft,access:'fake',destination:{id:'folder1',account}}
-  await assert.rejects(feishuDraft({...article,markdown:draft.markdown.repeat(2)},noop,noop),/全部正文图片/)
+  const article={...marked,access:'fake',destination:{id:'folder1',account}}
+  await assert.rejects(feishuDraft({...article,markdown:draft.markdown.repeat(2),html:marked.html.repeat(2)},noop,noop),/全部正文图片/)
   const receipt=await feishuDraft(article,noop,value=>{saved=value})
   assert.equal(receipt.url,'https://www.feishu.cn/docx/'+id)
   drops=true
@@ -688,6 +776,7 @@ for(const mode of ['shuffled','swapped','duplicate relation','same node','same m
     })
     const account=await imageDigest('feishu:user_test')
     const message={...draft,access:'fake',destination:{id:'folder1',account},
+      html:'<img src="'+marker+'"><img src="'+next+'">',
       markdown:'![]('+marker+')\n\n![]('+next+')',images:[{marker,source},{marker:next,source:'data:image/png;base64,iVBORw0KGgoB'}]}
     const run=()=>feishuDraft(message,noop,noop)
     if(['shuffled','delayed block','gateway'].includes(mode)){
@@ -702,6 +791,36 @@ for(const mode of ['shuffled','swapped','duplicate relation','same node','same m
       assert.equal(count('upload_all'),mode==='partial media'?1:mode==='same media'?2:0)
       assert.equal(count('documents'),mode==='swapped'?0:1)
     }
+  })
+}
+
+for(const mode of ['ok','folder','invalid media','duplicate','missing','double root','duplicate id','wrong parent','wrong document','wrong root']){
+  test('Feishu rejects ambiguous block readback / '+mode,async t=>{
+    const id='DocumentToken123'
+    const doc={document_id:id,title:draft.title,folder_token:mode==='folder'?'other':'folder1'}
+    const paragraph=(block_id,text)=>({block_id,block_type:2,text:{elements:[{text_run:{content:text}}]}})
+    const converted={first_level_block_ids:['a','b','c'],blocks:[paragraph('c','终点'),{block_id:'b',block_type:27,image:{}},paragraph('a','起点')],
+      block_id_to_image_urls:[{block_id:'b',image_url:'https://linkgo.invalid/'+marker+'.png'}]}
+    const root={block_id:mode==='wrong root'?'badID':id,block_type:1,children:['one','two','three']}
+    const items=[root,paragraph('one','起点'),{block_id:'two',block_type:27,image:{token:mode==='invalid media'?' ':'asset_token'}},paragraph('three','终点')]
+    if(mode==='duplicate')root.children.push('two')
+    if(mode==='missing')root.children.push('four')
+    if(mode==='double root')items.unshift({...root})
+    if(mode==='duplicate id'){items.shift();items.at(-1).block_id='two'}
+    if(mode==='wrong parent')items[1].parent_id='another'
+    if(mode==='wrong document')items[2].document_id='another'
+    setup(t,path=>{
+      if(path.endsWith('/user_info'))return {open_id:'user_test'}
+      if(path.endsWith('/blocks/convert'))return converted
+      if(path.endsWith('/'+id))return {document:doc}
+      if(path.endsWith('/blocks'))return {items}
+      assert.fail(path)
+    })
+    const account=await imageDigest('feishu:user_test')
+    const msg={...draft,access:'fake',destination:{id:'folder1',account},receiptId:id,verifyOnly:true}
+    const run=()=>feishuDraft(msg,noop,noop)
+    if(mode==='ok')assert.ok((await run()).url)
+    else await assert.rejects(run(),/飞书/)
   })
 }
 

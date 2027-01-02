@@ -83,20 +83,35 @@ test('both drive imports require the exact personal path, signed-in account and 
 for(const [platform,url] of [['dingtalk',ding],['tencentdocs',tencent]])test(platform+' imports exactly one DOCX via the requested file control',async t=>{
   const menu=platform==='dingtalk'?'<div>上传至：个人账号 / 我的文档</div><li role="menuitem">导入为在线文档</li><button id="local">从本地文件</button>':
     '<p>保存至：腾讯文档 / 云盘</p><button id="local">选择文件</button>'
-  const {call,doc}=page(t,url,driveHtml(platform,menu+'<input type="file" accept="image/*"><input id="doc" type="file" accept=".docx">'))
+  const {call,doc,w}=page(t,url,driveHtml(platform,menu+'<input type="file" accept="image/*"><input id="doc" type="file" accept=".docx">'))
   const {account}=await call('ready')
   const field=doc.querySelector('#doc')
   Object.defineProperty(field,'files',{writable:true,value:[]})
   let changes=0
   field.onchange=()=>changes++
   doc.querySelector('#local').onclick=()=>field.click()
-  const result=await call('import',{account,name:docTitle,word:'UEsDBA=='})
+  const original=Buffer.alloc(262145,247)
+  original.set([80,75,3,4])
+  w.Uint8Array.fromBase64=platform==='tencentdocs'?encoded=>new w.Uint8Array(Buffer.from(encoded,'base64')):undefined
+  const from=w.Uint8Array.from.bind(w.Uint8Array)
+  w.Uint8Array.from=(value,...rest)=>{
+    assert.notEqual(typeof value,'string','do not expand the DOCX as an iterable of characters')
+    return from(value,...rest)
+  }
+  const result=await call('import',{account,name:docTitle,word:original.toString('base64')})
   assert.equal(result.sent,true,JSON.stringify(result))
   assert.equal(changes,1)
   assert.equal(doc.querySelector('input').files.length,0)
   assert.equal(field.files.length,1)
   assert.equal(field.files[0].name,docTitle+'.docx')
   assert.match(field.files[0].type,/wordprocessingml/)
+  const delivered=await new Promise((resolve,reject)=>{
+    const reader=new w.FileReader()
+    reader.onload=()=>resolve(Buffer.from(reader.result))
+    reader.onerror=()=>reject(reader.error)
+    reader.readAsArrayBuffer(field.files[0])
+  })
+  assert.deepEqual(delivered,original)
 })
 
 test('DingTalk captures only one matching document navigation and restores window.open',async t=>{
@@ -355,6 +370,17 @@ for(const [name,url,fields] of [
     const html=prefix+'<table><tbody><tr><td><img src="'+marker+'"></td><td>0</td></tr></tbody></table>'
     const from=markdown.indexOf(token)
     const input={community:'example',title:text,markdown,html,recordPlan:true,images:[{marker,source}],postPictures:[{from,to:from+token.length}]}
+    for(const [key,valid] of [['old.png','![image](old.png)'],[marker,'![图 [1]](<'+marker+'> "图像")'],[marker,'![图]('+marker+' (说明))']]){
+      const prepared={...input,images:[{marker:key,source}],html:html.replace(marker,key),markdown:markdown.replace(token,valid),
+        postPictures:[{from,to:from+valid.length}]}
+      assert.equal((await call('measure',prepared)).picturePlan,'l')
+    }
+    for(const fake of ['[文内链接]('+marker+')','!['+marker+'](other)','<img src="'+marker+'">','原文'+token,token+' 后文']){
+      const invalid={...input,markdown:markdown.replace(token,fake),postPictures:[{from,to:from+fake.length}]}
+      assert.match((await call('measure',invalid)).error,/配图位置/)
+      assert.match((await call('fill',invalid)).error,/配图位置/)
+      assert.equal(doc.querySelector('textarea').value,'')
+    }
     const measured=await call('measure',input)
     const proof=await call('fill',input)
     assert.ok(proof.filled,JSON.stringify(proof))
@@ -1196,6 +1222,87 @@ test('a page title that disagrees with the cloud file cannot pass on a matching 
   }
 })
 
+for(const [platform,url] of [['tencentdocs','https://docs.qq.com'+tencentId],['dingtalk','https://alidocs.dingtalk.com'+dingId],
+  ['feishu','https://my.feishu.cn/docx/Abcd1234567890']]){
+  const id=new URL(url).pathname
+  const html='<p>核对原稿正文和图片</p>'
+  const main='<main contenteditable="true">'+html+'</main>'
+  function reader(t){
+    const {doc,run}=page(t,url,'<header>文档编辑器，已保存此文档</header><section></section><canvas></canvas>')
+    doc.title=docTitle
+    const read=run(drivePage)
+    return {doc,section:doc.querySelector('section'),probe:()=>read(platform,'read',{id,name:docTitle,probe:true}),
+      check:(source=html)=>read(platform,'read',{id,name:docTitle,html:source})}
+  }
+  test(platform+' a matching comment, transparent mirror or inactive pane is not document evidence',async t=>{
+    const {section,probe,check}=reader(t)
+    for(const attr of ['role="comment"','role="dialog"','role="toolbar"','class="comment-editor"','inert','aria-hidden="true"',
+      'style="opacity:0"','style="display:none"','style="content-visibility:hidden"','class="doc-title"']){
+      section.innerHTML='<div '+attr+'>'+main+'</div>'
+      assert.equal((await probe()).bodyLength,0,attr)
+      assert.equal((await check()).checks,undefined,attr)
+      section.insertAdjacentHTML('beforeend',main.replace('核对原稿','另一文档'))
+      assert.equal((await check()).checks,undefined,attr)
+      section.lastChild.innerHTML=html
+      assert.equal((await check()).checks?.body,'text',attr)
+    }
+  })
+  test(platform+' two visible editors or split partial blocks never prove a complete article',async t=>{
+    const {section,probe,check}=reader(t)
+    for(const extra of [main.replace('核对原稿','另一文档'),main]){
+      for(const content of [main+extra,extra+main]){
+        section.innerHTML=content
+        assert.equal((await probe()).bodyLength,0)
+        assert.equal((await check()).checks,undefined)
+      }
+    }
+    section.innerHTML='<div class="doc-title" contenteditable="true">标题</div><aside contenteditable="true">留言</aside>'+
+      '<main class="ProseMirror"><div contenteditable="true">'+html+'</div></main>'
+    assert.ok((await probe()).bodyLength>0)
+    assert.equal((await check()).checks.body,'text')
+  })
+  test(platform+' hidden inline text and hidden image duplicates cannot impersonate the article',async t=>{
+    const {section,probe,check}=reader(t)
+    section.innerHTML=main.replace('正文','<span style="opacity:0">正文</span>')
+    assert.equal((await check()).checks,undefined)
+    section.innerHTML=main.replace('正文','<span inert><img></span>正文')
+    const duplicate=section.querySelector('img')
+    Object.defineProperties(duplicate,{complete:{value:true},naturalWidth:{value:80}})
+    assert.equal((await probe()).loadedImages,0)
+    const source=html.replace('正文','<img>正文')
+    assert.equal((await check(source)).checks.images,undefined)
+    const visible=section.querySelector('p').appendChild(section.ownerDocument.createElement('img'))
+    Object.defineProperties(visible,{complete:{value:true},naturalWidth:{value:80}})
+    const moved=(await check(source)).checks
+    assert.equal(moved.images,'loaded')
+    assert.equal(moved.imagePositions,'changed')
+    assert.equal(moved.changedImage,1)
+    section.innerHTML=main.replace('正文','<span hidden>编辑辅助</span><img>正文')
+    // Browsers omit display:none helpers from innerText, unlike this harness.
+    Object.defineProperty(section.firstChild,'innerText',{value:'核对原稿正文和图片'})
+    assert.equal((await check(source)).checks.imagePositions,'match')
+  })
+  test(platform+' a stale title or a replaced editor during link comparison cannot establish a readback',async t=>{
+    const {doc,section,check}=reader(t)
+    const target='https://example.org/sample'
+    const source='<a data-lg-link="'+await imageDigest(target)+'">检查链接</a>'
+    section.innerHTML='<div role="comment"><h1>'+docTitle+'</h1></div>'+main
+    doc.title='其他文档'
+    assert.equal((await check()).stage,'文档标题')
+    doc.title=docTitle
+    for(const change of ['remount','in-place','title','route']){
+      section.innerHTML='<main contenteditable="true"><a href="'+target+'">检查链接</a></main>'
+      const read=check(source)
+      if(change==='remount')section.innerHTML=main
+      if(change==='in-place')section.querySelector('a').href=target+'-other'
+      if(change==='title')doc.title='其他文档'
+      if(change==='route')doc.defaultView.history.replaceState(null,'',id+'2')
+      assert.equal((await read).checks,undefined,change)
+      doc.title=docTitle
+    }
+  })
+}
+
 for(const [host,id] of [['https://docs.qq.com',tencentId],['https://alidocs.dingtalk.com',dingId]]){
   test(host+' compares text link targets at matching offsets and ignores unrelated automatic links',async t=>{
     const one=await imageDigest('https://docs.example.org/one#start')
@@ -1219,7 +1326,7 @@ for(const [host,id] of [['https://docs.qq.com',tencentId],['https://alidocs.ding
     assert.equal((await read()).links,undefined)
     last.href='https://private.example.org/'
     last.hidden=true
-    assert.equal((await read()).links,undefined)
+    assert.equal(await read(),undefined)
     last.textContent='折叠'
     assert.equal(await read(),undefined)
   })
@@ -1537,7 +1644,7 @@ for(const [host,id] of [['https://docs.qq.com',tencentId],['https://alidocs.ding
     doc.querySelector('td').rowSpan=1
     assert.equal((await read()).changedTable,1)
     doc.querySelector('tr').hidden=true
-    assert.equal((await read()).tables,undefined)
+    assert.equal(await read(),undefined)
   })
   test(host+' imported grids preserve merged coordinates and skip incomplete or virtual rows',async t=>{
     const {doc,call}=page(t,host+id,header+'<article><main contenteditable="true"></main></article>')
@@ -1561,7 +1668,9 @@ for(const [host,id] of [['https://docs.qq.com',tencentId],['https://alidocs.ding
         rendered.replace('rowindex="2"','rowindex="9"'),rendered.replace('colindex="2"','colindex="1"'),
         rendered.replace('role="cell"','role="cell" aria-hidden="true"'),rendered.replace('rowcount="3"','rowcount="-1"')]){
         load(partial)
-        assert.equal((await read()).tables,undefined,partial)
+        const proof=await read()
+        if(partial.includes('aria-hidden'))assert.equal(proof,undefined)
+        else assert.equal(proof.tables,undefined,partial)
       }
     }
   })
@@ -1676,7 +1785,7 @@ for(const [platform,id] of [['dingtalk',dingId],['tencentdocs',tencentId]]){
     assert.equal(seen.filter(a=>a==='import').length,1)
   })
 
-  for(const mode of ['no hints','image only','different link','unloaded image','wrong image count']){
+  for(const mode of ['no hints','image only','different link','unloaded image','wrong image count','unknown positions']){
     test(platform+' recovery cannot pin a title-only or conflicting document: '+mode,async t=>{
       const saved=[]
       const {seen}=browser(t,({action,input})=>{
@@ -1686,6 +1795,7 @@ for(const [platform,id] of [['dingtalk',dingId],['tencentdocs',tencentId]]){
           if(input.probe)return {opened:true,bodyLength:4,loadedImages:1}
           if(mode==='different link')return {opened:true,checks:{body:'text',images:'loaded',links:'changed',changedLink:1}}
           if(mode==='unloaded image')return {opened:true,checks:{body:'text',images:'count'}}
+          if(mode==='unknown positions')return {opened:true,checks:{body:'text',images:'loaded'}}
           if(mode==='wrong image count')return {opened:true,checks:{body:'text'}}
           return {opened:true}
         }

@@ -1,6 +1,6 @@
 import {draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {uploadCache,imageDigest} from './uploadCache.js'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 
 const home='https://discuss.google.dev/'
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms))
@@ -22,34 +22,56 @@ export async function googleForumPage(action,input){
     })
   }catch{/* Check session independently if the page is still booting. */}
   const headers={'X-Requested-With':'XMLHttpRequest',Accept:'application/json'}
-  async function request(path,body){
-    const send=()=>fetch(path,{method:body?'POST':'GET',headers,body,redirect:'error',
-      cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(body?45000:15000)})
-    let res=await send()
-    if(!body&&[502,503,504].includes(res.status)){
+  const paused='谷歌开发者社区请求过于频繁，请稍后再试'
+  async function request(path,body,retried=false){
+    // The first read can race the browser restoring the connection. Share
+    // one retry across headers and body. A POST might already have landed.
+    const canRetry=!body&&!retried
+    const retry=async()=>{
       await new Promise(resolve=>setTimeout(resolve,350))
-      res=await send()
+      return request(path,body,true)
+    }
+    let res
+    try{
+      res=await fetch(path,{method:body?'POST':'GET',headers,body,redirect:'error',
+        cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(body?45000:15000)})
+    }catch(error){
+      if(canRetry)return retry()
+      throw error
     }
     if(res.status===401)throw Error(login)
     if(res.status===403)throw Error('谷歌开发者社区未授权此操作，请检查论坛资料和账号权限')
     if(res.status===429){
       const reason=await res.json().catch(()=>null)
       const seconds=Number(res.headers.get('Retry-After')||reason?.extras?.wait_seconds||60)
-      throw Object.assign(Error('谷歌开发者社区请求过于频繁，请稍后再试'),{seconds,path})
+      throw Object.assign(Error(paused),{seconds,path})
     }
+    if(res.headers.has('Retry-After'))throw Error(paused)
+    if(canRetry&&[408,502,503,504].includes(res.status))return retry()
     if(!res.ok||res.status===206||res.headers.has('Content-Range'))throw Error('谷歌开发者社区请求失败（HTTP '+res.status+'）')
-    const data=await res.json()
-    if(!data||data.success===false||data.error_type||data.errors?.length)throw Error('谷歌开发者社区未接受此操作，请检查账号权限和内容')
+    let data
+    try{data=await res.json()}
+    catch(error){
+      if(canRetry)return retry()
+      throw error
+    }
+    const codes=[data?.code,data?.Code,data?.statusCode,data?.status_code,data?.errorCode].map(Number)
+    if(codes.includes(429))throw Error(paused)
+    if(!data||typeof data!=='object'||Array.isArray(data)||[false,0,'0','false'].includes(data.success)||
+      data.error_type||data.error||data.errors&&Object.keys(data.errors).length||
+      Number(data.err_no)||Number(data.errno)||codes.some(code=>code>=400&&code<600))
+      throw Error('谷歌开发者社区未接受此操作，请检查账号权限和内容')
     return data
   }
+  const canCreate=profile=>profile?.can_create_topic===undefined||[true,1,'1','true'].includes(profile.can_create_topic)
   async function currentUser(writing=false){
     const live=(await request('/session/current.json')).current_user
     if(live===null)throw Error(login)
-    if(!live?.id||typeof live.id==='number'&&!Number.isSafeInteger(live.id)||!/^[1-9]\d*$/.test(String(live.id)))
+    if(!(Number.isSafeInteger(live?.id)&&live.id>0||typeof live?.id==='string'&&/^[1-9]\d{0,23}$/.test(live.id)))
       throw Error('谷歌开发者社区未返回有效账号，请稍后重试')
     if(user?.id&&String(user.id)!==String(live.id)||input.account&&input.account!==String(live.id))
       throw Error('当前账号已切换，请切回原账号后重试')
-    if(writing&&(user?.can_create_topic===false||live.can_create_topic===false))
+    if(writing&&(!canCreate(user)||!canCreate(live)))
       throw Error('当前账号没有创建论坛主题的权限')
     return live
   }
@@ -59,7 +81,7 @@ export async function googleForumPage(action,input){
       const canOpen=typeof composer?.open==='function'
       if(input.waitEditor&&!canOpen)return {waiting:true}
       const live=await currentUser()
-      return {account:String(live.id),canWrite:user?.can_create_topic!==false&&live.can_create_topic!==false,canOpen}
+      return {account:String(live.id),canWrite:canCreate(user)&&canCreate(live),canOpen}
     }
     if(!user?.id)user=await currentUser()
     if(String(user.id)!==input.account)return {error:'当前账号已切换，请切回原账号后重试'}
@@ -69,8 +91,11 @@ export async function googleForumPage(action,input){
       headers['X-CSRF-Token']=token
     }
     if(action==='upload'){
-      if(!/^data:image\/(png|jpeg|gif);base64,/i.test(input.source))return {error:'谷歌开发者社区不支持此图片格式'}
-      const file=await (await fetch(input.source)).blob()
+      const format=/^data:(image\/(?:png|jpeg|gif));base64,/i.exec(input.source)
+      if(!format||input.source.length===format[0].length)return {error:'谷歌开发者社区不支持此图片格式'}
+      const raw=atob(input.source.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      const file=new Blob([bytes],{type:format[1]})
       const form=new FormData()
       form.append('upload_type','composer')
       form.append('file',file,'linkgo-'+input.index+'.'+file.type.split('/')[1])
@@ -156,6 +181,10 @@ export async function googleForumDraft(message,report,checkpoint){
   const {title,images=[],verifyOnly,taskId}=message
   if(!verifyOnly&&(!title?.trim()||!message.markdown?.trim()))throw Error('请填写谷歌论坛标题和正文')
   if(!verifyOnly&&message.receiptId)throw Error('已有谷歌论坛草稿编号，请先核对草稿箱')
+  // Discourse has no independent cover. Even a cover must have a real
+  // Markdown slot. Read-only recovery only needs the checkpoint and digest.
+  const render=verifyOnly?null:articlePicturePlan('谷歌论坛',{html:message.html??'',markdown:message.markdown,images})
+  if(render&&message.cover&&!render.inBody(message.cover))throw Error('谷歌论坛正文缺少封面图片，请重新选择封面')
   let recovery
   return withUploadTab(home,async(tab,transfers)=>{
     report(33,'连接谷歌开发者社区')
@@ -174,13 +203,7 @@ export async function googleForumDraft(message,report,checkpoint){
         call=current.call
         return current.account
       })
-      let body=message.markdown
-      const markers=new Set(),uploads=new Map()
-      for(const {marker} of images){
-        if(!marker||!body.includes(marker))throw Error('谷歌论坛正文缺少图片位置')
-        if(markers.has(marker))throw Error('谷歌论坛配图标记重复，请重新检查文章')
-        markers.add(marker)
-      }
+      const urls=new Map(),uploads=new Map()
       for(const [i,{source,marker}] of images.entries()){
         report(40+Math.floor(i*42/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
         const data=await imageData(source,{portable:true,maxBytes:4*1024*1024})
@@ -207,8 +230,9 @@ export async function googleForumDraft(message,report,checkpoint){
           }
         },'body',undefined,hash)
         try{remember(url)}catch(error){await cache.clear();throw error}
-        body=body.replaceAll(marker,()=>url)
+        urls.set(marker,url)
       }
+      const body=render(urls).markdown
       // Use a fresh numeric suffix even for simultaneous jobs from other devices.
       id=String(Date.now())+String(crypto.getRandomValues(new Uint32Array(1))[0]).padStart(11,'0')
       digest=await proof(title,body)
@@ -220,6 +244,7 @@ export async function googleForumDraft(message,report,checkpoint){
       try{await call('save',{id,title,body})}
       catch(error){
         if(error.pageTimeout){recovery={id,digest,cache};throw error}
+        if(/请求过于频繁|未授权此操作|^请登录|^当前账号/.test(error.message))throw error
         saveError=error
       }
     }

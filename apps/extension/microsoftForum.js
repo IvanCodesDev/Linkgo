@@ -1,6 +1,6 @@
 import {draftScript,withDraftTab} from './draftTabs.js'
 import {microsoftBoard} from './draftLinks.mjs'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 import {bindDraftAccount,imageDigest} from './uploadCache.js'
 
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
@@ -387,6 +387,8 @@ export async function microsoftForumDraft(message,report,checkpoint){
     return recover(board,message.receiptId,undefined,message.taskId)
   }
   if(!message.title?.trim()||!message.html?.trim())throw Error('请填写微软讨论标题和正文')
+  const pictures=articlePicturePlan('微软社区',{html:message.html,images:message.images??[]})
+  if(message.cover&&!pictures.inBody(message.cover))throw Error('微软社区正文缺少封面图片，请重新选择封面')
   report(34,'准备微软社区配图')
   const images=[]
   for(const {marker,source} of message.images||[])images.push({marker,source:await imageData(source,{portable:true,maxBytes:4*1024*1024})})

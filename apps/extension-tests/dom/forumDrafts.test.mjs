@@ -28,6 +28,8 @@ function setup(t,platform){
   const native=globalThis.fetch
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     if(url.startsWith('data:'))return native(url,options)
+    const response=ctx.reply?.(url)
+    if(response)return response
     if(url==='/session/current.json'){
       ctx.profiles=(ctx.profiles||0)+1
       const id=ctx.liveUser??ctx.user
@@ -219,14 +221,69 @@ test('Google keeps a rate-limited receipt available for a manual read without an
 test('Google retries only throttled uploads and reuses identical illustrations',async t=>{
   const ctx=setup(t,'googledev')
   ctx.limit=true
-  const result=await ctx.send({images:[mockImage,{...mockImage,marker:'SECOND'}],markdown:job.markdown+'\n\n![图](SECOND)'})
+  const result=await ctx.send({...twoImages,images:[mockImage,{...mockImage,marker:'SECOND'}]})
   assert.ok(result.url,result.error)
   assert.equal(ctx.uploads,2)
   assert.equal(ctx.writes,1)
   assert.equal(ctx.posts,0)
 })
 
-const twoImages={images:[mockImage,{marker:'SECOND',source:'data:image/png;base64,Yg=='}],markdown:job.markdown+'\n\n![图二](SECOND)'}
+const twoImages={images:[mockImage,{marker:'SECOND',source:'data:image/png;base64,Yg=='}],markdown:job.markdown+'\n\n![图二](SECOND)',
+  html:job.html+'<p>第二幅图</p><img src="SECOND">'}
+test('Google only replaces real Markdown and table image slots and leaves opaque upload IDs alone',async t=>{
+  const ctx=setup(t,'googledev')
+  ctx.uploadUrls=['upload://SECOND.png','upload://final.png']
+  const prefix='BODY_IMAGE\n\n\x60![demo](SECOND)\x60\n\n'
+  const tail='\n\n<table><tr><td><img alt="SECOND" src="SECOND"></td></tr></table>'
+  const result=await ctx.send({...twoImages,markdown:prefix+job.markdown+tail,
+    html:job.html+tail})
+  assert.ok(result.url,result.error)
+  assert.equal(JSON.parse(ctx.record.draft).reply,prefix+job.markdown.replace('BODY_IMAGE','upload://SECOND.png')+
+    tail.replace('src="SECOND"','src="upload://final.png"'))
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[2,1,0])
+})
+
+for(const [mode,markdown] of Object.entries({
+  prose:'正文 BODY_IMAGE',code:'~~~\n![示例](BODY_IMAGE)\n~~~',
+  link:'[链接](BODY_IMAGE)',broken:'![图](BODY_IMAGE',
+  reserved:job.markdown+'\n\n![图](linkgoasset'+'f'.repeat(32)+')',
+  incomplete:job.markdown+'\n\n![图](BODY_IMAGE)'
+})){
+  test('Google fails before opening a writer for picture slots in '+mode,async t=>{
+    const ctx=setup(t,'googledev')
+    const result=await ctx.send({markdown,integrityVersion:1})
+    assert.match(result.error||'',/图片|配图/)
+    assert.deepEqual([ctx.tabs.length,ctx.uploads,ctx.writes,ctx.posts],[0,0,0,0])
+  })
+}
+
+test('Google still supports Markdown-only drafts with the same cover repeated in the text',async t=>{
+  const ctx=setup(t,'googledev')
+  const markdown='![封面](BODY_IMAGE)\n\n'+job.markdown
+  const result=await ctx.send({html:undefined,cover:'BODY_IMAGE',markdown})
+  assert.ok(result.url,result.error)
+  assert.equal(JSON.parse(ctx.record.draft).reply,markdown.replaceAll('BODY_IMAGE','upload://test.png'))
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+
+for(const platform of ['googledev','microsoft']){
+  for(const [mode,changes] of Object.entries({
+    'a missing cover':{cover:'NOT_SENT'},
+    'an unused cover':{images:twoImages.images,cover:'SECOND'},
+    'two source attributes':{html:job.html.replace('src=', 'src="BODY_IMAGE" src=')},
+    'a detached file':{images:twoImages.images},
+    'a comment instead of an image':{html:'<p>正文</p><!-- <img src="BODY_IMAGE"> -->'}
+  })){
+    test(platform+' rejects '+mode+' before reading a file or visiting the forum',async t=>{
+      const ctx=setup(t,platform)
+      const images=(changes.images||job.images).map(({marker})=>({marker,source:'data:image/png;base64,broken%'}))
+      const result=await ctx.send({...changes,images,integrityVersion:1})
+      assert.match(result.error||'',/图片位置|封面|缺少唯一原图|顺序/)
+      assert.deepEqual([ctx.tabs.length,ctx.uploads,ctx.writes,ctx.posts],[0,0,0,0])
+    })
+  }
+}
+
 test('Google rejects an upload key assigned to two files and only repeats the rejected upload',async t=>{
   const ctx=setup(t,'googledev')
   ctx.uploadUrls=['upload://first.png','upload://first.png','upload://second.png']
@@ -242,7 +299,7 @@ test('Google validates every image marker before starting any upload',async t=>{
   const ctx=setup(t,'googledev')
   for(const [index,marker] of ['MISSING','BODY_IMAGE'].entries()){
     const result=await ctx.send({taskId:'invalid-'+index,...twoImages,images:[mockImage,{...twoImages.images[1],marker}]})
-    assert.match(result.error||'',/图片位置|标记/)
+    assert.match(result.error||'',index===0?/缺少唯一原图/:/配图标识无效或重复/)
     assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[0,0,0])
   }
 })
@@ -292,6 +349,99 @@ for(const wrong of ['key','user','private message']){
     assert.equal(ctx.posts,0)
   })
 }
+for(const [mode,fail] of Object.entries({
+  disconnect:()=>{throw new TypeError('connection reset')},
+  truncated:()=>new Response('{"current_user":'),
+  stream:()=>new Response(new ReadableStream({start(c){c.error(new TypeError('stream closed'))}})),
+  timeout:()=>new Response(null,{status:408})
+})){
+  test('Google recovers a single interrupted profile read on '+mode+' without a second upload or save',async t=>{
+    const ctx=setup(t,'googledev')
+    let first=true
+    ctx.reply=path=>{
+      if(path==='/session/current.json'&&first){first=false;return fail()}
+    }
+    const result=await ctx.send()
+    assert.ok(result.url,result.error)
+    assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+  })
+}
+test('Google does not replay an interrupted upload and limits a failing session read to two attempts',async t=>{
+  const ctx=setup(t,'googledev')
+  for(const path of ['/session/current.json','/uploads.json']){
+    let calls=0
+    ctx.reply=url=>{
+      if(url===path){calls++;throw new TypeError('disconnected')}
+    }
+    const result=await ctx.send({taskId:path.includes('session')?'broken-read':'broken-upload'})
+    assert.ok(result.error)
+    assert.equal(calls,path==='/uploads.json'?1:2)
+  }
+  assert.equal(ctx.posts+ctx.writes,0)
+})
+for(const phase of ['profile','lookup','save','readback']){
+  test('Google honors a service pause during '+phase+' and preserves the original checkpoint',async t=>{
+    const ctx=setup(t,'googledev')
+    let paused=false,afterPause=0
+    ctx.reply=url=>{
+      if(paused)afterPause++
+      const draft=url.startsWith('/drafts/')
+      if(phase==='profile'&&url==='/session/current.json'||phase==='lookup'&&draft&&!ctx.writes||
+        phase==='save'&&url==='/drafts.json'||phase==='readback'&&draft&&ctx.writes){
+        paused=true
+        return new Response(null,{status:phase==='save'?429:503,headers:{'Retry-After':'90'}})
+      }
+    }
+    const result=await ctx.send()
+    assert.equal(paused,true)
+    assert.equal(afterPause,0)
+    assert.match(result.error||'',/频繁|稍后/)
+    assert.equal(!!result.hasDraftId,['save','readback'].includes(phase))
+    assert.equal(ctx.posts,0)
+    if(phase==='readback'){
+      ctx.reply=undefined
+      assert.ok((await ctx.send({verifyOnly:true})).url)
+      assert.equal(ctx.writes,1)
+    }
+  })
+}
+for(const [mode,patch] of Object.entries({
+  error:{error:'private'},fields:{errors:{permission:'private'}},string:{success:'false'},
+  stale:{statusCode:503},profile:{current_user:{id:[42]}},denied:{current_user:{id:42,can_create_topic:0}},
+  deferred:{headers:{'Retry-After':'90'}}
+})){
+  test('Google rejects a stale profile before uploading on '+mode,async t=>{
+    const ctx=setup(t,'googledev')
+    let profiles=0
+    ctx.reply=path=>{
+      if(path==='/session/current.json'){
+        profiles++
+        return Response.json({current_user:{id:42},...patch},{headers:patch.headers})
+      }
+    }
+    const result=await ctx.send()
+    assert.ok(result.error)
+    assert.doesNotMatch(result.error,/private/)
+    assert.deepEqual([profiles,ctx.uploads,ctx.writes,ctx.posts],[1,0,0,0])
+  })
+}
+test('Google cannot accept a stale short URL in a failed upload envelope',async t=>{
+  const ctx=setup(t,'googledev')
+  ctx.uploadResponse={success:0}
+  assert.ok((await ctx.send()).error)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,0,0])
+})
+test('Google cannot confirm a failed read with a cached matching draft',async t=>{
+  const ctx=setup(t,'googledev')
+  ctx.readBack=record=>({...record,errors:{draft:'unavailable'}})
+  const result=await ctx.send()
+  assert.ok(result.error)
+  assert.equal(result.hasDraftId,true)
+  ctx.readBack=undefined
+  assert.ok((await ctx.send({verifyOnly:true})).url)
+  assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[1,1,0])
+})
+
 test('Google waits for the composer and handles a stale first read without repeating the save',async t=>{
   const ctx=setup(t,'googledev')
   ctx.boot=2
@@ -408,15 +558,14 @@ for(const change of ['duplicate title','duplicate editor','visible login','resto
   })
 }
 
-const twoContent={...twoImages,html:job.html+'<p>第二幅图</p><img src="SECOND">'}
 for(const source of ['cdn','aurora']){
   test('Microsoft checks reused '+source+' IDs against the distinct original files',async t=>{
     const ctx=setup(t,'microsoft')
     ctx.aurora=source==='aurora'
-    const result=await ctx.send(twoContent)
+    const result=await ctx.send(twoImages)
     assert.match(result.error||'',/重复|图片不符/)
     assert.equal(result.hasDraftId,undefined)
-    const retry=await ctx.send({...twoContent,verifyOnly:true})
+    const retry=await ctx.send({...twoImages,verifyOnly:true})
     assert.match(retry.error||'',/重复|图片不符/)
     assert.deepEqual([ctx.writes,ctx.uploads,ctx.posts],[1,2,0])
   })
@@ -424,14 +573,14 @@ for(const source of ['cdn','aurora']){
 test('Microsoft accepts intentional duplicate photos and ignores hidden backup controls',async t=>{
   const ctx=setup(t,'microsoft')
   ctx.setupEditor=({root})=>root.insertAdjacentHTML('afterend','<div hidden><input name="subject"><div contenteditable="true"></div></div>')
-  const result=await ctx.send({...twoContent,images:[mockImage,{...mockImage,marker:'SECOND'}]})
+  const result=await ctx.send({...twoImages,images:[mockImage,{...mockImage,marker:'SECOND'}]})
   assert.ok(result.url,result.error)
   assert.deepEqual([ctx.writes,ctx.uploads,ctx.posts],[1,2,0])
 })
 test('Microsoft keeps query-based identifiers through recovery and rejects an actual swap',async t=>{
   const ctx=setup(t,'microsoft')
   ctx.paths=['view?id=1&token=a','view?id=2&token=b']
-  const result=await ctx.send(twoContent)
+  const result=await ctx.send(twoImages)
   assert.ok(result.url,result.error)
   const link=draftLink('microsoft',result.url)
   ctx.record.body=ctx.record.body.replaceAll('token=a','token=other')

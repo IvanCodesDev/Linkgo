@@ -32,11 +32,11 @@ async function connectNotion(client,parent){
   return destination(client,'notion')
 }
 
-for(const mode of ['private','shared','parent returned','duplicate upload','lost append','late page']){
+for(const mode of ['private','shared','parent returned','duplicate upload','lost append','late page','wrong order','recheck','expired cover']){
   test('notion / '+mode+' through the extension connection screen',async t=>{
     const pageId='1'.repeat(32),owner='2'.repeat(32),parent=mode==='private'?'':'3'.repeat(32)
     const calls=[],uploads=[],blocks=[]
-    let metadata,seq=0
+    let metadata,seq=0,damaged=mode==='recheck'
     const client=await browserWriter(t,{origin:'https://api.notion.com',pages:()=>'',api(req){
       const {url,method,body}=req
       assert.equal(req.headers.authorization,'Bearer isolated-notion-test')
@@ -63,17 +63,22 @@ for(const mode of ['private','shared','parent returned','duplicate upload','lost
         if(mode==='parent returned')return {json:{id:parent}}
         return {json:mode==='late page'?{id:pageId}:metadata}
       }
-      if(path==='pages/'+pageId)return mode==='late page'?{status:404}:{json:metadata}
+      if(path==='pages/'+pageId){
+        if(mode==='expired cover'&&calls.filter(([,p])=>p===path).length===1)
+          return {json:{...metadata,cover:{type:'file',file:{...metadata.cover.file,expiry_time:'2020-01-01T00:00:00Z'}}}}
+        return mode==='late page'?{status:404}:{json:metadata}
+      }
       assert.equal(path,'blocks/'+pageId+'/children')
       if(method==='PATCH'){
         blocks.push(...JSON.parse(body).children)
         return mode==='lost append'?{partial:true}:{json:{}}
       }
       const offset=url.searchParams.get('start_cursor')?100:0
-      const results=blocks.slice(offset,offset+100).map(item=>{
+      const results=blocks.slice(offset,offset+100).map((item,index)=>{
         if(item.type!=='image')return item
         const n=Number(item.image.file_upload.id[0])-4
-        return {type:'image',image:{type:'file',file:{url:'https://example.org/image-'+n+'.png'},caption:item.image.caption}}
+        const photo=damaged&&n===2?0:n
+        return {type:'image',image:{type:'file',file:{url:'https://example.org/image-'+photo+'.png?signature='+index},caption:item.image.caption}}
       })
       return {json:{results,has_more:offset===0,next_cursor:offset?null:'more'}}
     }})
@@ -83,10 +88,18 @@ for(const mode of ['private','shared','parent returned','duplicate upload','lost
     const request={...article,destination:target,integrityVersion:1,cover:article.images[0].marker,
       blocks:[...order.map(i=>({type:'image',image:{marker:article.images[i].marker,caption:[]}})),
         ...Array.from({length:101},(_,i)=>paragraph(i))]}
-    const result=await client.deliver(request)
+    if(mode!=='shared')request.markdown=''
+    if(mode==='wrong order')[request.blocks[0],request.blocks[1]]=[request.blocks[1],request.blocks[0]]
+    let result=await client.deliver(request)
     const count=method=>calls.filter(([m])=>m===method).length
     const creates=()=>calls.filter(([m,path])=>m==='POST'&&path==='pages').length
     client.assertHealthy()
+    if(mode==='wrong order'){
+      assert.match(result.error||'',/图片.*顺序/)
+      assert.equal(creates(),0)
+      assert.deepEqual(uploads,[])
+      return
+    }
     if(mode==='duplicate upload'){
       assert.match(result.error||'',/编号重复/,JSON.stringify(result))
       assert.deepEqual(uploads,[0])
@@ -102,6 +115,19 @@ for(const mode of ['private','shared','parent returned','duplicate upload','lost
       assert.ok(!result.hasDraftId)
       return
     }
+    if(mode==='expired cover')assert.equal(calls.filter(([,p])=>p==='pages/'+pageId).length,2)
+    if(mode==='recheck'){
+      assert.ok(result.hasDraftId,JSON.stringify(result))
+      assert.match(result.error,/引用位置/)
+      await client.restart()
+      await connectNotion(client,parent)
+      const check=attempt=>client.deliver({...request,verifyOnly:true,requireDraftId:true,attempt,mediaDigest:'e'.repeat(64),
+        images:request.images.map(({marker})=>({marker,source:''}))})
+      assert.match((await check('two')).error||'',/引用位置/)
+      damaged=false
+      result=await check('three')
+      assert.deepEqual(uploads,[0,1,2])
+    }
     assert.equal(result.url,'https://www.notion.so/'+pageId,JSON.stringify(result))
     assert.equal(count('PATCH'),1)
     assert.equal(blocks.length,105)
@@ -113,11 +139,12 @@ for(const mode of ['private','shared','parent returned','duplicate upload','lost
   })
 }
 
-for(const mode of ['delayed','swapped','conflicting node','aliased media','partial']){
+for(const mode of ['delayed','swapped','conflicting node','aliased media','partial','recheck']){
   test('feishu / '+mode+' with a private destination and shuffled image descriptors',async t=>{
     const id='LocalFeishuDocument'
     const doc={document_id:id,title,folder_token:'folder1'}
     const calls=[],uploads=[],writes=new Map()
+    let damaged=mode==='recheck'
     const count=suffix=>calls.filter(path=>path.endsWith('/'+suffix)).length
     const client=await browserWriter(t,{origin:'https://open.feishu.cn',pages:()=>'',api(req){
       const path=req.url.pathname
@@ -158,15 +185,26 @@ for(const mode of ['delayed','swapped','conflicting node','aliased media','parti
       if(path.endsWith('/'+id))return ok({document:doc})
       assert.ok(path.endsWith('/blocks'),path)
       const items=order.map((_,i)=>({block_id:'image_'+i,block_type:27,image:{token:writes.get('image_'+i)}}))
+      if(damaged)[items[0].image,items[1].image]=[items[1].image,items[0].image]
       if(mode==='delayed'&&count('blocks')===1)items.pop()
       return ok({items})
     }})
     const access='fake-local-test'
     const target=await destination(client,'feishu',{access})
     const article=technicalPost(client,'feishu')
-    const result=await client.deliver({...article,access,destination:target,integrityVersion:1})
+    const input={...article,access,destination:target,integrityVersion:1}
+    const result=await client.deliver(input)
     client.assertHealthy()
-    if(mode==='delayed'){
+    if(mode==='recheck'){
+      assert.ok(result.error&&result.hasDraftId,JSON.stringify(result))
+      await client.restart()
+      const check=attempt=>client.deliver({...input,attempt,requireDraftId:true,verifyOnly:true,mediaDigest:'a'.repeat(64)})
+      assert.match((await check('two')).error||'',/核对|图片/)
+      damaged=false
+      assert.equal((await check('three')).url,'https://www.feishu.cn/docx/'+id)
+      assert.equal(writes.size,4)
+      assert.equal(uploads.length,4)
+    }else if(mode==='delayed'){
       assert.equal(result.url,'https://www.feishu.cn/docx/'+id,JSON.stringify(result))
       assert.deepEqual(order.map((_,i)=>writes.get('image_'+i)),order.map(n=>'media_'+n))
       assert.equal(count('blocks'),2)
@@ -181,7 +219,7 @@ for(const mode of ['delayed','swapped','conflicting node','aliased media','parti
   })
 }
 
-for(const mode of ['private','aliased','switch','public','retry']){
+for(const mode of ['private','aliased','switch','public','retry','recheck']){
   test('yuque / '+mode+' keeps the original private document and image order',async t=>{
     const uploads=[],changes=[],doc={id:123,book_id:11,public:0,status:0,draft_version:0,title,body_asl_draft:''}
     let article,creates=0,uid=1
@@ -218,6 +256,7 @@ for(const mode of ['private','aliased','switch','public','retry']){
           const body=JSON.parse(req.body)
           changes.push(body)
           doc.body_asl_draft=body.body_asl
+          if(mode==='recheck')doc.body_asl_draft=body.body_asl.replace(/image-([01])\.png/g,(_,i)=>'image-'+(1-Number(i))+'.png')
           return ok({id:123})
         }
         if(path==='/api/catalog_nodes')return ok([])
@@ -226,6 +265,14 @@ for(const mode of ['private','aliased','switch','public','retry']){
     assert.equal(target.id,'11')
     article={...technicalPost(client,'yuque'),destination:target,integrityVersion:1}
     let result=await client.deliver(article)
+    if(mode==='recheck'){
+      assert.ok(result.error&&result.hasDraftId,JSON.stringify(result))
+      await client.restart()
+      const check=attempt=>client.deliver({...article,attempt,requireDraftId:true,verifyOnly:true,mediaDigest:'c'.repeat(64)})
+      assert.match((await check('two')).error||'',/图片/)
+      doc.body_asl_draft=changes[0].body_asl.replaceAll('.png','.png?signature=renewed')
+      result=await check('three')
+    }
     if(mode==='retry'){
       assert.equal(result.canResumeYuque,true,JSON.stringify(result))
       assert.deepEqual(uploads,[0,1])
@@ -235,7 +282,7 @@ for(const mode of ['private','aliased','switch','public','retry']){
     }
     client.assertHealthy()
     assert.equal(creates,1,JSON.stringify(result))
-    if(mode==='retry'||mode==='private'){
+    if(mode==='retry'||mode==='private'||mode==='recheck'){
       assert.equal(result.url,'https://www.yuque.com/go/doc/123/edit',JSON.stringify(result))
       assert.deepEqual(uploads,mode==='retry'?[0,1,1,2]:[0,1,2])
       assert.equal(changes.length,1)

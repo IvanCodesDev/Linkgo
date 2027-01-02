@@ -37,13 +37,28 @@ export async function drivePage(platform,action,input={}){
   const sameTitle=s=>[input.name,input.name+'.docx'].includes(compact(s))
   if(action==='read'){
     if(location.pathname!==input.id)return {waiting:true,stage:'原文档地址'}
-    const pageTitle=feishu?document.title.replace(/\s*[-·|_–—]\s*飞书(?:云文档|文档)?$/,''):
-      document.title.replace(/\s*[-·|_–—]\s*(?:腾讯文档|钉钉文档|钉钉在线文档)(?:\s*[-·|_–—].*)?$/,'')
-    const titles=all('input[class*="title" i],input[placeholder*="标题"],[class*="file-name" i],[class*="fileName"],[class*="doc-title" i],[data-testid*="title"],h1')
     const writable='[contenteditable=true],[contenteditable=""],[contenteditable=plaintext-only],.ProseMirror,[data-slate-editor],[role=textbox][aria-multiline=true]'
     const inBody=el=>el.closest(writable+',article,[role=textbox]')
-    const title=sameTitle(document.title)||sameTitle(pageTitle)||titles.some(el=>visible(el)&&!inBody(el.parentElement)&&sameTitle(el.value||text(el)))
-    if(!title)return {waiting:true,stage:'文档标题'}
+    // Importers can keep the previous document mounted during a transition.
+    // Layout boxes alone include invisible mirrors and inactive panes.
+    const auxiliary='aside,nav,footer,dialog,[role=comment],[role=dialog],[role=toolbar],[role=search],[role=complementary],[class*="comment-editor" i],[data-testid*="comment" i]'
+    const titleFields='input[class*="title" i],input[placeholder*="标题"],[class*="file-name" i],[class*="fileName"],[class*="doc-title" i],[data-testid*="title"]'
+    function readable(el){
+      if(!visible(el)||el.closest('[inert]'))return false
+      if(el.checkVisibility)return el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})
+      for(let current=el;current;current=current.parentElement){
+        const style=getComputedStyle(current)
+        if(style.opacity==='0'||style.display==='none'||style.contentVisibility==='hidden')return false
+      }
+      return true
+    }
+    function matchesTitle(){
+      const pageTitle=feishu?document.title.replace(/\s*[-·|_–—]\s*飞书(?:云文档|文档)?$/,''):
+        document.title.replace(/\s*[-·|_–—]\s*(?:腾讯文档|钉钉文档|钉钉在线文档)(?:\s*[-·|_–—].*)?$/,'')
+      return sameTitle(document.title)||sameTitle(pageTitle)||all(titleFields+',h1').some(el=>
+        !el.closest(auxiliary)&&!inBody(el.parentElement)&&readable(el)&&sameTitle(el.value||text(el)))
+    }
+    if(!matchesTitle())return {waiting:true,stage:'文档标题'}
     const body=(document.body.innerText||'').trim()
     // A tutorial may quote the platform's own access-denied messages.
     // Ignore text inside the document. Dialogs and actual error screens
@@ -60,7 +75,8 @@ export async function drivePage(platform,action,input={}){
     // Slow auxiliary resources can keep the tab in 'loading' long after
     // the document editor mounts. A matching tab title alone is insufficient.
     if(document.readyState==='loading'||body.length<10)return {waiting:true,stage:'文档页面'}
-    const editor=all(writable+',canvas,iframe,[class*="editor" i],[class*="document-viewer"]').some(visible)
+    const inDocument=el=>!el.closest(auxiliary+',header,'+titleFields)&&readable(el)
+    const editor=all(writable+',canvas,iframe,[class*="editor" i],[class*="document-viewer"]').some(inDocument)
     if(!editor)return {waiting:true,stage:'文档编辑器'}
     // A canvas, a virtualized viewport or a title field is not a readable
     // article. Only record positive observations of the entire text. A
@@ -68,19 +84,20 @@ export async function drivePage(platform,action,input={}){
     if(!input.html&&!input.probe)return {opened:true}
     const checks={}
     try{
-      const elements=all(writable).filter(el=>
-        visible(el)&&!el.closest('header,nav,[role=dialog],[class*="doc-title" i]')&&!el.parentElement?.closest(writable))
-      if(!elements.length)return input.probe?{opened:true,bodyLength:0,loadedImages:0}:{opened:true}
+      // Pick the editor independently of its text, in both phases. Never
+      // choose an old matching copy over a different active document.
+      function singleBody(){
+        const roots=all(writable).filter(el=>!el.parentElement?.closest(writable)&&inDocument(el))
+        return roots.length===1?roots[0]:undefined
+      }
+      const body=singleBody()
+      if(!body)return input.probe?{opened:true,bodyLength:0,loadedImages:0}:{opened:true}
       const plain=node=>(node.innerText??node.textContent??'').replace(/[\s\u200b\ufeff]/g,'')
+      const actualText=plain(body)
+      const pictures=all('img',body).filter(readable)
+      const loaded=img=>img.complete&&img.naturalWidth>0
       if(input.probe){
-        let bodyLength=0,loadedImages=0
-        for(const node of elements){
-          const length=plain(node).length
-          if(length<bodyLength)continue
-          bodyLength=length
-          loadedImages=all('img',node).filter(img=>img.complete&&img.naturalWidth>0&&visible(img)).length
-        }
-        return {opened:true,bodyLength,loadedImages}
+        return {opened:true,bodyLength:actualText.length,loadedImages:pictures.filter(loaded).length}
       }
       const source=document.createElement('template')
       source.innerHTML=input.html
@@ -110,19 +127,32 @@ export async function drivePage(platform,action,input={}){
       }
       ordinals(numbered,true)
       const withNumbers=plain(numbered)
-      const body=elements.find(node=>{
-        const actual=plain(node)
-        return actual===raw||actual===withNumbers
-      })
-      if(!body)return {opened:true}
+      if(actualText!==raw&&actualText!==withNumbers)return {opened:true}
+      // innerText includes text behind opacity:0 and in inert subtrees.
+      // Hidden markup must not fill gaps in the visible document.
+      const nodes=document.createTreeWalker(body,NodeFilter.SHOW_TEXT)
+      const seen=new Map([[body,true]]),ignored=new Set(),rendered=[]
+      for(let part=nodes.nextNode();part;part=nodes.nextNode()){
+        let parent=part.parentElement
+        const value=plain(part)
+        if(!value)continue
+        if(!seen.has(parent)){
+          while(parent!==body&&getComputedStyle(parent).display==='contents'&&!parent.matches('[hidden],[inert],[aria-hidden=true]'))parent=parent.parentElement
+          seen.set(part.parentElement,readable(parent))
+        }
+        if(seen.get(part.parentElement))rendered.push(value)
+        else ignored.add(part)
+      }
+      const sameStream=rendered.join('')===actualText
+      if(ignored.size&&!sameStream)return {opened:true}
       checks.body='text'
-      const expectedBody=raw!==withNumbers&&plain(body)===withNumbers?numbered:root
+      const expectedBody=raw!==withNumbers&&actualText===withNumbers?numbered:root
       // Native list markers are not part of textContent. Only compare
       // ordinals at identical positions in two complete, visible lists.
       const compareLists=expectedBody===root&&raw!==withNumbers&&!!body.querySelector('ol')&&
         !body.querySelector('ol[aria-setsize],li[aria-setsize],li[aria-posinset],ol[type],li[type]')
       const count=all('img',root).length
-      const pictures=all('img',body).filter(visible)
+      const visiblePictures=new Set(pictures)
       const linkCount=all('a[data-lg-link]',expectedBody).length
       const compareLinks=linkCount>0&&linkCount<=512
       const compareHeadings=!!expectedBody.querySelector('h1,h2,h3,h4,h5,h6')
@@ -137,6 +167,7 @@ export async function drivePage(platform,action,input={}){
         let offset=0,paragraph
         for(let node=walker.nextNode();node;node=walker.nextNode()){
           if(node.nodeType===3){
+            if(!source&&ignored.has(node))continue
             offset+=plain(node).length
             if(compareWords&&!node.parentElement?.closest('pre,table,[role=grid],[role=table]')){
               const group=node.parentElement?.closest('p,div,li,blockquote,h1,h2,h3,h4,h5,h6,[role=heading]')
@@ -145,7 +176,7 @@ export async function drivePage(platform,action,input={}){
               paragraph=group
             }
           }else if(ord?.has(node)&&numbers.length<=8192&&(source||visible(node)))numbers.push([offset,ord.get(node)])
-          else if(node.tagName==='IMG')pictures.push(offset)
+          else if(node.tagName==='IMG'&&(source||visiblePictures.has(node)))pictures.push(offset)
           else if(compareWords&&/^(?:BR|HR|PRE|TABLE)$/.test(node.tagName))chunks.push(' ')
           else if(compareHeadings&&headings.length<=8192&&(/^H[1-6]$/.test(node.tagName)||node.getAttribute('role')==='heading')){
             const level=node.getAttribute('aria-level')||node.tagName[1]
@@ -164,7 +195,7 @@ export async function drivePage(platform,action,input={}){
         const words=chunks.join('').replace(/[\u200b\ufeff]/g,'').replace(/[^\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Greek}\p{N}_]+/gu,' ').trim()
         return {pictures,links,headings,words,numbers}
       }
-      const comparable=(compareLists||compareWords||compareHeadings||compareLinks||count&&pictures.length===count)&&body.textContent.replace(/[\s\u200b\ufeff]/g,'')===plain(body)
+      const comparable=sameStream&&(compareLists||compareWords||compareHeadings||compareLinks||count&&pictures.length===count)
       const layout=comparable&&positions(body,false)
       const sourceLayout=comparable&&positions(expectedBody,true)
       if(layout&&compareLists&&sourceLayout.numbers.length<=8192&&sourceLayout.numbers.length===layout.numbers.length&&
@@ -182,7 +213,7 @@ export async function drivePage(platform,action,input={}){
         else{checks.headings='changed';checks.changedHeading=changed+1}
       }
       if(count&&pictures.length===count){
-        checks.images=pictures.every(el=>el.complete&&el.naturalWidth>0)?'loaded':'count'
+        checks.images=pictures.every(loaded)?'loaded':'count'
         // A complete, readable text stream lets us compare the positions
         // of pictures even when the importer rewrites every URL. Never send
         // the text, offsets or addresses back from the editor.
@@ -205,7 +236,7 @@ export async function drivePage(platform,action,input={}){
         const selector='table,[role=table],[role=grid]'
         const grids=all(selector,container)
         const source=container!==body
-        const includeImages=count>0&&pictures.length===count&&all('img',body).length===count
+        const includeImages=count>0&&pictures.length===count
         const index=(el,field,fallback)=>{
           const value=el.getAttribute('aria-'+field)
           return value===null?fallback:/^[1-9]\d{0,5}$/.test(value)?Number(value):-1
@@ -250,7 +281,7 @@ export async function drivePage(platform,action,input={}){
                 occupied[col]=r+height
               }
               const column=col-width+1
-              const photos=includeImages?all('img',cell).filter(img=>img.closest(selector)===grid):[]
+              const photos=includeImages?all('img',cell).filter(img=>(source||visiblePictures.has(img))&&img.closest(selector)===grid):[]
               for(const img of photos)pictureCells.set(img,[result.length,r,column].join('/'))
               values.push([column,width,height,contents(cell),photos.length])
             }
@@ -343,8 +374,20 @@ export async function drivePage(platform,action,input={}){
         }
         if(matched===linkCount)return {links:'match'}
       }
-      if(compareLinks&&layout)Object.assign(checks,await compareDestinations(sourceLayout.links,layout.links))
-    }catch{ /* Read-back diagnostics must never invalidate a saved file. */ }
+      if(compareLinks&&layout){
+        // Hashing a destination yields to the page. Discard stale evidence
+        // if the document changed before that comparison completed.
+        let changed=false
+        const observer=new MutationObserver(()=>{changed=true})
+        observer.observe(body,{subtree:true,childList:true,characterData:true,attributes:true,
+          attributeFilter:['href','src','srcset','inert','hidden','aria-hidden']})
+        try{
+          Object.assign(checks,await compareDestinations(sourceLayout.links,layout.links))
+          if(location.pathname!==input.id||!matchesTitle())return {waiting:true,stage:'原文档地址和标题'}
+          if(changed||observer.takeRecords().length||singleBody()!==body)return {opened:true}
+        }finally{observer.disconnect()}
+      }
+    }catch{ return {opened:true} } // Incomplete checks cannot confirm a same-title candidate.
     return {opened:true,checks}
   }
   if(location.pathname!==path||location.search||location.hash)return {waiting:true}
@@ -420,7 +463,14 @@ export async function drivePage(platform,action,input={}){
   if(action!=='import'||!input.name||!input.word)return {error:'文档导入参数无效'}
   if(!input.account||input.account!==await identity())return {error:'文档账号已变化，请重新选择保存位置'}
   if(match().mentioned)return {error:'个人目录已有同名文档，请更换标题后再分发'}
-  const bytes=Uint8Array.from(atob(input.word),c=>c.charCodeAt(0))
+  const encoded=input.word
+  let bytes
+  if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
+  else{
+    const raw=atob(encoded)
+    bytes=new Uint8Array(raw.length)
+    for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+  }
   if(bytes[0]!==80||bytes[1]!==75)return {error:'文档文件不完整'}
   const transfer=new DataTransfer()
   transfer.items.add(new File([bytes],input.name+'.docx',{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}))
@@ -746,7 +796,8 @@ async function reopen(platform,name,id,html,hint){
 function matchCandidate(message,checks){
   if(checks?.body!=='text')throw Error('只找到同名文档，未能核对正文')
   if(Object.values(checks).includes('changed'))throw Error('同名文档内容已变化，请核对原稿')
-  if((message.driveHint?.pictures>0||/<img[\s/>]/i.test(message.html))&&checks.images!=='loaded')
+  if((message.driveHint?.pictures>0||/<img[\s/>]/i.test(message.html))&&
+    (checks.images!=='loaded'||!['match','adjacent'].includes(checks.imagePositions)))
     throw Error('同名文档的配图未完整读回，请核对原稿')
 }
 

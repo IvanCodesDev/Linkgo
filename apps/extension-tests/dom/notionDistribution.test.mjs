@@ -4,8 +4,9 @@ import {registerHooks} from 'node:module'
 import {readFileSync} from 'node:fs'
 import {JSDOM} from 'jsdom'
 import {notionDraft,notionStatus,notionFolders,batches} from '../../extension/notionDraft.js'
-import {parentId,saveConnection,disconnect} from '../../extension/notionApi.js'
+import {parentId,saveConnection,disconnect,notionApi} from '../../extension/notionApi.js'
 import {startDelivery,deliveryStatus} from '../../extension/deliveryJobs.js'
+import {imageDigest} from '../../extension/uploadCache.js'
 import {checkedDocumentLink} from '../../extension/documentLinks.mjs'
 
 const hooks=registerHooks({resolve(name,ctx,next){
@@ -51,6 +52,52 @@ function setup(t,respond){
   })
   return calls
 }
+
+for(const mode of ['normal','identity failure','partial profile','content range','success false','invalid status','rate limit','Retry-After','server hint','error object','stale page','missing JSON']){
+  test('Notion API response / '+mode,async t=>{
+    t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+    let hits=0
+    const identity=mode==='identity failure'||mode==='partial profile'
+    const value={id:'1'.repeat(32),object:identity?'user':'page'}
+    const request=()=>notionApi('isolated-test-token')(identity?'users/me':'pages',identity?undefined:{})
+    t.mock.method(globalThis,'fetch',async()=>{
+      hits++
+      if(mode==='identity failure')return Response.json({...value,code:'unauthorized'})
+      if(mode==='partial profile'||mode==='content range')return Response.json(value,{headers:{'Content-Range':'bytes 0-8/70'}})
+      if(mode==='success false')return Response.json({...value,success:false})
+      if(mode==='invalid status')return Response.json({...value,statusCode:500})
+      if(mode==='rate limit')return Response.json(value,{status:429,headers:{'Retry-After':'1'}})
+      if(mode==='Retry-After')return Response.json(value,{headers:{'Retry-After':'1'}})
+      if(mode==='server hint')return Response.json(value,{status:503,headers:{'Retry-After':'1'}})
+      if(mode==='error object')return Response.json({...value,object:'error'})
+      if(mode==='stale page')return Response.json({...value,error:'invalid page'})
+      if(mode==='missing JSON')return Response.json(null)
+      return Response.json(value)
+    })
+    if(mode==='normal')assert.deepEqual(await request(),value)
+    else await assert.rejects(request(),/Notion/)
+    assert.equal(hits,1)
+  })
+}
+
+test('Notion retries a throttled read only within its bounded delay and never replays an append',async t=>{
+  const delays=[]
+  t.mock.method(globalThis,'setTimeout',(fn,ms)=>{delays.push(ms);queueMicrotask(fn)})
+  let hits=0,after='3'
+  t.mock.method(globalThis,'fetch',async()=>{
+    hits++
+    if(hits===2)return Response.json({results:[]})
+    return Response.json({object:'error'},{status:429,headers:{'Retry-After':after}})
+  })
+  const read=()=>notionApi('test')('blocks/test/children')
+  assert.deepEqual(await read(),{results:[]})
+  assert.ok(delays.includes(3000))
+  assert.equal(hits,2)
+  await assert.rejects(notionApi('test')('blocks/test/children',{children:[]},'PATCH'),/过于频繁/)
+  assert.equal(hits,3)
+  for(after of ['90','-2','invalid'])await assert.rejects(read(),/过于频繁/)
+  assert.equal(hits,6)
+})
 
 test('Notion extension connection form accepts a private destination and clears credentials on disconnect',async t=>{
   setup(t,()=>assert.fail('unexpected request'))
@@ -154,7 +201,6 @@ test('Notion uploads one shared file, saves a private page in batches and reads 
 test('Notion resumes only fresh image references after upload failure and clears them after a page receipt',async t=>{
   const draft={...message,blocks:blocks('<p><img src="a"><img src="b"></p>'),
     images:[{marker:'a',source:'data:image/png;base64,QUJD'},{marker:'b',source:'data:image/png;base64,REVG'}]}
-  const stored={type:'file',file:{url:'https://example.org/img'}}
   let attempts=0,started=0
   const calls=setup(t,(path,data)=>{
     const next='d'.repeat(32)
@@ -165,7 +211,8 @@ test('Notion resumes only fresh image references after upload failure and clears
     }
     if(path==='pages')return {id}
     if(path==='pages/'+compact)return {id,parent:{type:'workspace'},properties:{title:{title:[{plain_text:'校对'}]}}}
-    if(path==='blocks/'+compact+'/children')return {results:draft.blocks.map(b=>({type:'image',image:{...stored,caption:b.image.caption}}))}
+    if(path==='blocks/'+compact+'/children')return {results:draft.blocks.map((b,i)=>({type:'image',image:{
+      type:'file',file:{url:'https://example.org/img-'+i},caption:b.image.caption}}))}
     assert.fail(path)
   })
   await saveConnection('private-test-token','')
@@ -218,6 +265,77 @@ for(const problem of ['parent as child','wrong parent','partial receipt','trashe
 const twoPictures=()=>({...message,blocks:blocks('<p><img src="a"><img src="b"></p>'),
   images:[{marker:'a',source:'data:image/png;base64,QUJD'},{marker:'b',source:'data:image/png;base64,REVG'}]})
 
+test('Notion checks source order against actual nested image slots before creating uploads',async t=>{
+  const calls=setup(t,()=>assert.fail('must stop before upload'))
+  await saveConnection('private-test-token','')
+  const html='<ul><li>正文<img src="a"><img src="b"></li></ul>'
+  const article={...twoPictures(),html,markdown:'- 正文![](a)![](b)',blocks:blocks(html)}
+  const run=changes=>notionDraft({...article,...changes},()=>{},()=>{})
+  await assert.rejects(run({markdown:'- 正文![](b)![](a)'}),/顺序/)
+  await assert.rejects(run({html:html.replace('src="a"','src="b"')}),/顺序/)
+  await assert.rejects(run({blocks:blocks('<img src="b"><img src="a">')}),/图片.*顺序/)
+  await assert.rejects(run({blocks:blocks(html+'<img src="a">')}),/图片.*数量/)
+  assert.ok(calls.every(([method,path])=>method==='GET'&&path==='users/me'))
+})
+
+for(const mode of ['valid','archived','in trash','bad parent','wrong object','duplicate block','invalid image URL',
+  'bad caption','same URL','expired link','expired cover','different cover','bad cursor','broken parent','loop']){
+  test('Notion checks page contents on read-only recovery / '+mode,async t=>{
+    t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+    const file=n=>({type:'file',file:{url:'https://example.org/'+n+'.png?signature=original'}})
+    const input=twoPictures()
+    for(const b of input.blocks)b.image.caption=[{type:'text',text:{content:'配图'},annotations:{bold:true}}]
+    const items=input.blocks.map((b,i)=>({object:'block',id:String(i+2).repeat(32),type:'image',
+      parent:{type:'page_id',page_id:id},image:{...file(i+1),caption:structuredClone(b.image.caption)}}))
+    const meta={object:'page',id,parent:{type:'workspace',workspace:true},cover:file(1),properties:{title:{title:[{plain_text:'校对'}]}}}
+    meta.cover.file.url='https://example.org/1.png?signature=renewed'
+    if(mode==='archived')items[0].archived=true
+    if(mode==='in trash')items[0].in_trash=true
+    if(mode==='bad parent')items[0].parent.page_id='b'.repeat(32)
+    if(mode==='broken parent')items[0].parent={type:'block_id',block_id:id}
+    if(mode==='wrong object')items[0].object='page'
+    if(mode==='duplicate block')items[1].id=items[0].id
+    if(mode==='loop')items[0].id=compact
+    if(mode==='invalid image URL')items[0].image.file.url='https://example.org/loading%ZZ.png'
+    if(mode==='bad caption')items[0].image.caption[0].annotations.bold=false
+    if(mode==='same URL')items[1].image.file.url='https://example.org/1.png?signature=new'
+    if(mode==='expired link')items[1].image.file.expiry_time='2020-01-01T00:00:00Z'
+    if(mode==='expired cover')meta.cover.file.expiry_time='2020-01-01T00:00:00Z'
+    if(mode==='different cover')meta.cover=file(2)
+    const calls=setup(t,path=>{
+      if(path==='pages/'+compact)return meta
+      if(path==='blocks/'+compact+'/children')return {results:items,has_more:mode==='bad cursor'?null:false}
+      assert.fail(path)
+    })
+    await saveConnection('private-test-token','')
+    const mediaDigest=await imageDigest(JSON.stringify([compact,true,[0,0,1]]))
+    const check=()=>notionDraft({...input,verifyOnly:true,cover:'a',images:[],receiptId:id,mediaDigest},()=>{},()=>{})
+    if(mode==='valid')assert.equal((await check()).url,url)
+    else await assert.rejects(check(),error=>/Notion/.test(error.message)&&!/signature|example.org/.test(error.message))
+    assert.ok(calls.every(([method])=>method==='GET'))
+  })
+}
+
+test('Notion rejects a deleted table row and a row belonging to another block',async t=>{
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  const grid=blocks('<table><tr><td>校对</td></tr></table>')[0],table='c'.repeat(32)
+  const row={...grid.table.children[0],id:'d'.repeat(32),parent:{type:'block_id',block_id:table}}
+  setup(t,path=>{
+    if(path==='pages/'+compact)return {id,parent:{type:'workspace'},properties:{title:{title:[{plain_text:'校对'}]}}}
+    if(path==='blocks/'+compact+'/children')return {results:[{...grid,id:table,has_children:true}]}
+    if(path==='blocks/'+table+'/children')return {results:[row]}
+    assert.fail(path)
+  })
+  await saveConnection('private-test-token','')
+  const check=()=>notionDraft({...message,verifyOnly:true,receiptId:id,blocks:[grid]},()=>{},()=>{})
+  assert.equal((await check()).url,url)
+  row.archived=true
+  await assert.rejects(check(),/Notion/)
+  row.archived=false
+  row.parent.block_id='e'.repeat(32)
+  await assert.rejects(check(),/Notion/)
+})
+
 for(const resume of [false,true]){
   test('Notion reserves upload destinations before sending a different image, resumed: '+resume,async t=>{
     const draft=twoPictures()
@@ -242,8 +360,38 @@ for(const resume of [false,true]){
   })
 }
 
+for(const mode of ['valid','start expired','start type','start object','send object','send length','send type','send expired']){
+  test('Notion checks attachment metadata before creating the page / '+mode,async t=>{
+    t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+    const stale='2000-01-01T00:00:00Z'
+    const ok=new Date(Date.now()+3600000).toISOString()
+    const info={object:'file_upload',id,content_type:'image/png',expiry_time:ok}
+    const article={...message,blocks:blocks('<p><img src="p"></p>'),images:[{marker:'p',source:'data:image/png;base64,QUJD'}]}
+    const calls=setup(t,(path,p)=>{
+      if(path==='file_uploads')return {...info,status:'pending',content_length:null,
+        object:mode==='start object'?'page':info.object,content_type:mode==='start type'?'text/html':info.content_type,
+        expiry_time:mode==='start expired'?stale:ok}
+      if(path.endsWith('/send'))return {...info,status:'uploaded',object:mode==='send object'?'user':info.object,
+        content_type:mode==='send type'?'image/gif':info.content_type,content_length:p.get('file').size+(mode==='send length'?1:0),
+        expiry_time:mode==='send expired'?stale:ok}
+      if(path==='pages')return {id}
+      if(path==='pages/'+compact)return {id,parent:{type:'workspace'},properties:{title:{title:[{plain_text:'校对'}]}}}
+      if(path==='blocks/'+compact+'/children')return {results:[{type:'image',image:{type:'file',file:{url:'https://example.org/p.png'},caption:[]}}]}
+      assert.fail(path)
+    })
+    await saveConnection('private-test-token','')
+    const run=()=>notionDraft(article,()=>{},()=>{})
+    if(mode==='valid')assert.equal((await run()).url,url)
+    else await assert.rejects(run(),/图片/)
+    assert.equal(calls.filter(([,p])=>p.endsWith('/send')).length,mode.startsWith('start')?0:1)
+    assert.equal(calls.filter(([,p])=>p==='pages').length,Number(mode==='valid'))
+  })
+}
+
 test('Notion shares repeated image bytes within one task even when a reference has no cache lifetime',async t=>{
   const draft=twoPictures()
+  draft.html='<p><img src="a"><img src="b"></p>'
+  draft.markdown=''
   draft.images[1].source=draft.images[0].source
   const calls=setup(t,(path,data)=>{
     if(path==='file_uploads')return {id}
@@ -256,7 +404,10 @@ test('Notion shares repeated image bytes within one task even when a reference h
     return {results:draft.blocks.map(b=>({type:'image',image:{type:'file',file:{url:'https://example.org/img'},caption:b.image.caption}}))}
   })
   await saveConnection('private-test-token','')
-  assert.deepEqual(await notionDraft(draft,()=>{},async()=>{}),{url})
+  let proof
+  assert.deepEqual(await notionDraft(draft,()=>{},async(_id,_,digest)=>{proof=digest}),{url})
+  assert.match(proof,/^[a-f0-9]{64}$/)
+  assert.deepEqual(await notionDraft({...draft,images:[],receiptId:id,verifyOnly:true,mediaDigest:proof},()=>{},()=>{}),{url})
   assert.equal(calls.filter(([,path])=>path.endsWith('/send')).length,1)
 })
 

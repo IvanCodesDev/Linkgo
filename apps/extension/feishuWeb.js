@@ -102,7 +102,14 @@ export async function drivePage(action,p={}){
   if(action==='submit'){
     const word=exact('Microsoft Word')
     if(!word||!exact('批量导入'))return {error:'飞书导入窗口已关闭'}
-    const bytes=Uint8Array.from(atob(p.file),c=>c.charCodeAt(0))
+    const encoded=p.file
+    let bytes
+    if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
+    else{
+      const raw=atob(encoded)
+      bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+    }
     const files=new DataTransfer()
     files.items.add(new File([bytes],p.title+'.docx',{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}))
     let input,ambiguous=false

@@ -1,7 +1,7 @@
 import {draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {documentLink} from './documentLinks.mjs'
 import {imageDigest,bindDraftAccount,checkedArticleUploads,uploadCache} from './uploadCache.js'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 
 const dashboard='https://www.yuque.com/dashboard'
 const login='请登录语雀后继续同步'
@@ -34,14 +34,17 @@ export async function yuquePage(action,p={}){
         if(i+1<attempts)continue
         throw Error('语雀'+stage+(e.name==='TimeoutError'?'超时':'连接中断'))
       }
+      if(res.headers.has('retry-after')||res.status===429)throw Error('语雀暂时限制请求，请稍后重试')
       if(res.status===401||/\/login/.test(res.url))throw Error(login)
-      if(!res.ok||res.status===206){
+      if(!res.ok||res.status===206||res.headers.has('content-range')){
         if(i+1<attempts&&[500,502,503,504].includes(res.status))continue
         throw Error('语雀'+stage+'失败（HTTP '+res.status+'）')
       }
       const json=await res.json().catch(()=>null)
       if(!json)throw Error('语雀'+stage+'未返回有效数据')
-      if(json.data==null||json.error)throw Error('语雀未确认操作，请检查知识库权限')
+      if(json.data==null||json.error||json.errors?.length||[json.ok,json.success].some(v=>[false,0,'false','0'].includes(v))||
+        [json.code,json.errorCode,json.statusCode].some(v=>v!=null&&!/^(?:0+|200|201)$/.test(String(v))))
+        throw Error('语雀未确认操作，请检查知识库权限')
       return json.data
     }
   }
@@ -129,7 +132,11 @@ export async function yuquePage(action,p={}){
       return {sent:true}
     }
     if(action==='upload'){
-      const file=await (await fetch(p.data)).blob()
+      const format=/^data:(image\/(?:png|jpeg|gif));base64,/i.exec(p.data)
+      if(!format||p.data.length===format[0].length)throw Error('图片为空或格式无效')
+      const raw=atob(p.data.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      const file=new Blob([bytes],{type:format[1]})
       const form=new FormData()
       form.append('file',file,'image.'+file.type.split('/')[1])
       await confirmUser()
@@ -165,10 +172,21 @@ export async function yuquePage(action,p={}){
         el.replaceWith(node)
       }
       const kindOf=el=>el.getAttribute('name')||el.getAttribute('data-card-key')||el.getAttribute('data-card-name')
+      const cardSources=new Map()
       for(const el of root.querySelectorAll('ne-card,card,[data-card-key]')){
         const kind=kindOf(el)
         if(kind==='image'){
-          el.replaceWith(document.createElement('img'))
+          // Read the stored file, not an inner lazy-loading thumbnail. Do
+          // not put its URL on a live element or initiate a new request.
+          let src=el.getAttribute('src')||el.querySelector('img')?.getAttribute('src')
+          const raw=el.getAttribute('value')||el.getAttribute('data-card-value')
+          if(raw)try{
+            const data=JSON.parse(decodeURIComponent(raw.replace(/^data:/,'')))
+            src=data.src||data.url||src
+          }catch{/* Older cards may expose only the rendered image. */}
+          const img=document.createElement('img')
+          cardSources.set(img,src)
+          el.replaceWith(img)
         }else if(['math','formula','checkbox'].includes(kind)){
           // Lake stores these as atomic cards without visible text.
           try{
@@ -210,14 +228,29 @@ export async function yuquePage(action,p={}){
         if(/^\$\$[^$]+\$\$$/.test(body))p.textContent=body.slice(1,-1)
       }
       const images=root.querySelectorAll('img')
+      let unresolved=false
+      const sources=Array.from(images,image=>{
+        const src=(cardSources.get(image)||image.getAttribute('src'))?.toString().trim()
+        if(!src)return ''
+        if(/^linkgoasset[a-f0-9]{32}$/i.test(src))unresolved=true
+        // Renewal of a CDN signature must not look like a new file.
+        try{
+          const url=new URL(src)
+          if(/^https?:$/.test(url.protocol))return url.origin+url.pathname
+        }catch{/* Opaque image cards still participate in position checks. */}
+        return ''
+      })
       for(const image of images)image.replaceWith('\ufffc')
       const headings=Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6'),el=>el.tagName+clean(el.textContent))
       const code=Array.from(root.querySelectorAll('pre'),el=>el.textContent.replace(/\r\n?/g,'\n').replace(/\n$/,''))
       const cards=[...new Set(Array.from(root.querySelectorAll('card,[data-card-key]'),el=>el.getAttribute('name')||el.getAttribute('data-card-key')).filter(x=>/^[a-z]{1,16}$/i.test(x)))]
-      return {images:images.length,headings:JSON.stringify(headings),code:JSON.stringify(code),text:clean(root.textContent),cards}
+      return {images:images.length,sources,unresolved,headings:JSON.stringify(headings),code:JSON.stringify(code),text:clean(root.textContent),cards}
     }
     function difference(actual,expected){
       if(actual.images!==expected.images)return '图片数量不符（'+actual.images+'/'+expected.images+'）'
+      if(actual.unresolved)return '图片地址未转换'
+      const changed=actual.sources.findIndex((src,i)=>src&&expected.sources[i]&&src!==expected.sources[i])
+      if(changed!==-1)return '第 '+(changed+1)+' 张图片与原图不符'
       if(actual.headings!==expected.headings)return '标题层级或顺序不符'
       if(actual.code!==expected.code)return '代码内容不符'
       if(actual.text!==expected.text){
@@ -227,12 +260,23 @@ export async function yuquePage(action,p={}){
       }
       return ''
     }
+    // A later verification has only the editor's randomized placeholders.
+    // Compare ordered CDN paths inside the page, never return private links.
+    async function readDifference(actual,expected){
+      const reason=difference(actual,expected)
+      if(reason||!p.mediaDigest)return reason
+      if(actual.sources.some(src=>!src))return '图片地址尚未完整读回'
+      const data=new TextEncoder().encode(JSON.stringify([p.id,...actual.sources]))
+      const bytes=await crypto.subtle.digest('SHA-256',data)
+      const digest=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')
+      return digest===p.mediaDigest?'':'图片内容或顺序与原稿不符'
+    }
     async function compare(expected){
       const doc=await call('docs/'+p.id+'?book_id='+p.book)
       if(!matchesDestination(doc)||String(doc.id)!==p.id||doc.title!==p.title||String(doc.book_id??doc.book?.id)!==p.book)return '文档信息不符'
       const content=doc.body_asl_draft??doc.body_draft??(doc.body_asl||doc.body||doc.body_html)
       if(!content)return '正文尚未读回'
-      return difference(snapshot(content),expected)
+      return readDifference(snapshot(content),expected)
     }
     if(action==='readPage'){
       if(location.pathname!==p.path||location.origin!=='https://www.yuque.com')throw Error('语雀文档路径已变化')
@@ -267,7 +311,7 @@ export async function yuquePage(action,p={}){
             })
             const converted=await call('docs/convert','POST',{from:'markdown',to:'lake',content:canonical})
             if(typeof converted.content==='string'&&converted.content.trim())
-              exported=difference(snapshot(converted.content),expected)
+              exported=await readDifference(snapshot(converted.content),expected)
           }
         }
       }catch{/* The library may not allow export. Check the reader instead. */}
@@ -287,8 +331,8 @@ export async function yuquePage(action,p={}){
               pending?.scrollIntoView?.({block:'center',behavior:'instant'})
             }
             if(exported===''&&current())return {ok:true}
-            reason=difference(snapshot(root.innerHTML),expected)
-            if(!reason)return {ok:true}
+            reason=await readDifference(snapshot(root.innerHTML),expected)
+            if(!reason&&current())return {ok:true}
           }else reason='未定位唯一的文档正文（'+candidates.length+'）'
         }else reason='文档标题尚未加载'
         if(!p.passive)await new Promise(resolve=>setTimeout(resolve,400))
@@ -310,29 +354,26 @@ export async function yuquePage(action,p={}){
           return {error:e.message,conversionInterrupted:true}
         throw e
       }
-      if(!content?.trim()||/linkgoasset[a-f0-9]{32}/.test(content))throw Error('语雀正文转换不完整')
+      if(!content?.trim())throw Error('语雀正文转换不完整')
       let expected=snapshot(content)
-      if(expected.images!==p.imageCount)throw Error('语雀转换后图片数量不符')
+      const original=p.html&&snapshot(p.html)
+      if(original?.unresolved)throw Error('语雀原图地址未转换')
       // A readback of a truncated conversion can match itself perfectly.
       // Check against the original before making the only content write.
-      const mismatch=p.html&&difference(expected,snapshot(p.html))
+      const mismatch=original&&difference(expected,original)
       if(mismatch){
         // Some Lake Markdown importers drop checkbox marks or turn inline
         // HTML into literal text. Try the same uploaded assets in HTML,
         // but compare with the original again before issuing a single PUT.
-        if(!/linkgoasset[a-f0-9]{32}/.test(p.html)){
-          const alt=await call('docs/convert','POST',{from:'html',to:'lake',content:p.html}).catch(()=>null)
-          if(typeof alt?.content==='string'&&alt.content.trim()&&!/linkgoasset[a-f0-9]{32}/.test(alt.content)){
-            const other=snapshot(alt.content)
-            if(!difference(other,snapshot(p.html))){
-              content=alt.content
-              expected=other
-            }
-          }
-        }
-        if(difference(expected,snapshot(p.html)))return {error:'语雀转换后'+mismatch+
+        const alt=await call('docs/convert','POST',{from:'html',to:'lake',content:p.html}).catch(()=>null)
+        const other=typeof alt?.content==='string'&&alt.content.trim()&&snapshot(alt.content)
+        if(!other||difference(other,original))return {error:'语雀转换后'+mismatch+
           (expected.cards.length?'，未识别的组件 '+expected.cards.slice(0,3).join('、'):''),conversionInterrupted:true}
+        content=alt.content
+        expected=other
       }
+      if(expected.unresolved||expected.images!==p.imageCount)throw Error('语雀转换后图片数量或地址不符')
+      if(original)expected.sources=expected.sources.map((src,i)=>src||original.sources[i])
       const body='<div class="lake-content" typography="traditional">'+content+'</div>'
       // A new document is visible to the author while images upload. It
       // needs the same last-moment protection as a resumed document.
@@ -506,7 +547,7 @@ export function addYuqueEntry(target,taskId,id){
 // Some private libraries return metadata with an empty body_asl. The
 // document reader can still verify the exact saved version. Never fall back
 // to a title search or to a different library with the same display name.
-async function readPrivatePage(ctx,book,id,title,html){
+async function readPrivatePage(ctx,book,id,title,html,mediaDigest){
   const route=ctx.routes?.[book]
   if(!/^[\w-]+\/[\w-]+$/.test(route||''))return {ok:false,reason:'未找到私密知识库的阅读地址'}
   const {slug}=await ctx.call('locate',{book,id,title})
@@ -516,7 +557,7 @@ async function readPrivatePage(ctx,book,id,title,html){
     for(let i=0;i<60;i++){
       const page=await chrome.tabs.get(tab.id)
       if(!page.pendingUrl&&page.url===url&&page.status==='complete'){
-        const [reply]=await draftScript({target:{tabId:tab.id},func:yuquePage,args:['readPage',{book,id,title,path,html,passive}]},
+        const [reply]=await draftScript({target:{tabId:tab.id},func:yuquePage,args:['readPage',{book,id,title,path,html,passive,mediaDigest}]},
           85000,'语雀文档预览未响应')
         if(reply?.result?.ok)return {ok:true}
         return {ok:false,reason:reply?.result?.error||reply?.result?.reason||'文档预览尚未加载'}
@@ -535,7 +576,7 @@ export function yuqueDraft(article,progress,checkpoint){
   if(article.repair&&(!article.requireDraftId||!article.receiptId||!article.uploadHash&&!article.rejectedPreview||article.verifyOnly))
     throw Error('没有可续传的语雀文档，请核对知识库')
   if(article.receiptId&&!article.verifyOnly&&!article.repair)throw Error('已有语雀文档编号，请核对知识库')
-  let stalledId
+  let stalledId,mediaDigest=article.mediaDigest
   return inWorkspace(async ctx=>{
     const {account,uid,folders,call}=ctx
     const target=article.destination
@@ -548,26 +589,26 @@ export function yuqueDraft(article,progress,checkpoint){
     let id=article.receiptId
     if(article.verifyOnly){
       const url=documentLink('yuque',id)
-      let {ok,reason}=await call('verify',{book,id,title,html:article.html})
-      if(!ok&&reason==='正文尚未读回')({ok,reason}=await readPrivatePage(ctx,book,id,title,article.html))
+      let {ok,reason}=await call('verify',{book,id,title,html:article.html,...(mediaDigest?{mediaDigest}:{})})
+      if(!ok&&['正文尚未读回','图片地址尚未完整读回'].includes(reason)&&ctx.routes?.[book])
+        ({ok,reason}=await readPrivatePage(ctx,book,id,title,article.html,mediaDigest))
       if(!ok)throw Error(pending+'。'+reason)
       const catalog=await call('catalog',{book,id}).catch(()=>null)
       return catalog?.entry?.parent===(target.parent||'')?{url,cataloged:true}:{url}
     }
     if(target.parent&&!(await call('catalog',{book})).groups.some(g=>g.id===target.parent))throw Error('语雀分组已变更，请重新选择')
-    let markdown=article.markdown,html=article.html
-    if(!title||!markdown?.trim())throw Error('请先填写文档标题和正文')
+    if(!title||!article.markdown?.trim())throw Error('请先填写文档标题和正文')
+    const render=articlePicturePlan('语雀',{html:article.html??'',markdown:article.markdown,images:article.images})
     const prepared=[]
     for(const [index,item] of article.images.entries()){
       progress(34+Math.floor(index*16/article.images.length),'准备语雀配图')
-      if(!markdown.includes(item.marker))throw Error('语雀正文图片位置不完整')
       const data=await imageData(item.source,{portable:true,maxBytes:8*1024*1024})
       prepared.push({...item,data,digest:await imageDigest(data)})
     }
     // Studio randomises markers on every attempt. Bind the receipt to the
     // actual image bytes and their locations, never a temporary marker.
     const hashes=new Map(prepared.map(item=>[item.marker,item.digest]))
-    const normalized=markdown.replace(/linkgoasset[a-f0-9]{32}/g,key=>hashes.get(key)||key)
+    const normalized=render(hashes).markdown
     const hash=await imageDigest(JSON.stringify([account,book,target.parent||'',title,normalized,prepared.map(item=>item.digest)]))
     if(article.repair&&!article.rejectedPreview&&article.uploadHash!==hash)throw Error('语雀原稿、图片或保存位置已变化，已停止续传')
     try{
@@ -586,6 +627,7 @@ export function yuqueDraft(article,progress,checkpoint){
       const cache=await uploadCache('yuque',article.taskId,uid)
       const upload=checkedArticleUploads(cache,'语雀',prepared.length)
       const transfer=ctx.resume(book,id,title,prepared.length,progress)
+      const links=new Map()
       for(const [i,item] of prepared.entries()){
         progress(55+Math.floor(30*i/prepared.length),'上传第 '+(i+1)+'/'+prepared.length+' 张图片')
         const image=await upload(item.data,i+1,()=>transfer(i,()=>call('upload',{id,book,uid,data:item.data})),book+'/'+id,
@@ -593,20 +635,27 @@ export function yuqueDraft(article,progress,checkpoint){
           if(e.message===login)throw e
           throw Error('第 '+(i+1)+'/'+prepared.length+' 张配图，'+e.message)
         })
-        markdown=markdown.replaceAll(item.marker,()=>image.url)
-        html=html?.replaceAll(item.marker,()=>image.url.replaceAll('&','&amp;'))
+        links.set(item.marker,image.url)
       }
       upload.assertFresh()
+      const {html,markdown}=render(links)
       progress(88,'转换并保存语雀正文')
       // Close the write window before the first possible PUT. A lost save
       // response can only be recovered with a read, never another PUT.
-      if(prepared.length)await checkpoint(id,undefined,null)
+      if(prepared.length){
+        const sources=render.order.map(key=>{
+          const url=new URL(links.get(key))
+          return url.origin+url.pathname
+        })
+        mediaDigest=await imageDigest(JSON.stringify([id,...sources]))
+        await checkpoint(id,undefined,null,{mediaDigest})
+      }
       try{
-        await call('save',{id,book,uid,title,html,markdown,imageCount:prepared.reduce((n,item)=>n+article.markdown.split(item.marker).length-1,0)})
+        await call('save',{id,book,uid,title,html,markdown,imageCount:render.order.length})
       }catch(error){
         if(error.pageTimeout)stalledId=id
         if(prepared.length&&error.conversionInterrupted)await checkpoint(id,undefined,hash)
-        if(error.message!=='语雀正文尚未读回'||!(await readPrivatePage(ctx,book,id,title,article.html)).ok)throw error
+        if(error.message!=='语雀正文尚未读回'||!(await readPrivatePage(ctx,book,id,title,html,mediaDigest)).ok)throw error
       }
       await cache.clear()
       progress(95,'核对语雀目录')
@@ -621,6 +670,6 @@ export function yuqueDraft(article,progress,checkpoint){
     // Close the old workspace first. Do not create, save, move or attach
     // again even if the new page cannot yet read the original contents.
     progress(94,'核对原语雀文档')
-    return yuqueDraft({...article,verifyOnly:true,repair:false,receiptId:stalledId},progress,checkpoint)
+    return yuqueDraft({...article,verifyOnly:true,repair:false,receiptId:stalledId,mediaDigest},progress,checkpoint)
   })
 }

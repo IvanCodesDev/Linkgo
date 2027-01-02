@@ -35,7 +35,7 @@ for(const [platform,[origin,home,id]] of Object.entries(platforms)){
   for(const mode of ['ok','lost','late','moved']){
     test(platform+' / DOCX import '+mode+' through the original file input',async t=>{
       const uploads=[]
-      let view='other',opened=0
+      let view=mode==='lost'?'stale':'correct',opened=0
       const client=await browserWriter(t,{origin,api({url,method,body}){
         assert.equal(method,'POST')
         assert.equal(url.pathname,'/private-import')
@@ -48,8 +48,12 @@ for(const [platform,[origin,home,id]] of Object.entries(platforms)){
         opened++
         const img='/image-0.png'
         const link=view==='other'&&mode==='lost'?'https://example.org/another':'https://example.org/check'
-        return '<title>'+title+'</title><header>我的文档 · 已保存</header><div class="ProseMirror" contenteditable="true">'+
+        const copy='<div class="ProseMirror" contenteditable="true">'+
           '<p>开始阅读</p><img width="128" height="120" src="'+img+'"><p>核对<a href="'+link+'">参考链接</a></p><p>正文结束</p></div>'
+        return '<title>'+title+'</title><header>我的文档 · 已保存</header>'+
+          (view==='stale'?'<section '+(platform==='dingtalk'?'style="opacity:0"':'')+'>'+copy+
+            '</section><main contenteditable="true">另一份同名稿件的正文</main>':
+            '<aside role="comment"><div contenteditable="true">正在写评论</div></aside>'+copy)
       }})
       await client.page.addScriptTag({content:await bundle('wordFixture.js')})
       const {images}=technicalPost(client,platform)
@@ -76,14 +80,18 @@ for(const [platform,[origin,home,id]] of Object.entries(platforms)){
         assert.match(result.error||'',/未确认保存/,JSON.stringify(result))
         assert.ok(!result.hasDraftId)
         await client.restart()
-        const mismatch=await client.deliver({...message,...verify,attempt:'2'})
+        const stale=await client.deliver({...message,...verify,attempt:'2'})
+        assert.match(stale.error||'',/正文/,JSON.stringify(stale))
+        assert.ok(!stale.url&&!stale.hasDraftId)
+        view='other'
+        const mismatch=await client.deliver({...message,...verify,attempt:'3'})
         assert.match(mismatch.error||'',/内容已变化/,JSON.stringify(mismatch))
         assert.ok(!mismatch.hasDraftId)
         view='correct'
-        const restored=await client.deliver({...message,...verify,attempt:'3'})
+        const restored=await client.deliver({...message,...verify,attempt:'4'})
         assert.equal(restored.url,origin+id,JSON.stringify(restored))
         assert.equal(restored.integrity.links,'match')
-        assert.equal(opened,2)
+        assert.equal(opened,3)
       }else{
         assert.equal(result.url,origin+id,JSON.stringify(result))
         assert.equal(result.integrity.body,'text')
@@ -115,6 +123,7 @@ for(const mode of ['ok','two inputs','different profile','conflicting link','los
       return {json:{}}
     },pages(url){
       if(url.pathname==='/docx/'+id)return '<title>'+title+' - 飞书云文档</title><header>我的文件夹</header>'+
+        '<aside role="comment"><div contenteditable="true"><p>这是一篇有插图的文章</p><img src="/image-0.png"><p>结束段落</p></div></aside>'+
         '<div contenteditable="true"><p>'+(mode==='lost'&&!correct?'另一篇同名笔记':'这是一篇有插图的文章')+'</p>'+
         '<img src="/image-0.png"><p>结束段落</p></div>'
       if(!url.pathname.startsWith('/drive/home'))return ''

@@ -15,7 +15,7 @@ function forum(mode){
     (mode==='slow'?'setTimeout(attach,1450);':'attach();')+'</script>'
 }
 
-for(const mode of ['slow','duplicate','upload 206','old snapshot','lost reply','wrong key','author change','stale profile','denied']){
+for(const mode of ['slow','partial profile','paused receipt','duplicate','upload 206','old snapshot','lost reply','wrong key','author change','stale profile','denied']){
   test('googledev / numbered topic draft: '+mode,async t=>{
     const uploads=[]
     let checks=0,profiles=0,writes=0,readbacks=0,record,key,restored=false
@@ -24,6 +24,7 @@ for(const mode of ['slow','duplicate','upload 206','old snapshot','lost reply','
       if(url.pathname==='/session/current.json'){
         assert.equal(method,'GET')
         if(++profiles===1&&mode==='slow')return {status:503}
+        if(profiles===1&&mode==='partial profile')return {partial:true}
         const id=mode==='stale profile'||mode==='author change'&&checks===2&&!restored?13:42
         return {json:{current_user:{id,can_create_topic:mode!=='denied'}}}
       }
@@ -49,6 +50,7 @@ for(const mode of ['slow','duplicate','upload 206','old snapshot','lost reply','
         assert.equal(subject,title)
         assert.deepEqual([...reply.matchAll(/upload:\/\/photo(\d+)\.png/g)].map(m=>Number(m[1])),order)
         assert.match(reply,/if saved:\n    check\(\).*结束段落/s)
+        if(mode==='partial profile')assert.ok(reply.endsWith(example))
         return mode==='lost reply'?{partial:true}:{json:{success:'OK'}}
       }
       assert.match(url.pathname,/^\/drafts\/new_topic_[1-9]\d{23}\.json$/)
@@ -60,10 +62,13 @@ for(const mode of ['slow','duplicate','upload 206','old snapshot','lost reply','
         return {json:{draft:null,draft_sequence:0,draft_key:key,user_id:42}}
       }
       readbacks++
+      if(mode==='paused receipt'&&!restored)return {status:503,headers:{'Retry-After':'120'}}
       const draft=mode==='old snapshot'&&readbacks===1?record.replace('结束段落','旧段落'):record
       return {json:{draft,draft_sequence:1,draft_key:mode==='wrong key'&&!restored?'new_topic_111111111111111111111111':key,user_id:42}}
     }})
     const message=technicalPost(client,'googledev')
+    const example='\n\n~~~md\n![示例]('+message.images[0].marker+')\n~~~'
+    if(mode==='partial profile')message.markdown+=example
     let result=await client.deliver(message)
     client.assertHealthy()
     if(mode==='stale profile'||mode==='denied'){
@@ -84,8 +89,9 @@ for(const mode of ['slow','duplicate','upload 206','old snapshot','lost reply','
       restored=true
       result=await client.deliver({...message,attempt:'2'})
     }
-    if(mode==='wrong key'){
+    if(mode==='wrong key'||mode==='paused receipt'){
       assert.equal(result.hasDraftId,true,JSON.stringify(result))
+      assert.equal(readbacks,1)
       await client.restart()
       restored=true
       result=await client.deliver({taskId:message.taskId,platform:'googledev',title,verifyOnly:true,requireDraftId:true,attempt:'2'})
@@ -93,7 +99,7 @@ for(const mode of ['slow','duplicate','upload 206','old snapshot','lost reply','
     assert.equal(result.url,discourse+'/my/activity/drafts#'+key,JSON.stringify(result))
     assert.equal(writes,1)
     assert.equal(checks,2)
-    assert.equal(readbacks,['wrong key','old snapshot'].includes(mode)?2:1)
+    assert.equal(readbacks,['wrong key','paused receipt','old snapshot'].includes(mode)?2:1)
     assert.deepEqual(uploads,mode==='duplicate'?[0,1,1,2]:[0,1,2])
     client.assertHealthy()
   })

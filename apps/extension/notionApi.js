@@ -37,18 +37,26 @@ export function notionApi(token){
         if(method==='GET'&&i===0)continue
         throw Error('Notion 请求超时或网络不可用')
       }
-      if(i<2&&(response.status===429||method==='GET'&&response.status>=500)){
-        const seconds=Number(response.headers.get('Retry-After'))||1
-        if(seconds<=15){await pause(seconds*1000);continue}
+      // Retrying a write can create another page or append the same batch
+      // twice. Only retry reads and never shorten the requested pause.
+      const retryAfter=response.headers.get('Retry-After')
+      if(method==='GET'&&i<2&&(response.status===429||response.status>=500)){
+        const seconds=retryAfter===null?1:/^\d+$/.test(retryAfter)?Number(retryAfter):Infinity
+        if(seconds<=15){await pause(Math.max(1,seconds)*1000);continue}
       }
-      if(!response.ok||response.status===206){
+      if(!response.ok||response.status===206||response.headers.has('Content-Range')||retryAfter!==null){
         const detail={401:login,403:'没有 Notion 访问权限，请核对令牌和目标位置',404:'Notion 页面不存在或当前令牌无权访问',
           400:'Notion 未接受请求，请检查内容和保存位置',413:'内容超过 Notion 的单次请求限制',429:'Notion 请求过于频繁，请稍后再试'}
         const error=Error(detail[response.status]||'Notion 请求失败（HTTP '+response.status+'）')
         error.rejected=response.status>=400&&response.status<500&&response.status!==408
         throw error
       }
-      try{return await response.json()}catch{throw Error('未收到有效的 Notion 回执')}
+      const result=await response.json().catch(()=>null)
+      if(!result||typeof result!=='object'||Array.isArray(result)||result.object==='error'||result.error||
+        result.errors?.length||[result.ok,result.success].some(v=>[false,0,'false','0'].includes(v))||
+        [result.code,result.statusCode,result.errorCode].some(v=>v!=null&&!/^(?:0+|200|201)$/.test(String(v))))
+        throw Error('未收到有效的 Notion 回执')
+      return result
     }
   }
 }

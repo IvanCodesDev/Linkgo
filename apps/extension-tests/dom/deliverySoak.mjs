@@ -8,6 +8,7 @@ import {IDBFactory} from 'fake-indexeddb'
 import {JSDOM} from 'jsdom'
 import {mockReceipts} from './mockReceipts.mjs'
 import {postPage} from '../../extension/communityPost.js'
+import {notionPictureOrder} from '../../extension/notionDraft.js'
 import {cases} from './clipboardSamples.mjs'
 
 const seconds=Number(process.argv[2]??0)
@@ -313,6 +314,8 @@ async function run(){
     if(p==='dingtalk'||p==='tencentdocs')assert.equal(m.destination.id,'personal-drive')
     if(p==='notion'){
       assert.equal(m.destination.id,'private')
+      assert.equal(m.markdown,'')
+      assert.equal(notionPictureOrder(m).length,m.html.match(/<img\b/g)?.length)
       assert.equal(m.blocks.filter(b=>b.type==='image').length,m.html.match(/<img\b/g)?.length)
       assert.equal(m.blocks.at(-1).paragraph.rich_text.at(-1).text.content.trim(),'核对结束 '+id)
       if(!clipboard){
