@@ -2,8 +2,8 @@ import {checkIdentity} from './accountStatus.js'
 import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
 import {techSites} from './techSites.mjs'
 import {draftLink,validDigestId} from './draftLinks.mjs'
-import {bindDraftAccount,checkedArticleUploads,imageDigest,mediaLinkReady,uploadCache} from './uploadCache.js'
-import {imageData,markdownImageAddress} from './imageData.js'
+import {bindDraftAccount,checkedArticleUploads,imageDigest,mediaLinkReady,privateMediaParameter,uploadCache} from './uploadCache.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 import {techRequest} from './techRequest.js'
 import {readTechAccount,techAccount} from './techAccount.js'
 import {modelscopeContent} from './modelscopeContent.js'
@@ -11,7 +11,6 @@ import {modelscopeContent} from './modelscopeContent.js'
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
 const login=name=>new Error('请登录'+name+'后继续分发')
 const marker=/^linkgoasset[a-f0-9]{32}$/
-const bodyMarker=/linkgoasset[a-f0-9]{32}/g
 const pending=(name,detail)=>Object.assign(new Error(name+'未确认保存，请核对草稿箱。'+detail),{needsCheck:true})
 function idOf(platform,value){
   if(typeof value!=='string'&&!Number.isSafeInteger(value))return
@@ -62,7 +61,7 @@ function mediaUrl(platform,value){
   try{
     const url=new URL(value)
     if(url.protocol==='https:'&&!url.port&&!url.username&&!url.password&&domains[platform].test(url.hostname)&&mediaLinkReady(url)&&
-      ![...url.searchParams.keys()].some(key=>/token|credential|signature|authorization|accesskey|secret|^(?:x-orig-)?(?:sign|authkey)$|^auth_key$/i.test(key)))
+      ![...url.searchParams.keys()].some(privateMediaParameter))
       return url.href
   }catch{/* An error message is not an image address. */}
   throw Error('平台没有返回可用的图片地址')
@@ -157,23 +156,24 @@ function pictureLabel(image,cover){
   return parts.join('和')
 }
 
-async function prepare(message,site,{owner,request,identity,transferImages,convert},report){
+function planPictures(message,site){
+  const {platform,images=[],html='',markdown,cover}=message
+  const rich=platform==='modelscope'
+  const content=rich?html:markdown
+  if(typeof content!=='string'||!content.trim())throw Error(site.name+'正文为空')
+  // Studio sends HTML alone for rich-text jobs. When both formats are
+  // present compare the ordered inline images, not all marker-like strings.
+  const render=articlePicturePlan(site.name,{html,markdown:rich&&markdown===''?undefined:markdown,images,cover})
+  for(const {marker:key,source} of images){
+    if(!marker.test(key)||platform==='cnblogs'&&!render.inBody(key))throw Error(site.name+'稿件图片位置异常')
+    if(typeof source!=='string'||!source.trim())throw Error(site.name+'稿件图片缺少原图')
+  }
+  return render
+}
+
+async function prepare(message,site,{owner,request,identity,transferImages,convert,render},report){
   const {platform,taskId,images=[],html,cover}=message
   const rich=platform==='modelscope'
-  let content=rich?html:message.markdown
-  if(typeof content!=='string'||!content.trim())throw Error(site.name+'正文为空')
-  // Index the original once, including repeated picture positions. Do not
-  // upload anything if a marker in this snapshot has lost its source.
-  const references=new Set(content.match(bodyMarker))
-  const unique=new Set()
-  for(const {marker:key,source} of images){
-    if(typeof key!=='string'||!marker.test(key)||unique.has(key)||
-      (!references.delete(key)&&(key!==cover||platform==='cnblogs')))throw Error(site.name+'稿件图片位置异常')
-    if(typeof source!=='string'||!source.trim())throw Error(site.name+'稿件图片缺少原图')
-    unique.add(key)
-  }
-  if(cover&&!unique.has(cover))throw Error('稿件封面缺少原图')
-  if(references.size)throw Error(site.name+'正文图片缺少原图')
   const cache=await uploadCache(platform,taskId,owner,false,{deferWrites:true})
   // Never pin URLs returned while the user changes accounts to the old
   // owner. Bound the unconfirmed batch on long jobs and flush it on failure
@@ -237,12 +237,9 @@ async function prepare(message,site,{owner,request,identity,transferImages,conve
   // links, once, before substituting all their occurrences and the cover.
   const expired=({i})=>!mediaLinkReady(new URL(files.get(images[i].marker).url))
   for(const link of timed)if(expired(link))await upload(link.i,link)
-  if(rich)content=await convert(html,[...files.values()])
-  else if(files.size){
-    const embedded=new Map([...files].map(([key,file])=>[key,markdownImageAddress(file.url)]))
-    content=content.replace(bodyMarker,key=>embedded.get(key)??key)
-  }
-  if(!content||/linkgoasset[a-f0-9]{32}/.test(content))throw Error(site.name+'正文或图片未能完整转换')
+  const content=rich?await convert(html,[...files.values()]):
+    render(new Map([...files].map(([key,file])=>[key,file.url]))).markdown
+  if(!content)throw Error(site.name+'正文或图片未能完整转换')
   const coverUrl=platform==='cnblogs'?'':files.get(cover)?.url||''
   return {content,cover:coverUrl,cache,confirmOwner,linksExpired:()=>timed.some(expired)}
 }
@@ -296,6 +293,7 @@ export async function techDraft(message,report,checkpoint){
     if(!verifyOnly||!validDigestId(platform,receiptId)||!/^[a-f0-9]{64}$/.test(bodyDigest))
       throw pending(site.name,'缺少原稿校验记录')
   }else if(!checkpoint||message.repair)throw Error('请从原任务操作')
+  const render=verifyOnly?null:planPictures(message,site)
   report(30,'检查'+site.name+'登录状态')
   let committed=verifyOnly?{id:receiptId,digest:bodyDigest}:null
   let originalOwner
@@ -324,7 +322,7 @@ export async function techDraft(message,report,checkpoint){
       return owner
     })
     const convert=(html,files)=>execute(tab,modelscopeContent,[html,files])
-    const {content,cover,cache,confirmOwner,linksExpired}=await prepare(message,site,{owner,request,identity,transferImages,convert},report)
+    const {content,cover,cache,confirmOwner,linksExpired}=await prepare(message,site,{owner,request,identity,transferImages,convert,render},report)
     const digest=await fingerprint(platform,title,content,cover)
     if(!digest)throw Error('正文转换失败，请检查稿件内容')
     await confirmOwner()

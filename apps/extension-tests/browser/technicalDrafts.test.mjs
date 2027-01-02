@@ -50,18 +50,25 @@ function primeSite(log,opts){
       log.uploads.push(i)
       if(opts.fail&&i===(opts.long?9:1))return {json:{code:500,msg:'测试断线'}}
       const asset='/image-'+(opts.duplicate&&i===1?0:i)+'.png'+(opts.rotating?'?signature=s'+i:'')
-      return {json:{code:200,data:{url:asset,width:128+i,height:120},switch:opts.switched&&i===1}}
+      if(opts.conflict==='uploadNested'&&i===1)return {json:{code:200,data:{url:asset,error_code:'503'}}}
+      return {json:{code:200,data:{url:asset,width:128+i,height:120},switch:opts.switched&&i===1,
+        ...(opts.conflict==='upload'&&i===1?{statusCode:503}:{})}}
     }
     if(req.method==='POST'){
       assert.equal(path,endpoint)
       log.writes.push(JSON.parse(req.body))
-      return {json:{code:200,data:{contentId:primeId}}}
+      if(opts.conflict==='saveNested')return {json:{code:200,data:{contentId:primeId,errors:{draft:'uncertain'}}}}
+      return {json:{code:200,data:{contentId:primeId},...(opts.conflict==='save'?{ok:false}:{})}}
     }
     assert.equal(req.method,'GET')
     assert.equal(path,endpoint+'/'+primeId)
     log.reads.push(primeId)
     const saved=log.writes[0]
     const post={...saved,contentId:primeId}
+    if(opts.readError)post.ok=false
+    if(opts.shiftCell)post.body=post.body.replace('首图</td><td>','</td><td>首图')
+    if(opts.emptyLink)post.body=post.body.replace('参考资料</a>','</a>参考资料')
+    if(opts.hiddenRow)post.body=post.body.replace('<tr>','<tr hidden>')
     if(opts.swap)post.body=post.body.replace(/image-([12])\.png/g,(_,i)=>'image-'+(3-Number(i))+'.png')
     if(opts.changeCover)post.coverUrl='/image-2.png'
     if(opts.published)Object.assign(post,{publishStatus:'published',auditStatus:'draft'})
@@ -97,6 +104,10 @@ function oscSite(log,opts){
     if(path.endsWith('/user/myDetails')){
       assert.equal(req.method,'GET')
       log.sessions=(log.sessions||0)+1
+      if(opts.accountConflict&&log.sessions===1)
+        return {headers:cors,json:{success:true,result:{userId:'456'},statusCode:opts.accountConflict}}
+      if(opts.nestedAccount&&log.sessions===1)return respond({userId:'456',error_code:'503'})
+      if(opts.lateSwitch&&log.reads.length&&++opts.readChecks>=2)return respond({userId:'456'})
       if(opts.busy&&log.sessions===1)return {headers:cors,status:503}
       if(opts.partialAccount&&log.sessions===1)return respond({userId:'456'},{status:206})
       if(opts.accountCode&&log.sessions===2)return {headers:cors,json:{success:false,code:opts.accountCode}}
@@ -108,6 +119,8 @@ function oscSite(log,opts){
       assert.equal(req.method,'POST')
       const i=uploadNumber(req)
       log.uploads.push(i)
+      if(opts.imageConflict&&i===1)return respond({url:'/image-1.png',ok:false})
+      if(opts.nestedImage&&i===1)return respond({url:'/image-1.png',errors:{file:'not saved'}})
       if(opts.fail&&i===(opts.long?9:1))return {headers:cors,status:503}
       return respond({url:'/image-'+(opts.duplicate&&i===1?0:i)+'.png'})
     }
@@ -116,6 +129,8 @@ function oscSite(log,opts){
     const draft=JSON.parse(req.body)
     assert.equal(draft.user,123)
     log.writes.push(draft)
+    if(opts.saveConflict)return {headers:cors,json:{success:true,errCode:503,result:{id:oscId}}}
+    if(opts.nestedSave)return respond({id:oscId,error:{message:'not confirmed'}})
     if(opts.partial)return respond({id:oscId},{status:206})
     if(opts.envelope)return respond(null,{json:{success:'false',result:{id:oscId}}})
     if(opts.numeric)return respond(null,{text:'{"success":true,"result":{"id":'+oscId+'}}'})
@@ -148,14 +163,22 @@ function ctoSite(log,opts){
     const path=req.url.pathname
     if(req.method==='GET'&&path==='/')return {type:'text/html',text:'<main>51CTO</main>'}
     assert.equal(req.method,'POST',path)
-    if(path==='/getUploadSign')return {json:{code:0,data:{sign:'local'}}}
+    if(path==='/getUploadSign')return {json:{code:0,data:{sign:'local'},...(opts.invalidSign?{errorCode:429}:{})}}
     if(path==='/getUploadConfig'){
       const n=config++
       const key='images/image-'+(opts.repeatKey&&n===1?0:n)+'.png'
-      return {json:{code:0,data:{url:ctoOrigin+'/put/'+n,fields:{key,policy:'local','x-amz-signature':'test'}}}}
+      return {json:{code:0,...(opts.invalidConfig?{statusCode:503}:{}),
+        data:{url:ctoOrigin+'/put/'+n,fields:{key,policy:'local','x-amz-signature':'test'},
+          ...(opts.staleConfig?{errors:{file:'temporary'}}:{})}}}
     }
     if(path.startsWith('/put/')){
-      log.uploads.push(uploadNumber(req))
+      const index=uploadNumber(req)
+      log.uploads.push(index)
+      if(opts.storagePage&&index===1)return {type:'text/html',text:'<html><form>登录</form></html>'}
+      if(opts.storageError&&index===1)return {type:'text/plain',text:'{"errors":{"file":"temporary"}}'}
+      if(opts.storageKey&&index===1)return {type:'application/xml',text:'<PostResponse><Key>images/image-0.png</Key></PostResponse>'}
+      if(opts.xml)return {type:'application/xml',status:201,text:'<PostResponse xmlns="urn:test"><Key>images/image-'+index+'.png</Key></PostResponse>'}
+      if(opts.invalidStorage&&path.endsWith('/1'))return {json:{success:false}}
       if(opts.fail&&path.endsWith(opts.long?'/9':'/1'))return {status:503}
       return {status:204}
     }
@@ -163,6 +186,9 @@ function ctoSite(log,opts){
     log.writes.push(Object.fromEntries(new URLSearchParams(req.body.toString())))
     if(opts.partial)return {status:206,json:{status:1,data:{did:ctoId}}}
     if(opts.conflict)return {json:{status:1,success:false,data:{did:ctoId}}}
+    if(opts.staleId)return {json:{status:1,data:{did:ctoId,errorCode:503}}}
+    if(opts.errorMap)return {json:{status:1,data:{did:ctoId,errors:{save:'temporary'}}}}
+    if(opts.xml)return {json:{status:1,data:{did:ctoId,errors:[]},error:{}}}
     if(opts.numeric)return {text:'{"status":1,"data":{"did":'+ctoId+'}}'}
     if(opts.missingId)return {json:{status:1,data:{}}}
     if(opts.lost)return {partial:true}
@@ -265,7 +291,8 @@ for(const platform of ['primebot','oschina']){
     assert.equal(log.uploads.filter(i=>i===1).length,2)
   })
 }
-for(const issue of ['swap','changeCover','move','stub','published'])test('primebot / original draft is rechecked after '+issue+' without another upload',async t=>{
+for(const issue of ['swap','changeCover','move','stub','published','readError','shiftCell','emptyLink','hiddenRow'])
+test('primebot / original draft is rechecked after '+issue+' without another upload',async t=>{
   const opts={[issue]:true}
   const {client,log,post}=await setup(t,'primebot',opts)
   const first=await client.deliver(post)
@@ -281,6 +308,26 @@ for(const issue of ['swap','changeCover','move','stub','published'])test('primeb
   assert.deepEqual(log.uploads,[0,1,2])
   assert.deepEqual(log.reads,[primeId,primeId,primeId])
 })
+for(const conflict of ['upload','save','uploadNested','saveNested'])
+test('primebot / a conflicting '+conflict+' response cannot identify a file or draft',async t=>{
+  const opts={conflict}
+  const {client,log,post}=await setup(t,'primebot',opts)
+  const first=await client.deliver(post)
+  assert.deepEqual(log.reads,[])
+  if(conflict.startsWith('save')){
+    assert.match(first.error||'',/核对平台草稿箱/)
+    assert.equal(log.writes.length,1)
+    assert.deepEqual(log.uploads,[0,1,2])
+  }else{
+    assert.match(first.error||'',/暂不可用/)
+    assert.deepEqual(log.writes,[])
+    assert.deepEqual(log.uploads,[0,1])
+    opts.conflict=''
+    assert.equal((await client.deliver(post)).url,primeOrigin+submitted+'&edit='+primeId)
+    assert.deepEqual(log.uploads,[0,1,1,2])
+  }
+})
+
 test('primebot / account arrives after the submission page initializes',async t=>{
   const {client,log,post}=await setup(t,'primebot',{cold:true})
   const result=await client.deliver(post)
@@ -297,6 +344,79 @@ test('primebot / changing a signature must neither alias two images nor reject a
   assert.equal(result.url,primeOrigin+submitted+'&edit='+primeId,JSON.stringify(result))
   checkSaved(log,'primebot')
 })
+for(const platform of ['oschina','51cto','primebot'])test(platform+' / bind real image slots before uploads and leave unrelated text untouched',async t=>{
+  const {client,log,post}=await setup(t,platform)
+  const [a,b,c]=post.images
+  const before=client.visits.slice()
+  const reject=async patch=>{
+    const result=await client.deliver({...post,...patch})
+    assert.match(result.error||'',/图片|配图/,JSON.stringify(result))
+    assert.deepEqual(client.visits,before)
+    assert.deepEqual(log.uploads,[])
+    assert.equal(log.writes.length,0)
+  }
+  await reject({attempt:'missing',images:[a,b]})
+  await reject({attempt:'swapped',html:post.html.replace(a.marker,b.marker)})
+  await reject({attempt:'repeated',images:[a,b,c,b]})
+  const intro='正文 '+a.marker+' [链接]('+b.marker+')\n\n'
+  const lead='<p>正文 '+a.marker+' <a href="'+b.marker+'">链接</a></p>'
+  const result=await client.deliver({...post,attempt:'fixed',html:lead+post.html,markdown:platform==='primebot'?'':intro+post.markdown})
+  assert.ok(result.url,JSON.stringify(result))
+  assert.equal(log.writes.length,1)
+  assert.deepEqual(log.uploads,[0,1,2])
+  const body=log.writes[0].content??log.writes[0].body
+  assert.ok(body.startsWith(platform==='primebot'?lead:intro))
+  assert.deepEqual([...body.matchAll(/image-(\d+)\.png/g)].map(m=>Number(m[1])),order)
+})
+
+for(const accountConflict of [429,503])test('oschina / ignore conflicting identity in a '+accountConflict+' envelope',async t=>{
+  const {client,log,post}=await setup(t,'oschina',{accountConflict})
+  const result=await client.deliver(post)
+  if(accountConflict===429){
+    assert.match(result.error||'',/限制请求/)
+    assert.equal(log.sessions,1)
+    assert.deepEqual(log.uploads,[])
+    assert.equal(log.writes.length,0)
+  }else{
+    assert.ok(result.url,JSON.stringify(result))
+    checkSaved(log,'oschina')
+    assert.deepEqual(log.uploads,[0,1,2])
+  }
+})
+
+for(const issue of ['imageConflict','nestedImage'])
+test('oschina / conflicting upload URL is not cached during a restart '+issue,async t=>{
+  const opts={[issue]:true}
+  const {client,log,post}=await setup(t,'oschina',opts)
+  const result=await client.deliver(post)
+  assert.match(result.error||'',/第 2\/3 张图片上传失败/)
+  assert.deepEqual(log.uploads,[0,1])
+  assert.equal(log.writes.length,0)
+  opts[issue]=false
+  await client.restart()
+  const fixed=await client.deliver({...post,attempt:'retry'})
+  assert.ok(fixed.url,JSON.stringify(fixed))
+  assert.deepEqual(log.uploads,[0,1,1,2])
+  checkSaved(log,'oschina')
+})
+
+test('oschina / late account switch during readback never confirms or recreates a draft',async t=>{
+  const opts={lateSwitch:true,readChecks:0}
+  const {client,log,post}=await setup(t,'oschina',opts)
+  const sent=await client.deliver(post)
+  assert.match(sent.error||'',/账号已切换/,JSON.stringify(sent))
+  assert.equal(opts.readChecks,2)
+  await client.restart()
+  const verify=()=>client.deliver({...post,verifyOnly:true,images:[]})
+  assert.match((await verify()).error||'',/账号已切换/)
+  opts.lateSwitch=false
+  const result=await verify()
+  assert.equal(result.url,oscOrigin+'/u/123/blog/ai-write/draft/'+oscId,JSON.stringify(result))
+  assert.deepEqual(log.reads,[oscId,oscId,oscId])
+  assert.deepEqual(log.uploads,[0,1,2])
+  checkSaved(log,'oschina')
+})
+
 test('oschina / a virtualized CodeMirror 6 shows only the top of a complete draft',async t=>{
   const {client,log,post}=await setup(t,'oschina',{virtual:true})
   const message={...post,markdown:post.markdown.replace('结束段落','行内容\n'.repeat(480)+'结束段落')}
@@ -308,7 +428,7 @@ test('oschina / a virtualized CodeMirror 6 shows only the top of a complete draf
   assert.deepEqual(log.uploads,[0,1,2])
   checkSaved(log,'oschina')
 })
-for(const opts of [{busy:true},{partialAccount:true},{accountCode:'503'}])
+for(const opts of [{busy:true},{partialAccount:true},{accountCode:'503'},{nestedAccount:true}])
 test('oschina / one interrupted account read recovers without replaying a write '+JSON.stringify(opts),async t=>{
   const {client,log,post}=await setup(t,'oschina',opts)
   const result=await client.deliver(post)
@@ -350,6 +470,29 @@ test('oschina / an account query with a cooldown is never retried automatically'
   assert.equal(log.sessions,1)
   assert.equal(log.uploads.length,0)
   assert.equal(log.writes.length,0)
+})
+test('51cto / XML receipts match all stored keys before a single save',async t=>{
+  const {client,log,post}=await setup(t,'51cto',{xml:true})
+  const result=await client.deliver(post)
+  assert.equal(result.url,ctoAddress,JSON.stringify(result))
+  assert.deepEqual(log.uploads,[0,1,2])
+  checkSaved(log,'51cto')
+})
+for(const issue of ['invalidSign','invalidConfig','staleConfig','invalidStorage','storagePage','storageError','storageKey'])
+test('51cto / '+issue+' blocks a false upload and retries on the same author',async t=>{
+  const opts={[issue]:true}
+  const uploaded=issue==='invalidStorage'||issue.startsWith('storage')
+  const {client,log,post}=await setup(t,'51cto',opts)
+  const result=await client.deliver(post)
+  assert.match(result.error||'',/上传失败/,JSON.stringify(result))
+  assert.equal(log.writes.length,0)
+  assert.deepEqual(log.uploads,uploaded?[0,1]:[])
+  opts[issue]=false
+  await client.restart()
+  const retry=await client.deliver({...post,attempt:'retry'})
+  assert.equal(retry.url,ctoAddress,JSON.stringify(retry))
+  assert.deepEqual(log.uploads,uploaded?[0,1,1,2]:[0,1,2])
+  checkSaved(log,'51cto')
 })
 for(const issue of ['repeatKey','switchOnSecond','fail'])test('51cto / '+issue+' stops the upload before a save',async t=>{
   const opts={[issue]:true}
@@ -395,7 +538,7 @@ test('51cto / closing a reused connection before HTTP headers never starts a sec
   assert.equal(log.writes.length,count)
   assert.deepEqual(log.uploads,[0,1,2])
 })
-for(const issue of ['partial','conflict','numeric','lost'])test('51cto / '+issue+' receipt with a 64-bit draft number',async t=>{
+for(const issue of ['partial','conflict','staleId','errorMap','numeric','lost'])test('51cto / '+issue+' receipt with a 64-bit draft number',async t=>{
   const opts={[issue]:true,ambiguous:issue==='lost'}
   const {client,log,post}=await setup(t,'51cto',opts)
   const result=await client.deliver(post)
@@ -422,7 +565,7 @@ for(const issue of ['partial','conflict','numeric','lost'])test('51cto / '+issue
     assert.deepEqual(log.uploads,[0,1,2])
   }
 })
-for(const issue of ['partial','envelope','numeric'])test('oschina / save with '+issue+' result',async t=>{
+for(const issue of ['partial','envelope','numeric','saveConflict','nestedSave'])test('oschina / save with '+issue+' result',async t=>{
   const {client,log,post}=await setup(t,'oschina',{[issue]:true})
   const result=await client.deliver(post)
   checkSaved(log,'oschina')
@@ -430,6 +573,7 @@ for(const issue of ['partial','envelope','numeric'])test('oschina / save with '+
   else{
     assert.match(result.error||'',/核对草稿箱/,JSON.stringify(result))
     assert.equal(log.reads.length,0)
+    if(issue==='saveConflict'||issue==='nestedSave')await client.restart()
     await client.deliver(post)
     assert.equal(log.writes.length,1)
   }

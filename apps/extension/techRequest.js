@@ -24,12 +24,20 @@ export async function techRequest(site,action,payload){
   const fail=(status=0,retryAfter=false)=>{throw {status,retryAfter}}
   const field=(name,value)=>value&&decodeURIComponent(value.match(new RegExp('(?:^|;\\s*)'+name+'=([^;]+)'))?.[1]||'')
   let deferred=false
+  function failed(data){
+    const no=value=>value===false||value===0||typeof value==='string'&&/^(?:false|0)$/i.test(value)
+    const problem=field=>field&&field!=='0'&&(typeof field!=='object'||Object.keys(field).length)
+    return !data||typeof data!=='object'||Array.isArray(data)||
+      [data.ok,data.success,data.Success].some(no)||[data.error,data.Error,data.errors,data.Errors].some(problem)||
+      [data.error_code,data.errorCode,data.errno,data.err_no].some(value=>value!=null&&value!==0&&value!=='0')||
+      [data.status_code,data.statusCode].some(value=>/^[45]\d\d$/.test(String(value)))
+  }
   async function check(response){
     const wait=!!response.headers?.has?.('retry-after')
     const partial=response.status===206||response.headers?.has?.('content-range')
     // Even a gateway that returns HTML as a 2xx may ask us to wait. Keep
     // a real save ID if present, but do not poll it during the cooldown.
-    if(!response.ok||partial||wait&&action!=='save'){
+    if(response.redirected||!response.ok||partial||wait&&action!=='save'){
       await response.body?.cancel().catch(()=>{})
       fail(response.status,wait)
     }
@@ -65,7 +73,9 @@ export async function techRequest(site,action,payload){
     // Some endpoints signal a cooldown or a login wall inside HTTP 200.
     // Inspect only the envelope. Titles, summaries and article bodies can
     // legitimately discuss these same errors and must never affect the check.
-    const codes=[result.Code,result.errorCode,result.code,result.statusCode].map(String)
+    const rows=[result,result.Data,result.data,result.result].filter(row=>row&&typeof row==='object'&&!Array.isArray(row))
+    const codes=[result.Code,result.code,...rows.flatMap(row=>[row.errorCode,row.error_code,row.statusCode,row.status_code,row.err_no,row.errno])]
+      .map(value=>String(value).trim())
     const hints=[result.Message,result.errorMsg,result.message,result.msg]
       .filter(v=>typeof v==='string'&&!/^https?:\/\//i.test(v)).map(v=>v.trim()).join(' ')
     if(codes.includes('429')||/请求过于频繁|操作频繁|too many requests/i.test(hints))fail(429)
@@ -78,6 +88,7 @@ export async function techRequest(site,action,payload){
     if(login)fail(401)
     const error=codes.find(c=>/^[45]\d\d$/.test(c))
     if(error)fail(action==='save'?0:Number(error),!!response.headers?.has?.('retry-after'))
+    if(!rows.length||rows.some(failed))fail()
     if(model){
       if(result.Code!==200||result.Success!==true||!result.Data)fail()
       return result.Data
@@ -86,7 +97,6 @@ export async function techRequest(site,action,payload){
       if(result.errorCode!==0||result.result==null)fail()
       return result.result
     }
-    if(result.success===false||result.error||result.errors?.length)fail()
     return result
   }
   async function image(){
@@ -131,6 +141,24 @@ export async function techRequest(site,action,payload){
       const response=await fetch(put.href,{method:'PUT',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
         headers:{'Content-Type':'application/octet-stream','x-oss-meta-author':'aliy'},body:file,signal:AbortSignal.timeout(45000)})
       await check(response)
+      // OSS normally returns an empty acknowledgement. A proxy can send
+      // a login page or a structured error with an otherwise successful
+      // status. Never resolve and cache that object as a finished upload.
+      if(response.status!==204){
+        if(/html/i.test(response.headers?.get?.('content-type')))fail()
+        const text=(await response.text()).trim()
+        if(text&&!/^(?:ok|success)$/i.test(text)){
+          if(!text.startsWith('{'))fail()
+          const receipt=JSON.parse(text)
+          for(const row of [receipt,receipt.data,receipt.Data,receipt.result]){
+            if(row==null)continue
+            if(failed(row)||[row.code,row.Code,row.statusCode,row.status_code]
+              .some(value=>value!=null&&!/^(?:0+|200|201|204)$/.test(String(value)))||
+              /^(?:[45]\d\d|failed?|error|denied)$/i.test(row.status)||
+              [row.Message,row.message,row.msg].some(value=>/拒绝|失败|登录|denied|forbidden|failed|unauthorized/i.test(value)))fail()
+          }
+        }
+      }
       const link=await api('/api/v1/rm/downloadUrl',{Type,FileUrl:put.origin+put.pathname})
       const url=link.DownloadUrl?.split('?')[0]
       return {url,width,height,objectDigest}
@@ -191,6 +219,7 @@ export async function techRequest(site,action,payload){
       const matches=Array.isArray(records)&&records.filter(row=>String(row?.Id)===id)
       if(!matches||matches.length!==1)return {invalid:true}
       const item=matches[0]
+      if(failed(item))fail()
       const state=draftState(item,id)
       if(state)return state
       if(!item.ContentDraft)return {invalid:true}

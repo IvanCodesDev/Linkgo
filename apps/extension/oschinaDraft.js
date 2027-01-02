@@ -1,6 +1,6 @@
 import {checkExcerpt} from './draftExcerpt.js'
 import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
-import {imageData,insertMarkdownImage} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 import {checkedArticleUploads,uploadCache,verifyDraftAccount} from './uploadCache.js'
 
 const home='https://my.oschina.net/'
@@ -13,7 +13,9 @@ const editUrl=({user,id})=>home+'u/'+user+'/blog/ai-write/draft/'+id
 // Runs on the author's own site, using its first-party session. The only
 // write routes here upload an attachment or save a private blog draft.
 export async function oscRequest(action,payload){
-  if(location.origin!=='https://my.oschina.net')return {wrongPage:true}
+  const onTarget=()=>location.origin==='https://my.oschina.net'&&
+    (!payload?.path||location.pathname.replace(/\/$/,'')===payload.path)
+  if(!onTarget())return {wrongPage:true}
   const api='https://apiv1.oschina.net/oschinapi/'
   const options={credentials:'include',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(35000)}
   let path
@@ -22,7 +24,16 @@ export async function oscRequest(action,payload){
     path='ai/creation/project/uploadDetail'
     const type=payload.data.match(/^data:(image\/(?:png|jpeg|gif|webp));base64,/i)?.[1]
     if(!type)return {invalid:true}
-    const file=new Blob([Uint8Array.from(atob(payload.data.split(',')[1]),c=>c.charCodeAt(0))],{type})
+    const encoded=payload.data.slice(payload.data.indexOf(',')+1)
+    let bytes
+    if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
+    else{
+      const raw=atob(encoded)
+      bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+    }
+    if(!bytes.length)return {invalid:true}
+    const file=new Blob([bytes],{type})
     options.method='POST'
     options.body=new FormData()
     options.body.append('file',file,'linkgo-'+payload.index+'.'+file.type.split('/')[1])
@@ -34,6 +45,7 @@ export async function oscRequest(action,payload){
       ...(payload.excerpt?{summary:payload.excerpt}:{}),catalog:0,originUrl:'',privacy:true,disableComment:false})
   }else return {wrongPage:true}
   const response=await fetch(api+path,options)
+  if(response.redirected)return {invalid:true}
   const partial=response.status===206||response.headers.has('content-range')
   if(!response.ok||partial||response.headers.has('retry-after'))
     return {status:response.status,cooldown:response.status===429||response.headers.has('retry-after'),partial}
@@ -43,19 +55,31 @@ export async function oscRequest(action,payload){
       return context?.source
     return value
   })
-  const value=json.result
-  if(json.success!==true||!value||json.code!=null&&![0,200,'0','200'].includes(json.code)){
+  if(!onTarget())return {wrongPage:true}
+  const value=json?.result
+  // A cached identity or upload URL can accompany a failed request. Only
+  // use service fields, not a profile's own status or public author code.
+  const rows=[json,value].filter(item=>item&&typeof item==='object')
+  const status=rows.flatMap(row=>[row.statusCode,row.status_code])
+  const errors=rows.flatMap(row=>[row.errCode,row.errcode,row.err_code,row.errorCode,row.error_code,row.errno,row.err_no])
+  const codes=[json?.code,json?.Code,...status,...errors]
+  if(codes.some(code=>code===429||code==='429'))return {status:429,cooldown:true}
+  const transient=codes.find(code=>(typeof code==='number'||typeof code==='string')&&/^(?:408|500|502|503|504)$/.test(code))
+  if(transient!=null)return {status:Number(transient)}
+  if(status.some(code=>code!=null&&![0,'0',200,'200',201,'201'].includes(code))||
+    errors.some(code=>code!=null&&code!==0&&code!=='0'))return {invalid:true}
+  if(!json||typeof json!=='object')return {invalid:true}
+  if(json.success!==true||!value||[json.code,json.Code].some(code=>code!=null&&![0,200,'0','200'].includes(code))){
     if(json.success===false&&!value){
       const loggedOut=/未登录|请登录|尚未登录|登录过期|登录失效/.test(json.message||'')||[401,'401'].includes(json.code)
       if(loggedOut||[403,'403'].includes(json.code))return {status:loggedOut?401:403}
-      // The account endpoint can report a transient error inside HTTP 200.
-      // Only accept explicit codes from a failed, empty envelope.
-      if(action==='account'&&(typeof json.code==='number'||typeof json.code==='string')&&
-        /^(?:408|429|500|502|503|504)$/.test(json.code))
-        return {status:Number(json.code),cooldown:Number(json.code)===429}
     }
     return {invalid:true}
   }
+  const negative=[false,0,'0','false']
+  const problem=field=>field&&field!=='0'&&(typeof field!=='object'||Object.keys(field).length)
+  if(rows.some(row=>negative.includes(row.ok)||negative.includes(row.success)||
+    problem(row.error)||problem(row.errors)))return {invalid:true}
   if(action==='image')return {src:typeof value==='string'?value:value.url}
   const id=action==='account'?value.userId:value.id
   if((Number.isSafeInteger(id)||typeof id==='string')&&/^[1-9]\d{0,19}$/.test(id))return {id:String(id)}
@@ -161,11 +185,19 @@ async function request(tab,action,payload=null){
 async function verify(receipt,title,report,excerpt,taskId){
   if(!valid(receipt.user)||!valid(receipt.id)||!/^[0-9a-f]{64}$/.test(receipt.expected))throw new Error(pending)
   const url=editUrl(receipt)
+  const path=new URL(url).pathname
+  // Old receipts retain the author even when the separate binding has
+  // expired. Check both sources, then recheck the same page after hydration.
+  await verifyDraftAccount('oschina',taskId,async()=>receipt.user)
+  const sameAuthor=async tab=>{
+    const account=await request(tab,'account',{path})
+    if(account.id!==receipt.user)throw new Error('开源中国账号已切换，请切回原账号后核对')
+  }
   report(94,'重开开源中国草稿并核对 Markdown')
   const read=()=>withDraftTab(url,async tab=>{
     await ready(tab)
-    await verifyDraftAccount('oschina',taskId,async()=>(await request(tab,'account')).id)
-    const result=await onPage(tab,checkOscDraft,[new URL(url).pathname,title,receipt.expected]).catch(error=>{
+    await sameAuthor(tab)
+    const result=await onPage(tab,checkOscDraft,[path,title,receipt.expected]).catch(error=>{
       if(error.pageTimeout)throw error
       // Reopen only a read of this saved ID. A navigation during the
       // original upload or save must never cause another write.
@@ -175,7 +207,9 @@ async function verify(receipt,title,report,excerpt,taskId){
     })
     if(!result?.ok)throw Object.assign(new Error(pending+'。草稿编号 '+receipt.id+'，'+(result?.detail||'编辑器尚未载入')),
       {cold:result?.cold===true})
-    return {url,...await checkExcerpt(tab,url,title,excerpt)}
+    const summary=await checkExcerpt(tab,url,title,excerpt)
+    await sameAuthor(tab)
+    return {url,...summary}
   })
   try{return await read()}
   catch(error){
@@ -191,12 +225,16 @@ async function verify(receipt,title,report,excerpt,taskId){
 
 export async function oschinaDraft(article,report){
   const title=article.title.trim()
-  if(!title||!article.markdown?.trim())throw new Error('开源中国需要标题和正文')
+  if(!title)throw new Error('开源中国需要标题和正文')
   if(!/^[\w-]{1,80}$/.test(article.taskId))throw new Error('开源中国任务编号无效')
   const key='osc-draft:'+article.taskId
   const stored=(await chrome.storage.local.get(key))[key]
   if(stored?.id)return verify(stored,title,report,article.excerpt,article.taskId)
   if(article.verifyOnly||stored?.pending&&!article.confirmedNoDraft)throw new Error(pending)
+  if(!article.markdown?.trim())throw new Error('开源中国需要标题和正文')
+  const images=article.images??[]
+  const render=articlePicturePlan('开源中国',{html:article.html??'',markdown:article.markdown,images})
+  if(images.some(image=>!/^linkgoasset[\da-f]{32}$/.test(image.marker)))throw new Error('开源中国配图标识无效')
   report(33,'检查开源中国登录状态')
   const receipt=await withUploadTab(home,async(tab,transfers)=>{
     await ready(tab)
@@ -205,8 +243,7 @@ export async function oschinaDraft(article,report){
     const sameAccount=async()=>{
       if((await request(tab,'account')).id!==user)throw new Error('开源中国账号已切换，请确认后重试')
     }
-    let content=article.markdown
-    const images=article.images||[]
+    const links=new Map()
     const cache=await uploadCache('oschina',article.taskId,user)
     const upload=checkedArticleUploads(cache,'开源中国',images.length)
     const transfer=transfers(user,images.length,report,async next=>{
@@ -216,7 +253,6 @@ export async function oschinaDraft(article,report){
     })
     for(const [i,image] of images.entries()){
       const position=(i+1)+'/'+images.length
-      if(!/^linkgoasset[\da-f]{32}$/.test(image.marker)||!content.includes(image.marker))throw new Error('开源中国稿件缺少图片位置')
       report(38+Math.floor(44*i/images.length),'上传图片 '+position)
       try{
         const data=await imageData(image.source,{portable:true,maxBytes:5*1024*1024})
@@ -227,13 +263,13 @@ export async function oschinaDraft(article,report){
           if(typeof src!=='string'||!src||link.protocol!=='https:'||link.username||link.password||!src.startsWith('/')&&!/^https:\/\//i.test(src))throw new Error('图片地址无效')
           return {url:link.href}
         },'body',()=>report(38+Math.floor(44*i/images.length),'复用已上传图片 '+position))
-        content=insertMarkdownImage(content,image.marker,asset.url)
+        links.set(image.marker,asset.url)
       }catch(error){
         if(error.message===login||error.message.startsWith('开源中国第 '))throw error
         throw new Error('开源中国第 '+position+' 张图片上传失败。'+error.message)
       }
     }
-    if(/linkgoasset[\da-f]{32}/.test(content))throw new Error('开源中国正文中还有未上传的图片')
+    const content=render(links).markdown
     await sameAccount()
     const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(content.replace(/\r\n?/g,'\n').trim()))
     const expected=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('')

@@ -51,3 +51,22 @@ test('read-only verification rejects a different title without writing',async t=
 test('rejects an overlong title before opening the writer',async()=>{
   await assert.rejects(primebotDraft({title:'文'.repeat(81)},()=>{}),/80/)
 })
+
+for(const patch of [{statusCode:503},{errorCode:'429'},{ok:false},{success:'false'},{errors:['private diagnostic']}]){
+  test('Primebot ignores stale upload and draft fields when a response contradicts '+Object.keys(patch)[0],async t=>{
+    const paths=[]
+    page(t,async path=>{
+      paths.push(path)
+      return {code:200,...patch,data:{url:'/image.png',contentId:'abc'},msg:'private diagnostic'}
+    })
+    const image=await primebotEditor('upload',{marker:'one',data:'data:image/png;base64,YQ=='})
+    assert.equal(image.url,undefined)
+    assert.match(image.error,/启元/)
+    assert.doesNotMatch(image.error,/private diagnostic/)
+    const save=await primebotEditor('save',{title:'验收',html:'正文'})
+    assert.equal(save.id,undefined)
+    assert.match(save.error,/核对平台草稿箱/)
+    assert.doesNotMatch(save.error,/private diagnostic/)
+    assert.deepEqual(paths,['/api/member/learn/upload/image','/api/member/learn/contents'])
+  })
+}

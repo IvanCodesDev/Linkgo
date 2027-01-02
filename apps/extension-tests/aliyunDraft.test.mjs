@@ -142,13 +142,74 @@ test('Aliyun never treats partial responses, stale error envelopes or explicit v
   }
 })
 
+test('Aliyun ignores stale profiles, upload slots and save IDs supplied alongside gateway errors',async t=>{
+  let envelope,inner,uploads=0,saves=0
+  editor(t,async(url,options)=>{
+    if(options.method==='PUT'){uploads++;return new Response()}
+    if(url.pathname.endsWith('/putDraft'))saves++
+    return Response.json({success:true,code:200,...envelope,data:{
+      uccId:'author',aid:'9007199254740993',
+      ...inner,
+      uploadUrl:'https://upload.test/1',imageUrl:'https://cdn.test/1',
+      header:{'content-type':'image/png','x-oss-meta-author':'author'}
+    }})
+  })
+  const failures=[
+    [{statusCode:503},true],[{Code:'502',message:'未登录'},true],
+    [{errorCode:429,Code:502},false],[{errorMsg:'安全验证'},false],
+    [{errors:['gateway']},false],[{errors:{api:'gateway'}},false],
+    [{message:'请求已被拦截'},false],[{status_msg:'登录已过期'},false],
+    [{status_code:403},false],[{err_no:451},false],[{errno:123},false],
+    [{},false,{errors:{api:'stale'}}],[{},false,{ok:'false'}],[{},false,{success:0}],
+    [{},false,{error_code:429}],[{},true,{errorCode:503}],[{},false,{err_no:47}]
+  ]
+  for(const [patch,reconnect,nested] of failures){
+    envelope=patch
+    inner=nested
+    const session=await aliyunEditorRequest('session')
+    assert.ok(session.error)
+    assert.equal(Boolean(session.reconnect),reconnect)
+    if(patch.status_msg)assert.match(session.error,/请登录/)
+    else assert.doesNotMatch(session.error,/请登录/)
+    const media=await aliyunEditorRequest('image',{data:'data:image/png;base64,AA==',marker:'original'})
+    assert.ok(media.error)
+    assert.equal(Boolean(media.reconnect),reconnect)
+    const save=await aliyunEditorRequest('save',{title:'示例',markdown:'正文'})
+    assert.match(save.error,/草稿编号 9007199254740993.*核对平台草稿箱/)
+    assert.ok(!save.reconnect)
+  }
+  assert.equal(uploads,0)
+  assert.equal(saves,failures.length)
+})
+
+test('Aliyun checks both addresses before PUT and keeps temporary credentials out of public images',async t=>{
+  let patch,writes=0
+  editor(t,async(address,options)=>{
+    if(options.method==='PUT'){writes++;return new Response()}
+    return Response.json({success:true,data:{uploadUrl:'//oss.example/1?Signature=private',imageUrl:'/img/a.png',
+      header:{'content-type':'image/png','x-oss-meta-author':'test'},...patch}})
+  })
+  for(patch of [{imageUrl:{}},{uploadUrl:true},{imageUrl:'https://cdn.test/'},{imageUrl:'undefined'},
+    {imageUrl:'https://cdn.test/1?Signature=private'},{imageUrl:'https://cdn.test/1?X-Oss-Security-Token=private'},
+    {uploadUrl:'https://oss.test/#key'},{imageUrl:'https://cdn.test/1#?token=private'}]){
+    const result=await aliyunEditorRequest('image',{data:'data:image/png;base64,AA==',marker:'one'})
+    assert.ok(result.error,JSON.stringify(patch))
+    assert.doesNotMatch(JSON.stringify(result),/private/)
+  }
+  assert.equal(writes,0)
+  patch={}
+  assert.equal((await aliyunEditorRequest('image',{data:'data:image/png;base64,AA==',marker:'one'})).image,
+    'https://developer.aliyun.com/img/a.png')
+  assert.equal(writes,1)
+})
+
 test('Aliyun never returns upload credentials and distinguishes a media key from its signature',async t=>{
   const file='data:image/png;base64,AA=='
   const grants=[1,1,2],writes=[]
   const published='https://cdn.example/picture?id='
   t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
   editor(t,async(address,options)=>{
-    if(address===file)return new Response('test',{headers:{'content-type':'image/png'}})
+    if(address===file)throw TypeError('Cannot fetch a data URL in this editor')
     if(options.method==='PUT'){
       writes.push(new URL(address).searchParams.get('id'))
       return new Response()
@@ -239,13 +300,29 @@ for(const fault of ['navigation','missing reply','changed account','persistently
   })
 }
 
+test('Aliyun validates missing, extra and shifted files before opening the writer',async t=>{
+  let opened=0
+  globalThis.chrome={tabs:{create:async()=>{opened++;throw Error('unexpected writer')}}}
+  t.after(()=>{delete globalThis.chrome})
+  const a='linkgoasset'+'1'.repeat(32),b='linkgoasset'+'2'.repeat(32)
+  const images=[{marker:a},{marker:b}]
+  const job={title:'双图',images,markdown:'![]('+a+')\n![]('+b+')'}
+  for(const [patch,reason] of [
+    [{images:images.slice(0,1)},/第 2 张图片/],
+    [{images:[...images,images[0]]},/标识无效或重复/],
+    [{images:[...images,{marker:'extra'}]},/缺少图片位置/],
+    [{html:'<img src="'+b+'"><img src="'+a+'">'},/图片数量或顺序/]
+  ])await assert.rejects(aliyunDraft({...job,...patch},()=>{}),reason)
+  assert.equal(opened,0)
+})
+
 test('Aliyun preserves both repeated picture links in an aligned table without modifying code examples',async t=>{
   const entry='https://developer.aliyun.com/article/new'
   const image='https://example.org/set(a|b)/1.png?width=2&copy;=3'
   const embedded='https://example.org/set%28a%7Cb%29/1.png?width=2&amp;copy;=3'
   const table='| 地点 | 图片 | 数值 |\n| --- | --- | ---: |\n| 甲 | ![图](PHOTO) | 0 |\n| 乙 | ![图](PHOTO) | 1 |'
   const source='data:image/png;base64,AA=='
-  const code='\n\n~~~text\n原始地址 '+image+'\n~~~'
+  const code='\n\n[外部文档](PHOTO)\n\n~~~text\n原始地址 PHOTO '+image+'\n~~~'
   let uploaded=0,saved
   globalThis.FileReader=class{readAsDataURL(){this.result=source;this.onload()}}
   globalThis.chrome={

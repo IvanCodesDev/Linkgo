@@ -791,12 +791,33 @@ test('a CNBlogs template without a stable ID can only reuse matching pixels with
   assert.equal(state.uploads,2)
 })
 for(const platform of platforms){
+  test(platform+' — match both versions of each inline picture and leave literal markers as text',async t=>{
+    const {state}=simulate(t,platform)
+    const [a,b]=['a','b'].map(c=>'linkgoasset'+c.repeat(32))
+    const message={platform,taskId:crypto.randomUUID(),title,markdown:'![]('+a+')\n\n![]('+b+')',
+      html:'<p><img src="'+a+'"><img src="'+b+'"></p>',images:[{marker:a,source:png},{marker:b,source:gif}]}
+    const send=changes=>techDraft({...message,...changes},()=>{},async()=>{})
+    await assert.rejects(send({markdown:'![]('+b+')\n\n![]('+a+')'}),/顺序/)
+    await assert.rejects(send({html:'<p>'+a+'<img src="'+b+'"></p>',markdown:a+' ![]('+b+')'}),/图片位置/)
+    await assert.rejects(send({images:[...message.images,message.images[0]]}),/重复/)
+    assert.equal(state.uploads,0)
+    assert.equal(state.saves,0)
+    const lead='原文 '+a
+    const html='<p>'+lead+'</p><img src="'+a+'">'
+    const markdown=platform==='modelscope'?'':lead+'\n\n![]('+a+')'
+    assert.equal((await send({images:message.images.slice(0,1),html,markdown})).url,addresses[platform])
+    const body=state.form.postBody??state.form.ContentDraft??state.form.content
+    assert.ok(body.includes(lead))
+    assert.equal(body.split(a).length,2)
+    assert.equal(state.uploads,1)
+    assert.equal(state.saves,1)
+  })
   test(platform+' — missing attachment references are rejected before the first upload',async t=>{
     const {state}=simulate(t,platform)
     const [a,b]=['a','b'].map(c=>'linkgoasset'+c.repeat(32))
     const message={platform,taskId:crypto.randomUUID(),title,markdown:'![]('+a+')\n\n![]('+b+')',
       html:'<p><img src="'+a+'"><img src="'+b+'"></p>',images:[{marker:a,source:png}]}
-    await assert.rejects(techDraft(message,()=>{},async()=>{}),/缺少原图/)
+    await assert.rejects(techDraft(message,()=>{},async()=>{}),/第 2 张图片缺少唯一原图/)
     assert.equal(state.uploads,0)
     assert.equal(state.saves,0)
   })

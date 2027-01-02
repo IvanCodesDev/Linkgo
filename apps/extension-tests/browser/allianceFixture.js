@@ -24,7 +24,7 @@ const service={
     log({saved:params})
     localStorage.setItem('saved',JSON.stringify(params))
     if(options.reloadAfterSave)setTimeout(()=>location.reload(),80)
-    return response(()=>({code:0,result:{blogId:id}}))
+    return response(()=>({code:0,result:{blogId:id},...(options.saveConflict?{success:false}:{})}))
   },
   getBlogInfoByIDAuth({blogId}){
     log({checked:blogId})
@@ -70,7 +70,7 @@ const upload={
       }
       const fileDestUlr=imageHost+'/image-'+(options.repeated&&index===1?0:index)+'.png'
       log({uploaded:index})
-      return {body:{result:{resultCode:0,UploadFileRsp:{fileInfoList:[{fileDestUlr}]}}}}
+      return {status:options.uploadConflict?403:200,body:{result:{resultCode:0,UploadFileRsp:{fileInfoList:[{fileDestUlr}]}}}}
     })
   }
 }

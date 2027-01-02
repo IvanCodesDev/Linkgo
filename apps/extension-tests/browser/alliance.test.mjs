@@ -38,6 +38,41 @@ for(const [scenario,options] of [
     if(options.reloadOnSecond||options.reloadAfterSave)assert.ok(visits.length>=2)
   })
 }
+test('Huawei Developer / verify picture positions before opening a writer and preserve literal text',async t=>{
+  const {deliver,pictures,events,visits}=await writer(t,{})
+  const images=pictures.slice(0,3)
+  const before=visits.slice()
+  for(const patch of [
+    {attempt:'missing',images:images.slice(0,2)},
+    {attempt:'order',html:article.html.replace('picture-1','picture-0')},
+    {attempt:'extra',images:pictures.slice(0,4)},
+    {attempt:'duplicate',images:[...images,images[0]]}
+  ]){
+    const result=await deliver({...article,images,...patch})
+    assert.match(result.error||'',/图片|配图|封面/,JSON.stringify(result))
+    assert.deepEqual(visits,before)
+  }
+  const intro='picture-0 [链接](picture-2)\n\n'
+  const lead='<p>picture-0 <a href="picture-2">链接</a></p>'
+  const result=await deliver({...article,attempt:'fixed',images,markdown:intro+article.markdown,html:lead+article.html})
+  assert.equal(result.url,draft,JSON.stringify(result))
+  assert.deepEqual(events.filter(e=>'uploaded' in e).map(e=>e.uploaded),[0,1,2])
+  const saves=events.filter(e=>e.saved)
+  assert.equal(saves.length,1)
+  assert.ok(saves[0].saved.mdContent.startsWith(intro))
+  assert.ok(saves[0].saved.content.startsWith(lead))
+  assert.equal(saves[0].saved.pictureList.length,2)
+  assert.match(saves[0].saved.coverPic,/\/image-2\.png$/)
+})
+for(const mode of ['uploadConflict','saveConflict'])test('Huawei Developer / conflicting reply during '+mode,async t=>{
+  const {deliver,pictures,events}=await writer(t,{[mode]:true})
+  const result=await deliver({...article,images:pictures.slice(0,3)})
+  const saving=mode==='saveConflict'
+  assert.match(result.error||'',saving?/核对草稿箱/:/未确认图片上传/,JSON.stringify(result))
+  assert.deepEqual(events.filter(e=>'uploaded' in e).map(e=>e.uploaded),saving?[0,1,2]:[0])
+  assert.equal(events.filter(e=>e.saved).length,Number(saving))
+  assert.ok(!events.some(e=>e.checked))
+})
 test('Huawei Developer / distinct files sharing a repeated address never enter save',async t=>{
   const {deliver,pictures,events}=await writer(t,{repeated:true})
   const result=await deliver({...article,images:pictures.slice(0,3)})

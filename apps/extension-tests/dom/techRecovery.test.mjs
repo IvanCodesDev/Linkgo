@@ -728,6 +728,30 @@ for(const platform of platforms){
 }
 
 for(const platform of platforms){
+  test(platform+' — legacy upload ownership blocks readback under a different profile before the draft is requested',async t=>{
+    const {state,storage}=simulate(t,platform)
+    const {message,send,status}=imageMessage(platform)
+    state.saveResponse={status:202,headers:{'Retry-After':'15'}}
+    await send()
+    assert.equal((await status()).result.hasDraftId,true)
+    const suffix=platform+':'+message.taskId
+    const binding='linkgo:owner:v1:'+suffix
+    assert.ok(storage[binding])
+    storage['linkgo:uploads:v1:'+suffix]={owner:storage[binding],entries:{},startedAt:Date.now()-3600000}
+    delete storage[binding]
+    state.owner=202
+    await send({attempt:crypto.randomUUID(),verifyOnly:true})
+    assert.match((await status()).result.error,/账号已切换/)
+    assert.equal(state.reads,0)
+    assert.equal(storage[binding],undefined)
+    state.owner=101
+    await send({attempt:crypto.randomUUID(),verifyOnly:true})
+    assert.equal((await status()).result.url,addresses[platform])
+    assert.equal(state.reads,1)
+    assert.equal(state.saves,1)
+    assert.equal(state.uploads,1)
+  })
+
   test(platform+' — accepted save with Retry-After checkpoints its ID and waits for a read-only check',async t=>{
     const {state}=simulate(t,platform)
     const {send,status}=imageMessage(platform)
@@ -791,6 +815,56 @@ for(const platform of platforms){
       assert.ok(state.requests.slice(before).every(r=>r.method==='GET'))
     })
   }
+}
+
+for(const platform of platforms)for(const stage of ['image','save','read']){
+  test(platform+' — do not accept stale payloads with conflicting status during '+stage,async t=>{
+    const {state}=simulate(t,platform)
+    const {send,status}=imageMessage(platform)
+    const imageRoute={cnblogs:'/v2/images/cors-upload',modelscope:'/api/v1/rm/downloadUrl',aistudio:'/llm/storage/upload/image'}
+    const route=stage==='image'?imageRoute[platform]:stage==='save'?saveRoute[platform]:readRoute[platform]+ids[platform]
+    const conflict=stage==='image'?{success:'false'}:stage==='save'?{ok:false}:{errors:['private diagnostic']}
+    state.wire=(data,{pathname})=>JSON.stringify(pathname===route?{...data,...conflict}:data)
+    await send()
+    const issue=(await status()).result
+    assert.equal(issue.url,undefined)
+    assert.match(issue.error,stage==='image'?/图片上传失败/:/核对草稿箱/)
+    assert.doesNotMatch(issue.error,/private diagnostic/)
+    assert.equal(state.saves,Number(stage!=='image'))
+    assert.equal(state.uploads,1)
+    if(stage==='save'){
+      assert.equal(issue.hasDraftId,undefined)
+      await send({attempt:crypto.randomUUID()})
+      assert.equal(state.reads,0)
+    }else{
+      state.wire=undefined
+      await send({attempt:crypto.randomUUID(),verifyOnly:stage==='read'})
+      assert.equal((await status()).result.url,addresses[platform])
+      assert.equal(state.uploads,stage==='read'?1:2)
+    }
+    assert.equal(state.saves,1)
+  })
+}
+
+for(const [type,text] of [['application/xml','<Error><Code>Denied</Code></Error>'],['application/json','{"success":false}'],['text/html','<html>login</html>']]){
+  test('ModelScope refuses an unsuccessful 200 '+type+' object upload before requesting a download URL',async t=>{
+    const {state}=simulate(t,'modelscope')
+    const {send,status}=imageMessage('modelscope')
+    let uploads=0
+    state.intercept=({method})=>{
+      if(method!=='PUT')return
+      if(++uploads===1)return new Response(text,{headers:{'content-type':type}})
+      return new Response(null,{status:204})
+    }
+    await send()
+    assert.match((await status()).result.error||'',/图片上传失败/)
+    assert.equal(state.imageRead,undefined)
+    assert.equal(state.saves,0)
+    await send({attempt:crypto.randomUUID()})
+    assert.equal((await status()).result.url,addresses.modelscope)
+    assert.equal(uploads,2)
+    assert.equal(state.saves,1)
+  })
 }
 
 test('ModelScope looks up one unambiguous draft ID, ignoring unrelated or empty records',async t=>{

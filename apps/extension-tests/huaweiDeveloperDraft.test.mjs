@@ -21,7 +21,7 @@ function setup(t){
     assert.ok(url.startsWith(host))
     assert.equal(options.credentials,'omit')
     assert.equal(options.redirect,'error')
-    return new Response(url.includes('linkgo-1.')?'a':'b',{headers:{'content-type':'image/png'}})
+    return new Response(url.includes('linkgo-1.')?'a':'b',{status:state.status||200,headers:{'content-type':'image/png',...state.headers}})
   })
   const service={
     draftBlogDataAuth(params){
@@ -163,6 +163,76 @@ test('Alliance keeps the restored editor untouched and stores a separate cover, 
   assert.deepEqual(state.closed,[1])
 })
 
+test('Alliance binds the independent cover and only replaces the exact picture slots in both formats',async t=>{
+  const {send,state}=setup(t)
+  const [image,cover]=content.images
+  for(const patch of [
+    {images:[cover]},
+    {images:[image]},
+    {images:[image,cover,cover]},
+    {images:[image,cover,{...image,marker:'unused'}]},
+    {html:content.html.replace(image.marker,cover.marker)}
+  ])await assert.rejects(send({...content,...patch}),/图片|配图|封面/)
+  assert.deepEqual(state.tabs,[])
+  assert.deepEqual(state.uploads,[])
+  const intro='PHOTO [地址](COVER)\n\n'
+  const lead='<p>PHOTO <a href="COVER">地址</a></p>'
+  assert.deepEqual(await send({...content,markdown:intro+content.markdown,html:lead+content.html}),{url})
+  assert.equal(state.saves.length,1)
+  assert.equal(state.saves[0].mdContent,intro+content.markdown.replace('PHOTO','cid:pic_1'))
+  assert.equal(state.saves[0].content,lead+content.html.replace('PHOTO',host+'linkgo-1.png'))
+  assert.equal(state.saves[0].coverPic,host+'linkgo-2.jpeg')
+  assert.equal(state.uploads.length,2)
+})
+
+test('Alliance refuses a failed or ambiguous transfer even when the response includes a prior picture URL',async t=>{
+  const {send,state,upload}=setup(t)
+  const photo={fileDestUlr:host+'linkgo-1.png'}
+  const result={resultCode:0,UploadFileRsp:{fileInfoList:[photo]}}
+  for(const patch of [
+    {status:403},{ok:false},{status:206},{body:{success:false,result}},
+    {body:{code:429,result}},{body:{result:{...result,UploadFileRsp:{fileInfoList:[photo,photo]}}}}
+  ]){
+    upload.fileupload=()=>reply({body:{result},...patch})
+    await assert.rejects(send(),/未确认图片上传/)
+  }
+  assert.deepEqual(state.saves,[])
+})
+
+test('Alliance refuses stale IDs and data in a conflicting save or verification reply',async t=>{
+  const {editor,state,send}=setup(t)
+  const service=editor.forumHttpCallService
+  const save=service.draftBlogDataAuth
+  service.draftBlogDataAuth=()=>reply({code:0,success:false,result:{blogId:id}})
+  await assert.rejects(send(),/核对草稿箱/)
+  assert.equal(state.proof,undefined)
+  assert.deepEqual(state.reads,[])
+  service.draftBlogDataAuth=save
+  const read=service.getBlogInfoByIDAuth
+  service.getBlogInfoByIDAuth=data=>({subscribe(next){
+    return read(data).subscribe(value=>next({...value,statusCode:503}))
+  }})
+  await assert.rejects(send(),/核对草稿箱/)
+  assert.equal(state.proof[0],id)
+  service.getBlogInfoByIDAuth=read
+  assert.deepEqual(await send({title:content.title,excerpt:content.excerpt,verifyOnly:true,receiptId:id,bodyDigest:state.proof[2]}),{url})
+  assert.equal(state.saves.length,1)
+})
+
+test('Alliance requires a whole response for every downloaded photo even if partial bytes match',async t=>{
+  const {send,state}=setup(t)
+  state.status=206
+  await assert.rejects(send(),/尚未读回全部配图/)
+  const check={title:content.title,excerpt:content.excerpt,verifyOnly:true,receiptId:id,bodyDigest:state.proof[2]}
+  state.status=200
+  state.headers={'content-range':'bytes 0-0/3'}
+  await assert.rejects(send(check),/尚未读回全部配图/)
+  state.headers={}
+  assert.deepEqual(await send(check),{url})
+  assert.equal(state.saves.length,1)
+  assert.equal(state.uploads.length,2)
+})
+
 test('Alliance verifies photo and cover bytes across renewed URLs and never reuploads on recovery',async t=>{
   const {send,state}=setup(t)
   state.change=data=>({...data,uploadInfoList:data.uploadInfoList.map(p=>({...p,filePath:p.filePath+'?renew=1'})),coverPic:data.coverPic+'?renew=2'})
@@ -215,7 +285,7 @@ test('Alliance validates login and upload destination before submitting',async t
   await assert.rejects(send({...content,verifyOnly:true}),/校验记录/)
   await assert.rejects(send({...content,title:'文'.repeat(121)}),/标题/)
   await assert.rejects(send({...content,excerpt:'文'.repeat(201)}),/简介/)
-  await assert.rejects(send({...content,images:[],markdown:'文'.repeat(50001)}),/50000/)
+  await assert.rejects(send({title:'纯文字',html:'<p>正文</p>',images:[],markdown:'文'.repeat(50001)}),/50000/)
   assert.equal(state.saves.length,0)
 })
 

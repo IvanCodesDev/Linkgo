@@ -1,5 +1,5 @@
 import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 import {checkedArticleUploads,uploadCache} from './uploadCache.js'
 
 const origin='https://dev.primebot.com'
@@ -64,8 +64,20 @@ export async function primebotEditor(action, payload) {
       sameAccount()
       const result=await api(path,{...options,retry:0,timeout:45000})
       if(!writing)sameAccount()
-      if ([401,'401'].includes(result?.code)&&!result?.data?.contentId) throw new Error(login)
-      if (![200,'200'].includes(result?.code)||result.success===false||result.error) throw new Error('启元社区：'+String(result?.msg||'请求未成功').slice(0,120))
+      const rows=[result,result?.data].filter(row=>row&&typeof row==='object')
+      const errors=rows.flatMap(row=>[row.errorCode,row.error_code,row.errCode,row.errno,row.err_no])
+      const status=rows.flatMap(row=>[row.statusCode,row.status_code])
+      const codes=[result?.code,...errors,...status].map(String)
+      if(codes.includes('429'))throw Error('启元请求过于频繁，请稍后重试')
+      if(codes.some(code=>/^5\d\d$/.test(code)))throw Error('启元服务暂不可用，请稍后重试')
+      if(codes.includes('401')&&!result?.data?.contentId)throw Error(login)
+      const no=value=>value===false||value===0||typeof value==='string'&&/^(?:false|0)$/i.test(value)
+      const problem=field=>field&&field!=='0'&&(typeof field!=='object'||Object.keys(field).length)
+      if(![200,'200'].includes(result?.code)||
+        errors.some(code=>code!=null&&code!==0&&code!=='0')||
+        status.some(code=>code!=null&&![0,'0',200,'200',201,'201'].includes(code))||
+        rows.some(row=>no(row.ok)||no(row.success)||problem(row.error)||problem(row.errors)))
+        throw Error('启元社区未确认请求结果')
       return result
     }
     const collection='/api/member/learn/contents'
@@ -82,13 +94,24 @@ export async function primebotEditor(action, payload) {
       // highlighting spans. Check text, block structure, links and media in order.
       const shape=root=>{
         let offset=0
-        const list=[],walk=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT)
+        // Compare both ends of each block and link. Moving text between
+        // adjacent cells can preserve the concatenated text and tag order.
+        const list=[],open=[],walk=document.createTreeWalker(root,NodeFilter.SHOW_ELEMENT|NodeFilter.SHOW_TEXT)
+        const close=()=>{open.pop().entry[3]=offset}
         for(let el=walk.nextNode();el;el=walk.nextNode()){
+          while(open.length&&!open.at(-1).el.contains(el))close()
           if(el.nodeType===3){offset+=el.data.replace(/\r\n?/g,'\n').length;continue}
+          const style=el.style
+          if(el.hidden||style&&(style.display==='none'||['hidden','collapse'].includes(style.visibility)||
+            style.opacity==='0'||style.contentVisibility==='hidden'))throw Error('草稿含隐藏内容，请检查正文排版')
           if(!el.matches('h1,h2,h3,h4,h5,h6,p,ul,ol,li,pre,blockquote,table,tr,th,td,img,br,hr,a,strong,em'))continue
-          list.push([el.tagName,el.tagName==='A'?el.getAttribute('href'):el.tagName==='IMG'?el.getAttribute('alt')||'':'',
-            el.tagName==='IMG'||el.tagName==='A'?offset:null])
+          const attribute=el.tagName==='A'?el.getAttribute('href'):el.tagName==='IMG'?el.getAttribute('alt')||'':
+            el.matches('td,th')?[el.colSpan,el.rowSpan]:''
+          const entry=[el.tagName,attribute,offset]
+          list.push(entry)
+          open.push({el,entry})
         }
+        while(open.length)close()
         return list
       }
       const text=root=>root.textContent.replace(/\r\n?/g,'\n').trim()
@@ -113,8 +136,13 @@ export async function primebotEditor(action, payload) {
       const header=/^data:(image\/(?:jpeg|png|gif|webp));base64,/i.exec(payload.data)
       if (!header) throw new Error('启元图片格式无效')
       const encoded=payload.data.slice(header[0].length)
-      const bytes=typeof Uint8Array.fromBase64==='function'?Uint8Array.fromBase64(encoded):
-        Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0))
+      let bytes
+      if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
+      else{
+        const raw=atob(encoded)
+        bytes=new Uint8Array(raw.length)
+        for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      }
       const blob=new Blob([bytes],{type:header[1]})
       if (!blob.size) throw new Error('启元图片为空')
       if (payload.cover && blob.size>3*1024*1024) throw new Error('启元学堂的封面不能超过 3 MB')
@@ -158,6 +186,10 @@ export async function primebotEditor(action, payload) {
 export async function primebotDraft(message,report,checkpoint) {
   const title=message.title.trim()
   if (!title || Array.from(title).length>80) throw new Error('启元学堂标题需为 1 至 80 个字')
+  const images=message.verifyOnly?[]:message.images??[]
+  const render=message.verifyOnly?null:articlePicturePlan('启元',{
+    html:message.html,markdown:message.markdown===''?undefined:message.markdown,images,cover:message.cover
+  })
   let pinned,owner
   const work=async(tab,transfers)=>{
     async function run(action,payload=null) {
@@ -192,22 +224,20 @@ export async function primebotDraft(message,report,checkpoint) {
     if(owner&&owner!==ready.account)throw Error('启元账号已切换，请切回原账号后重试')
     owner=ready.account
     if(pinned)return check(pinned)
-    let html=message.html,cover
-    const images=message.verifyOnly?[]:message.images||[]
+    let cover
+    const links=new Map()
     const cache=await uploadCache('primebot',message.taskId,ready.account,message.verifyOnly)
     const upload=checkedArticleUploads(cache,'启元',images.length)
     const transfer=transfers(owner,images.length,report,async next=>(await connect(next)).account)
     for (const [i,{marker,source}] of images.entries()) {
       const isCover=marker===message.cover
-      if (!isCover && !html.includes(marker)) throw new Error('启元稿件缺少图片位置')
       report(40+Math.floor(48*i/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       const data=await imageData(source,{portable:true,maxBytes:isCover?3*1024*1024:undefined})
       const image=await upload(data,i+1,()=>transfer(i,()=>run('upload',{marker,data,cover:isCover,account:ready.account})),isCover?'cover':'body')
-      html=html.replaceAll('src="'+marker+'"',()=> 'src="'+image.url.replaceAll('&','&amp;').replaceAll('"','&quot;')+'"')
+      links.set(marker,image.url)
       if (isCover) cover=image
     }
-    if (!message.verifyOnly&&/linkgoasset[0-9a-f]{32}/.test(html))throw Error('启元稿件还有未上传的图片，请检查原图')
-    if (message.cover && !cover && !message.verifyOnly) throw new Error('启元未收到文章封面')
+    const html=message.verifyOnly?message.html:render(links).html
     if(!message.verifyOnly&&ready.account&&(await run('session')).account!==ready.account)throw new Error('启元账号已切换，请确认后重试')
     upload.assertFresh()
     report(92,message.verifyOnly?'核对启元学堂草稿':'保存启元学堂草稿')

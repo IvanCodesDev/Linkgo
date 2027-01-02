@@ -4,7 +4,9 @@ export function techAccount(platform,body){
   if(!body||typeof body!=='object')return {state:'unknown'}
   // A server may return a JSON error and a cached identity together.
   // Do not infer a signed-in account from that stale identity.
-  const codes=[body.Code,body.errorCode,body.code,body.statusCode,body.status_code,body.err_no,body.errno].map(value=>String(value).trim())
+  const rows=[body,body.Data,body.Data?.User,body.result,body.data].filter(row=>row&&typeof row==='object')
+  const codes=[body.Code,body.code,...rows.flatMap(row=>[row.errorCode,row.error_code,row.statusCode,row.status_code,row.err_no,row.errno])]
+    .map(value=>String(value).trim())
   if(codes.some(code=>['403','429','451'].includes(code)))return {state:'blocked'}
   // These APIs use a business code inside HTTP 200. A precise account
   // error is meaningful there, unlike a 5xx gateway or generic login hint.
@@ -16,14 +18,18 @@ export function techAccount(platform,body){
   if(codes.some(code=>/^5\d\d$/.test(code)))return {state:'unknown'}
   if(codes.includes('401')||codes.includes('10010101003')||[body.Message,body.errorMsg,body.message].some(value=>
     typeof value==='string'&&/^(?:用户不存在|未登录|请先登录|user not logged in|unauthorized)$/i.test(value)))return {state:'out'}
-  if(body.success===false||body.error||body.errors?.length||codes.some(code=>/^[45]\d\d$/.test(code)))return {state:'unknown'}
+  const problem=field=>field&&field!=='0'&&(typeof field!=='object'||Object.keys(field).length)
+  if(codes.some(code=>/^[45]\d\d$/.test(code))||rows.some(row=>
+    [row.ok,row.success,row.Success].some(value=>[false,0,'0','false'].includes(value))||
+    [row.error,row.errors,row.Error,row.Errors].some(problem)||
+    [row.errno,row.err_no,row.error_code,row.errorCode].some(value=>value!=null&&value!==0&&value!=='0')))return {state:'unknown'}
   let ids=[]
   if(platform==='modelscope'&&body.Code===200&&body.Success===true){
     const profile=body.Data?.User??body.Data
     ids=[profile?.Id,profile?.UserId,profile?.Name,profile?.UserName]
   }else if(platform==='aistudio'&&body.errorCode===0){
     ids=[body.result?.id,body.result?.userId,body.result?.userName]
-  }else if(platform==='cnblogs'&&(!body.errors||Array.isArray(body.errors)&&!body.errors.length)){
+  }else if(platform==='cnblogs'){
     // The new-post template may omit the author until the first save.
     ids=[body.blogId,body.blogApp,body.userId]
     if(!ids.some(valid)&&(body.postType===1||body.postType===2)&&
@@ -46,7 +52,7 @@ export async function readTechAccount(site){
     const res=await fetch(site.origin+site.account,{headers:{Accept:'application/json'},
       credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)})
     const wait=!!res.headers?.has?.('retry-after')
-    if(!res.ok||res.status===206||res.headers?.has?.('content-range')||wait){
+    if(res.redirected||!res.ok||res.status===206||res.headers?.has?.('content-range')||wait){
       await res.body?.cancel().catch(()=>{})
       return {failed:true,status:res.status,retryAfter:wait}
     }
@@ -58,7 +64,9 @@ export async function readTechAccount(site){
           (/^[1-9]\d{0,23}$/.test(context.source)?context.source:null):value):
       await res.json()
     const hint=[body.Message,body.message,body.errorMsg,body.msg].filter(v=>typeof v==='string').join(' ')
-    const codes=[body.Code,body.errorCode,body.code,body.statusCode,body.status_code,body.err_no,body.errno].map(value=>String(value).trim())
+    const rows=[body,body.Data,body.Data?.User,body.result,body.data].filter(row=>row&&typeof row==='object')
+    const codes=[body.Code,body.code,...rows.flatMap(row=>[row.errorCode,row.error_code,row.statusCode,row.status_code,row.err_no,row.errno])]
+      .map(value=>String(value).trim())
     if(codes.includes('429')||/请求过于频繁|操作频繁|too many requests/i.test(hint))return {failed:true,status:429}
     if(codes.includes('403')||codes.includes('451')||/访问受限|人机验证|安全验证|captcha|access denied/i.test(hint))
       return {failed:true,status:403}
@@ -79,7 +87,12 @@ export async function readTechAccount(site){
       return {failed:true,status:401}
     const error=codes.find(code=>/^[45]\d\d$/.test(code))
     if(error)return {failed:true,status:Number(error)}
-    if(body.success===false||body.error||body.errors?.length)return {invalid:true}
+    // Check before reducing the profile to ID fields. A stale ID must not
+    // survive the loss of an error marker on a nested user object.
+    const problem=field=>field&&field!=='0'&&(typeof field!=='object'||Object.keys(field).length)
+    if(rows.some(row=>[row.ok,row.success,row.Success].some(value=>[false,0,'0','false'].includes(value))||
+      [row.error,row.errors,row.Error,row.Errors].some(problem)||
+      [row.errno,row.err_no,row.error_code,row.errorCode].some(value=>value!=null&&value!==0&&value!=='0')))return {invalid:true}
     if(site.origin==='https://www.modelscope.cn'){
       const user=body.Data?.User??body.Data
       return {account:{Code:body.Code,Success:body.Success,

@@ -1,5 +1,5 @@
 import {draftScript,withUploadTab} from './draftTabs.js'
-import {imageData,markdownImageAddress} from './imageData.js'
+import {articlePicturePlan,imageData,markdownImageAddress} from './imageData.js'
 import {bindDraftAccount,imageDigest} from './uploadCache.js'
 import {draftLink,validDigestId} from './draftLinks.mjs'
 
@@ -110,6 +110,14 @@ export async function allianceEditor(action,payload){
       }catch{finish(null)}
     })
   }
+  // An HTTP failure or a failed service envelope can still contain a
+  // populated result. Never take that object as proof of a successful write.
+  function failed(reply){
+    const ok=value=>value==null||value===''||['number','string'].includes(typeof value)&&/^(?:0+|20[01])$/.test(value)
+    const no=value=>[false,'false',0,'0'].includes(value)
+    return !reply||no(reply.ok)||no(reply.success)||!ok(reply.code)||!ok(reply.statusCode)||!ok(reply.errorCode)||
+      (reply.error&&reply.error!=='0')||(Array.isArray(reply.errors)&&reply.errors.length>0)
+  }
   let submitted=false
   try{
     const {editor,upload,ambiguous}=editorContext()
@@ -140,8 +148,11 @@ export async function allianceEditor(action,payload){
       return {ready:true,account}
     }
     if(action==='image'){
-      if(!upload||!/^data:image\/(png|jpeg|gif);base64,/i.test(payload.data))return {error:'华为开发者社区图片格式不支持'}
-      const blob=await (await fetch(payload.data)).blob()
+      const format=/^data:(image\/(?:png|jpeg|gif));base64,/i.exec(payload.data)
+      if(!upload||!format||payload.data.length===format[0].length)return {error:'华为开发者社区图片格式不支持'}
+      const raw=atob(payload.data.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      const blob=new Blob([bytes],{type:format[1]})
       if(!blob.size||blob.size>=5*1024*1024||payload.cover&&blob.type==='image/gif')
         return {error:'华为开发者社区图片需小于 5 MB，封面限 JPG 或 PNG'}
       const name='linkgo-'+payload.index+'.'+blob.type.split('/')[1]
@@ -149,8 +160,10 @@ export async function allianceEditor(action,payload){
       if(error)return {error}
       const result=await response(upload.fileupload(new File([blob],name,{type:blob.type}),name,1),true)
       const data=result.body?.result
-      const url=data?.UploadFileRsp?.fileInfoList?.[0]?.fileDestUlr
-      if(String(data?.resultCode)!=='0'||!validFile(url))
+      const files=data?.UploadFileRsp?.fileInfoList
+      const url=files?.[0]?.fileDestUlr
+      if(result.status!=null&&![200,201].includes(result.status)||failed(result)||failed(result.body)||failed(data)||
+        ![0,'0'].includes(data.resultCode)||!Array.isArray(files)||files.length!==1||!validFile(url))
         return {error:'华为开发者社区未确认图片上传'}
       return {url,hash:'sha256:'+await sha(await blob.arrayBuffer())}
     }
@@ -158,7 +171,7 @@ export async function allianceEditor(action,payload){
       const reply=await response(service.getBlogInfoByIDAuth({blogId:payload.id}))
       const data=reply?.result
       const issues=[]
-      if(![0,'0'].includes(reply?.code)||!data)return {verified:false,detail:'平台尚未返回草稿'}
+      if(failed(reply)||![0,'0'].includes(reply.code)||!data)return {verified:false,detail:'平台尚未返回草稿'}
       if(String(data.blogId)!==payload.id)issues.push(data.blogId?'编号不符':'未返回编号')
       if(![0,'0'].includes(data.status))issues.push('不是草稿状态')
       if(Number(data.editorType)!==2||typeof data.mdContent!=='string')issues.push('未读取到 Markdown')
@@ -175,7 +188,7 @@ export async function allianceEditor(action,payload){
       async function read(){
         for(const url of queue){
           const res=await fetch(url,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(15000)})
-          if(!res.ok||!res.headers.get('content-type')?.startsWith('image/')||Number(res.headers.get('content-length'))>5242880)
+          if(res.status!==200||res.headers.has('content-range')||!res.headers.get('content-type')?.startsWith('image/')||Number(res.headers.get('content-length'))>5242880)
             throw Error('image')
           const buffer=await res.arrayBuffer()
           if(!buffer.byteLength||buffer.byteLength>5242880)throw Error('size')
@@ -227,6 +240,7 @@ export async function allianceEditor(action,payload){
     submitted=true
     const reply=await response(service.draftBlogDataAuth(params))
     if(![0,'0'].includes(reply?.code))return {error:reply?.code&&!reply?.result?.blogId?'华为开发者社区拒绝保存草稿（'+String(reply.code).slice(0,12)+'）':pending}
+    if(failed(reply))return {error:pending}
     return {id:reply.result?.blogId}
   }catch{
     return {error:submitted?pending:action==='image'?'华为开发者社区图片上传失败':unavailable}
@@ -240,6 +254,9 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
       throw Error('华为开发者社区缺少原稿校验记录，请核对草稿箱')
   }else if(!title?.trim()||title.length>120||excerpt.length>200||!message.markdown?.trim()||!message.html)
     throw Error('请检查华为开发者社区稿件的标题、简介和正文')
+  const render=verifyOnly?null:articlePicturePlan('华为开发者社区',{
+    markdown:message.markdown.replace(/\r\n?/g,'\n'),html:message.html,images,cover:message.cover
+  })
   // A reconnect belongs to this invocation, not to any later edit of the
   // article. Retain confirmed files only in memory and only for this owner.
   const uploaded=new Map()
@@ -323,12 +340,11 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
       throw Error(uncertain+'（编号 '+id+'）'+(detail?'。'+detail:''))
     }
     if(committed)return verify(committed.id,committed.digest)
-    let markdown=message.markdown.replace(/\r\n?/g,'\n'),html=message.html,cover=''
-    let proof=markdown,coverProof=''
+    const links=new Map(),hashes=new Map()
+    let cover='',coverProof=''
     const urls=[],rewrites=[]
     for(const [i,{source,marker}] of images.entries()){
-      const isCover=marker===message.cover,body=markdown.includes(marker)
-      if(!marker||!isCover&&!body)throw Error('华为开发者社区正文缺少图片位置')
+      const isCover=marker===message.cover
       report(40+Math.floor(i*42/images.length),'上传第 '+(i+1)+'/'+images.length+' 张图片')
       let file=uploaded.get(i)
       if(!file){
@@ -344,17 +360,18 @@ export async function huaweiDeveloperDraft(message,report,checkpoint){
         throw Error('华为开发者社区第 '+(i+1)+'/'+images.length+' 张图片与第 '+previous.position+' 张地址重复，已停止写入')
       if(!previous)files.set(url,{hash,position:i+1})
       uploaded.set(i,{url,hash})
-      proof=proof.replaceAll(marker,hash)
+      hashes.set(marker,hash)
+      links.set(marker,url)
       if(isCover)coverProof=hash
       if(isCover)cover=url
-      if(body){
+      if(render.inBody(marker)){
         urls.push(url)
         const address=markdownImageAddress(url)
         if(address!==url)rewrites.push([address,url])
-        markdown=markdown.replaceAll(marker,()=>address)
       }
-      html=html.replaceAll(marker,()=>url.replaceAll('&','&amp;'))
     }
+    const {html,markdown}=render(links)
+    const proof=render(hashes).markdown
     const digest=await imageDigest(JSON.stringify([title,proof.trimEnd(),coverProof]))
     if(markdown.length>50000)throw Error('华为开发者社区正文不能超过 50000 字符')
     if(message.cover&&!cover)throw Error('华为开发者社区未收到封面')

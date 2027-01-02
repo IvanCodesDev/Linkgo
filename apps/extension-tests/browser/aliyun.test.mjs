@@ -37,6 +37,11 @@ async function start(t,fault){
       const index=body.readUInt32BE(16)-128
       if(!fault.startsWith('repeat'))assert.equal(url.pathname,'/test-upload/'+index)
       uploads.push(index)
+      if(index===1&&uploads.length===2){
+        if(fault==='ossLogin')return {type:'text/plain',text:'<html>login</html>'}
+        if(fault==='ossNested')return {json:{data:{success:false}}}
+        if(fault==='ossXML')return {type:'application/xml',text:'<Error><Code>Denied</Code></Error>'}
+      }
       return {status:200}
     }
     assert.equal(url.searchParams.get('form'),'test')
@@ -46,16 +51,19 @@ async function start(t,fault){
       hints++
       const index=Number(input.imageName.match(/^picture-(\d+)\.png$/)?.[1])
       assert.ok(index===0||index===1)
+      if(hints===2&&fault==='repeatAfterRestart')return {status:403}
       if(hints===2&&fault==='upload')return {disconnect:true}
       if(hints===2&&fault==='reload')await delay(1100)
       const stale=index===1&&(hints===2||fault==='repeatAlways')
-      const target=stale&&fault==='repeatUpload'?'0?Signature=changed':index
+      const duplicate=stale&&fault==='repeatUpload'||hints===3&&fault==='repeatAfterRestart'
+      const target=duplicate?'0?Signature=changed':index
       const image=stale&&['repeatLink','repeatAlways'].includes(fault)?0:index
       return ok({uploadUrl:origin+'/test-upload/'+target,imageUrl:origin+'/image-'+image+'.png',
         header:{'content-type':'image/png','x-oss-meta-author':'test'}})
     }
     assert.equal(url.pathname,'/developer/api/articleDraft/putDraft')
     saved.push(input)
+    if(fault==='nestedSave')return ok({aid:807,errors:{server:'failed'}})
     if(fault==='lost')return {partial:true}
     if(fault==='socket')return {disconnect:true}
     if(fault==='redirect')return {status:307,headers:{Location:url.pathname+url.search}}
@@ -78,6 +86,19 @@ for(const mode of ['upload','reload','gateway','aid','serviceUnavailable'])test(
   assert.equal(saved[0].content,expected)
   assert.equal(saved[0].abstractContent,article.excerpt)
   if(['reload','gateway','serviceUnavailable'].includes(mode))assert.ok(visits.length>=2)
+})
+test('Aliyun / a new signature on the previous write location cannot overwrite a photo after restart',async t=>{
+  const {saved,uploads,requests,run,restart}=await start(t,'repeatAfterRestart')
+  assert.match((await run()).error||'',/403/)
+  assert.deepEqual(uploads,[0])
+  assert.equal(saved.length,0)
+  await restart()
+  assert.equal((await run()).url,origin+entry+'?edit=807')
+  assert.equal(requests.filter(action=>action==='PUT /test-upload/0').length,1)
+  assert.equal(requests.filter(action=>action.endsWith('/getImageUploadUrl')).length,4)
+  assert.deepEqual(uploads,[0,1])
+  assert.equal(saved.length,1)
+  assert.equal(saved[0].content,expected)
 })
 test('Aliyun / repeated positions using the same bytes share a single upload',async t=>{
   const {deliver,pictures,saved,uploads}=await start(t,'reused')
@@ -109,7 +130,19 @@ for(const mode of ['uid','rateLimit','login','partialIdentity'])test('Aliyun / p
   assert.match(result.error||'',mode==='uid'?/切换/:mode==='login'?/请登录/:/503|稍后/)
   if(mode!=='uid')assert.equal(requests.length,1)
 })
-for(const mode of ['lost','truncated','redirect','socket','partialReceipt','mixed'])test('Aliyun / packaged extension never repeats an unconfirmed save on '+mode,async t=>{
+for(const mode of ['ossLogin','ossNested','ossXML'])test('Aliyun / unconfirmed image stays out of cache across restart on '+mode,async t=>{
+  const {saved,run,uploads,restart}=await start(t,mode)
+  const result=await run()
+  assert.match(result.error||'',/未确认图片上传/)
+  assert.deepEqual(uploads,[0,1])
+  assert.equal(saved.length,0)
+  await restart()
+  assert.equal((await run()).url,origin+entry+'?edit=807')
+  assert.deepEqual(uploads,[0,1,1])
+  assert.equal(saved.length,1)
+  assert.equal(saved[0].content,expected)
+})
+for(const mode of ['lost','truncated','redirect','socket','partialReceipt','mixed','nestedSave'])test('Aliyun / packaged extension never repeats an unconfirmed save on '+mode,async t=>{
   const {saved,run,uploads,requests,visits,events}=await start(t,mode)
   let attempts
   for(let i=0;i<2;i++){
