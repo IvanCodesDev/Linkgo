@@ -326,7 +326,7 @@ test('OSChina recovers a first account timeout and an empty editor by reading th
   })
   const result=await oschinaDraft(article,noop)
   assert.equal(result.url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
-  assert.deepEqual(actions,['account','account','account','save','account','check','account','check'])
+  assert.deepEqual(actions,['account','account','account','save','account','check','account','check','account'])
   assert.equal(created[1].url,created[2].url)
 })
 test('OSChina does not interpret unrelated redirects or a query mentioning login as logout',async t=>{
@@ -351,7 +351,7 @@ test('OSChina reuses a private draft receipt if the first readback fails',async 
   const {url}=await oschinaDraft({...article,verifyOnly:true},noop)
   assert.equal(url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
   assert.equal(created.at(-1).url,url)
-  assert.deepEqual(actions,['account','account','save','account','check','account','check'])
+  assert.deepEqual(actions,['account','account','save','account','check','account','check','account'])
 })
 test('OSChina checks the bound author before reading the saved document after a switch',async t=>{
   let owner='42'
@@ -370,6 +370,36 @@ test('OSChina checks the bound author before reading the saved document after a 
   assert.equal(actions.filter(item=>item==='save').length,1)
   assert.equal(actions.filter(item=>item==='check').length,1)
 })
+test('OSChina checks the bound author again after the saved document finishes loading',async t=>{
+  let owner='42',first=true
+  const {actions,db}=mockBrowser(t,async mode=>{
+    if(mode==='account')return {id:owner}
+    if(mode==='save')return {id:'98765'}
+    if(mode==='check'&&first){owner='77';first=false}
+    return {ok:true}
+  })
+  await assert.rejects(oschinaDraft(article,noop),/账号已切换/)
+  assert.equal(db['osc-draft:article-1'].id,'98765')
+  await assert.rejects(oschinaDraft({...article,verifyOnly:true},noop),/账号已切换/)
+  owner='42'
+  const result=await oschinaDraft({...article,verifyOnly:true},noop)
+  assert.equal(result.url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
+  assert.equal(actions.filter(action=>action==='save').length,1)
+  assert.equal(actions.filter(action=>action==='check').length,2)
+})
+
+test('OSChina compares the receipt author even when the separate account binding is missing',async t=>{
+  let user='77'
+  const {db,actions}=mockBrowser(t,async mode=>mode==='account'?{id:user}:{ok:true})
+  db['osc-draft:article-1']={id:'98765',user:'42',expected:'c'.repeat(64)}
+  const read=()=>oschinaDraft({...article,verifyOnly:true},noop)
+  await assert.rejects(read(),/账号已切换/)
+  assert.deepEqual(actions,['account'])
+  user='42'
+  assert.equal((await read()).url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
+  assert.deepEqual(actions,['account','account','check','account'])
+})
+
 test('OSChina opens both legacy and current receipts in the current editor with the same author and draft IDs',async t=>{
   const {created}=mockBrowser(t,()=>assert.fail('opening a receipt must not write'))
   const url='https://my.oschina.net/u/42/blog/ai-write/draft/98765'
@@ -386,6 +416,27 @@ test('OSChina changes of account stop before any write',async t=>{
   const {actions}=mockBrowser(t,async()=>({id:String(id++)}))
   await assert.rejects(oschinaDraft(article,noop),/账号已切换/)
   assert.deepEqual(actions,['account','account'])
+})
+
+test('OSChina / validate the slots locally before upload but rely on a saved receipt for readback',async t=>{
+  const {created,db,actions}=mockBrowser(t,async mode=>{
+    if(mode==='account')return {id:'42'}
+    assert.equal(mode,'check')
+    return {ok:true}
+  })
+  const marker='linkgoasset'+'a'.repeat(32)
+  const markdown='![配图]('+marker+')'
+  const file={marker,source:'data:image/png;base64,AQID'}
+  const input={...article,markdown,images:[file]}
+  await assert.rejects(oschinaDraft(input,noop),/数量或顺序/)
+  await assert.rejects(oschinaDraft({...input,images:[file,file]},noop),/标识无效或重复/)
+  await assert.rejects(oschinaDraft({...input,markdown:'[文章]('+marker+')'},noop),/缺少图片位置/)
+  await assert.rejects(oschinaDraft({...input,images:[]},noop),/缺少唯一原图/)
+  assert.deepEqual(created,[])
+  db['osc-draft:article-1']={id:'98765',user:'42',expected:'c'.repeat(64)}
+  const result=await oschinaDraft({...article,verifyOnly:true,markdown:'',images:[]},noop)
+  assert.equal(result.url,'https://my.oschina.net/u/42/blog/ai-write/draft/98765')
+  assert.deepEqual(actions,['account','check','account'])
 })
 
 test('OSChina resumes a 20-image draft at image 18 after a failed upload and marker regeneration',async t=>{
@@ -415,7 +466,8 @@ test('OSChina resumes a 20-image draft at image 18 after a failed upload and mar
   t.after(()=>{delete globalThis.FileReader})
   function run(offset){
     const images=Array.from({length:20},(_,i)=>({marker:'linkgoasset'+String(i+offset).padStart(32,'0'),source:'data:image/png;base64,'+btoa(String(i))}))
-    return oschinaDraft({...article,images,markdown:images.map(img=>'![]('+img.marker+')').join('\n')},noop)
+    const html=images.map(img=>'<img src="'+img.marker+'">').join('')
+    return oschinaDraft({...article,images,html,markdown:images.map(img=>'![]('+img.marker+')').join('\n')},noop)
   }
   await assert.rejects(run(0),/18\/20/)
   assert.equal(actions.includes('save'),false)
@@ -456,6 +508,85 @@ test('OSChina signed-out response keeps the task retryable without sending the a
   const {actions}=mockBrowser(t,async()=>({status:401}))
   await assert.rejects(oschinaDraft(article,noop),/请登录开源中国/)
   assert.deepEqual(actions,['account'])
+})
+
+for(const action of ['account','image','save']){
+  for(const [name,root,extra,expected] of [
+    ['empty diagnostics',{errors:[]},{error:{},errors:{},err_no:0,error_code:'0'},'valid'],
+    ['error map',{errors:{request:'invalid'}}],['nested errors',{}, {errors:['invalid']}],
+    ['nested error',{}, {error:{message:'failed'}}],['nested service failure',{}, {error_code:'503'},503],
+    ['stale login hint',{code:401,message:'请登录'}, {err_no:'429'},429],
+    ['gateway',{Code:503}, {},503],['errno',{errno:17}],['redirect',{}]
+  ])test('OSChina '+action+' response / '+name,async()=>{
+    const fields=action==='account'?{userId:'123',code:'public-profile'}:
+      action==='image'?{url:'https://static.oschina.net/photo.png'}:{id:'7410382050908812571'}
+    let calls=0
+    const request=runInNewContext('('+oscRequest.toString()+')',{
+      AbortSignal,Blob,FormData,atob,location:new URL('https://my.oschina.net/'),
+      fetch:async(url,options)=>{
+        calls++
+        assert.equal(options.redirect,'error')
+        const response=Response.json({success:true,result:{...fields,...extra},...root})
+        if(name==='redirect')Object.defineProperty(response,'redirected',{value:true})
+        return response
+      }
+    })
+    const answer=await request(action,{user:'123',title:'标题',content:'内容',data:'data:image/png;base64,YQ==',index:1})
+    assert.equal(calls,1)
+    if(expected==='valid')assert.equal(answer.id||answer.src,fields.userId||fields.url||fields.id)
+    else{
+      assert.equal(answer.id,undefined)
+      assert.equal(answer.src,undefined)
+      if(expected)assert.equal(answer.status,expected)
+      else assert.ok(answer.invalid||answer.partial)
+      assert.equal(!!answer.cooldown,expected===429)
+    }
+  })
+}
+
+test('OSChina cannot validate an account on another article after the check',async()=>{
+  const location=new URL('https://my.oschina.net/u/42/blog/ai-write/draft/98765')
+  let calls=0
+  const request=runInNewContext('('+oscRequest.toString()+')',{
+    location,AbortSignal,fetch:async()=>{
+      calls++
+      location.pathname='/u/42/blog/ai-write/draft/12345'
+      return Response.json({success:true,result:{userId:'42'}})
+    }
+  })
+  const payload={path:location.pathname}
+  assert.equal((await request('account',payload)).wrongPage,true)
+  assert.equal((await request('account',payload)).wrongPage,true)
+  assert.equal(calls,1)
+})
+
+test('OSChina / conflicting service codes take precedence over success fields and stale login hints',async()=>{
+  let payload
+  const request=runInNewContext('('+oscRequest.toString()+')',{
+    AbortSignal,Blob,FormData,atob,location:{origin:'https://my.oschina.net'},
+    fetch:async()=>Response.json(payload)
+  })
+  for(const [reply,status] of [
+    [{success:true,statusCode:'503',result:{userId:'77'}},503],
+    [{success:false,code:401,status_code:429,message:'请登录'},429],
+    [{success:false,code:503,message:'登录失效'},503],
+    [{success:false,code:401,message:'未登录'},401],
+    [{success:true,result:{userId:'77',errorCode:429}},429]
+  ]){
+    payload=reply
+    const result=await request('account')
+    assert.equal(result.id,undefined)
+    assert.equal(result.status,status)
+    assert.equal(!!result.cooldown,status===429)
+  }
+  for(const overrides of [{ok:false},{statusCode:'500'},{errCode:1},{result:{id:456,success:false}}]){
+    payload={success:true,result:{id:456},...overrides}
+    const saved=await request('save',{user:'42',title:'标题',content:'正文'})
+    assert.ok(saved.invalid||saved.status)
+    assert.equal(saved.id,undefined)
+  }
+  payload={success:true,code:'0',statusCode:200,result:{userId:'42',status:1,code:'profile',errorCode:'0'}}
+  assert.equal((await request('account')).id,'42')
 })
 
 test('OSChina uses first-party upload and private Markdown draft routes only',async()=>{
@@ -544,7 +675,8 @@ for(const [platform,url] of [['douyin',dy],['x',x]]){
         closed.push(id)
         await remove(id)
       }
-      const send=creatorDraft({...article,platform,images},noop)
+      const html=article.html+pictures.map(key=>'<p><img src="'+key+'"></p>').join('')
+      const send=creatorDraft({...article,platform,images,html},noop)
       const complete=mode==='pending'||mode==='accepted'
       if(complete)await send
       else await assert.rejects(send,/草稿箱|未能关闭/)
@@ -555,6 +687,42 @@ for(const [platform,url] of [['douyin',dy],['x',x]]){
       assert.equal(actions.filter(s=>s==='resume').length,['unbound','close'].includes(mode)?0:1)
       assert.equal(actions.filter(s=>s==='save').length,Number(complete))
       assert.deepEqual(sent,[6,5,4,3,2,...(mode==='pending'?[2,1,0]:mode==='accepted'?[1,0]:mode==='twice'?[2]:[])])
+    })
+  }
+}
+
+for(const [platform,url] of [['douyin',dy],['x',x]]){
+  for(const variant of ['native','firstImage','swap','lost','no placement']){
+    test(platform+' validates the editor picture plan before writing / '+variant,async t=>{
+      const images=['a','b','c'].map((digit,i)=>({marker:'linkgoasset'+digit.repeat(32),source:'data:image/png;base64,'+btoa(String(i))}))
+      const [a,b,cover]=images.map(item=>item.marker)
+      const body=[a,b,a]
+      const html=article.html+body.map(key=>'<p><img src="'+key+'"></p>').join('')
+      const placement=variant==='no placement'?undefined:variant==='firstImage'?'firstImage':'native'
+      const pictures=variant==='swap'?[b,a,a]:variant==='lost'?[a,b]:variant==='firstImage'?[cover,...body]:body
+      const before={createImageBitmap:globalThis.createImageBitmap,FileReader:globalThis.FileReader}
+      t.after(()=>{for(const [k,v] of Object.entries(before))if(v===undefined)delete globalThis[k];else globalThis[k]=v})
+      globalThis.createImageBitmap=async()=>({width:512,height:512,close(){}})
+      globalThis.FileReader=class{async readAsDataURL(blob){
+        this.result='data:image/png;base64,'+Buffer.from(await blob.arrayBuffer()).toString('base64')
+        this.onload()
+      }}
+      const received=[]
+      const {actions}=mockBrowser(t,async(mode,tab,[,,data])=>{
+        if(mode==='new')tab.url=url
+        if(mode==='plan')return {url,hash:'h',pictures,offsets:pictures.map((_,i)=>i),coverPlacement:placement}
+        if(mode==='picture'||mode==='cover')received.push(data.file)
+        return {ok:true,url}
+      })
+      const sending=creatorDraft({...article,html,images,cover,coverFirst:false,platform},noop)
+      if(variant==='native'||variant==='firstImage'){
+        assert.equal((await sending).coverPlacement,placement)
+        assert.deepEqual(received,[0,1,0,2].map(i=>images[i].source))
+        assert.equal(actions.filter(mode=>mode==='cover').length,Number(variant==='native'))
+      }else{
+        await assert.rejects(sending,/与稿件不匹配/)
+        assert.deepEqual(actions,['new','plan'])
+      }
     })
   }
 }
@@ -571,7 +739,7 @@ test('Douyin resumes an interrupted image on its exact draft once without replay
     if(mode==='picture')return {error:'抖音 第 1 处图片未上传完成（已读到 1 张，图位 1 个）'}
     return {ok:true,url:dy}
   })
-  await creatorDraft({...article,platform:'douyin',images:[{marker,source:'data:image/png;base64,AA=='}]},noop)
+  await creatorDraft({...article,platform:'douyin',html:'<p><img src="'+marker+'"></p>'+article.html,images:[{marker,source:'data:image/png;base64,AA=='}]},noop)
   assert.deepEqual(actions,['new','plan','write','picture','resume','save','verify'])
   assert.ok(created.slice(1).every(tab=>!tab.active&&tab.url===dy))
 })
@@ -612,9 +780,9 @@ test('OSChina protects image parameters from splitting a Markdown table without 
   globalThis.FileReader=class{readAsDataURL(){this.result='data:image/png;base64,AA==';this.onload()}}
   t.after(()=>{delete globalThis.FileReader})
   const marker='linkgoasset'+'c'.repeat(32)
-  const markdown='说明 (a|b)\n\n| 图片 | 值 |\n| --- | --- |\n| ![图]('+marker+') | 0 |'
+  const markdown='说明 (a|b) '+marker+' [链接]('+marker+')\n\n| 图片 | 值 |\n| --- | --- |\n| ![图]('+marker+') | 0 |'
   const images=[{marker,source:'data:image/png;base64,AA=='}]
-  await oschinaDraft({...article,images,markdown},noop)
-  assert.equal(sent,markdown.replace(marker,'https://static.oschina.net/m%28a%7Cb%29.png?crop=a%7Cb&amp;copy;=1'))
+  await oschinaDraft({...article,html:undefined,images,markdown},noop)
+  assert.equal(sent,markdown.replace('![图]('+marker+')','![图](https://static.oschina.net/m%28a%7Cb%29.png?crop=a%7Cb&amp;copy;=1)'))
   assert.equal(actions.filter(mode=>mode==='image').length,1)
 })

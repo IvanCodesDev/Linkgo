@@ -1,6 +1,6 @@
 import {checkExcerpt} from './draftExcerpt.js'
 import {draftDocumentReady,draftScript,withUploadTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,preparedUpload} from './imageData.js'
 import {checkedArticleUploads,uploadCache} from './uploadCache.js'
 import {columnLink} from './columnLinks.mjs'
 
@@ -44,7 +44,13 @@ export async function columnPage(platform,op,args){
     if(!code)throw Error(name+'未返回有效的响应状态')
     const guest=code==='-101'||code==='100001'||/未登录|登录失效|请先登录/.test(data.msg||data.message||'')
     const success=code===(wb?'100000':'0')
-    const conflict=data.success===false||!!data.error||data.data?.success===false
+    const conflict=[data,data.data].some(item=>{
+      if(!item)return false
+      const errors=item.errors
+      return item.error||errors&&(typeof errors!=='object'||Object.keys(errors).length)||
+        [item.success,item.ok].some(value=>[false,'false',0,'0'].includes(value))||
+        [item.error_code,item.err_no,item.errno,item.errorCode].some(value=>value!=null&&value!==0&&value!=='0')
+    })
     if((op==='create'||op==='save')&&(!success||guest||conflict)&&
       (data.data?.aid!=null||data.data?.id!=null||data.id!=null||data.aid!=null))
       throw Error(name+'保存结果不一致，请核对草稿箱')
@@ -89,8 +95,11 @@ export async function columnPage(platform,op,args){
       // Bind it to the exact image order before creating the first draft.
       box.innerHTML=args.html
       const uploads=new Map(args.images)
-      const photos=Array.from(box.content.querySelectorAll('img'),node=>{
-        const file=uploads.get(node.getAttribute('src'))
+      const markers=Array.from(box.content.querySelectorAll('img'),node=>node.getAttribute('src'))
+      if(args.pictureOrder&&(markers.length!==args.pictureOrder.length||markers.some((key,i)=>key!==args.pictureOrder[i])))
+        throw Error(name+'正文图片数量或顺序已变化，已停止写入')
+      const photos=markers.map(key=>{
+        const file=uploads.get(key)
         if(!file?.url)throw Error(name+'正文图片尚未上传完成')
         return imageKey(new URL(file.url))
       })
@@ -132,28 +141,32 @@ export async function columnPage(platform,op,args){
       function runs(root,source,photos){
         const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT)
         const parts=[]
+        let loading=false
         while(walker.nextNode()){
           const node=walker.currentNode
-          if(!source&&ignored(node.nodeType===3?node.parentElement:node))continue
           if(node.nodeType===3){
             const text=clean(node.data)
-            if(text)parts.push(text)
+            if(text&&(source||visible(node.parentElement)))parts.push(text)
           }else if(node.tagName==='IMG'){
             if(source)photos.push(node.getAttribute('src'))
             else{
+              if(node.closest('[data-emoji],.emoji')||node.getAttribute('role')==='presentation'||!visible(node))continue
+              // An additional visible placeholder or broken photo is still
+              // part of this draft. Never hide it by shortening the list.
               let url
-              try{url=new URL(node.currentSrc||node.src)}catch{continue}
+              try{url=new URL(node.currentSrc||node.src)}catch{return null}
               const media=wb?/\.sinaimg\.cn$/:/\.(?:hdslb|biliimg|bilibili)\.com$/
-              if(url.protocol!=='https:'||url.username||url.password||!media.test(url.hostname)||
-                node.closest('[data-emoji],.emoji')||node.getAttribute('role')==='presentation'||
-                node.complete&&node.naturalWidth===0||!visible(node))continue
+              if(url.protocol!=='https:'||url.username||url.password||!media.test(url.hostname)||!imageKey(url))return null
+              if(!node.complete&&node.loading==='lazy')node.loading='eager'
+              // Wake the entire gallery on this pass, not just its first image.
+              if(!node.complete||!node.naturalWidth){loading=true;continue}
               // CDN host, size folder and Bilibili resize suffix can change.
               photos.push(imageKey(url))
             }
             parts.push('\ufffc')
           }
         }
-        return parts
+        return loading?null:parts
       }
       const markers=[]
       const expected=runs(box.content,true,markers)
@@ -182,7 +195,9 @@ export async function columnPage(platform,op,args){
             const cells=table.rows[j].cells
             return cells.length===row.length&&row.every(({width,height,parts},k)=>{
               const cell=cells[k]
-              return cell.colSpan===width&&cell.rowSpan===height&&inOrder(parts,runs(cell,false,[]).join(''))
+              if(cell.colSpan!==width||cell.rowSpan!==height||!visible(cell))return false
+              const content=runs(cell,false,[])
+              return !!content&&inOrder(parts,content.join(''))
             })
           })
         })
@@ -214,7 +229,7 @@ export async function columnPage(platform,op,args){
           if(!visible(el)||!titles.some(title=>!el.contains(title)&&!title.contains(el)))continue
           const photos=[]
           const parts=runs(el,false,photos)
-          if(!sameSlots(photos))continue
+          if(!parts||!sameSlots(photos))continue
           if(args.mediaDigest&&await proof(photos)!==args.mediaDigest)continue
           // A caption can add words but must not mask a duplicated image
           // or an edit to the contents of a native code block.
@@ -230,7 +245,11 @@ export async function columnPage(platform,op,args){
     if(wb&&args.uid!==account())return {error:'微博账号已切换，请切回原账号'}
     if(!wb&&!csrf())return {error:login}
     if(!wb&&op==='upload'){
-      const blob=await (await fetch(args.image)).blob()
+      const format=/^data:(image\/(?:png|jpeg|gif));base64,/i.exec(args.image)
+      if(!format||args.image.length===format[0].length)throw Error('图片为空或格式无效')
+      const raw=atob(args.image.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      const blob=new Blob([bytes],{type:format[1]})
       const data=new FormData()
       data.append('binary',blob,'image.'+blob.type.split('/')[1])
       data.append('csrf',csrf())
@@ -333,16 +352,23 @@ async function invoke(tab,platform,op,args={}){
   return value
 }
 
-async function weiboImage(data){
-  const body=await (await fetch(data)).blob()
+async function weiboImage(body){
   const url='https://picupload.weibo.com/interface/pic_upload.php?app=miniblog&s=json&p=1&data=1&url=&markpos=1&logo=0&nick=&file_source=4&_rid='+crypto.randomUUID()
   const response=await fetch(url,{method:'POST',credentials:'include',body,redirect:'error',signal:AbortSignal.timeout(30000)})
   if(!response.ok||response.status===206)throw Error('微博图片上传失败（HTTP '+response.status+'）')
   if(response.redirected||response.headers.has('content-range')||response.headers.has('retry-after'))
     throw Error('微博图片回执不完整')
   const json=await response.json()
-  if(json?.success===false||json?.error||json?.data?.success===false)throw Error('微博未接受图片')
-  const pid=json?.data?.pics?.pic_1?.pid
+  const picture=json?.data?.pics?.pic_1
+  for(const item of [json,json?.data,picture]){
+    if(!item)continue
+    const errors=item.errors
+    if(/^(?:[45]\d{2}|100001)$/.test(String(item.code))||item.error||errors&&(typeof errors!=='object'||Object.keys(errors).length)||
+      [item.success,item.ok].some(value=>[false,'false',0,'0'].includes(value))||
+      [item.error_code,item.err_no,item.errno,item.errorCode].some(value=>value!=null&&value!==0&&value!=='0'))
+      throw Error('微博未接受图片')
+  }
+  const pid=picture?.pid
   if(typeof pid!=='string'||!/^[a-zA-Z0-9_-]{5,100}$/.test(pid))throw Error('微博未返回图片编号')
   return {url:'https://wx3.sinaimg.cn/large/'+pid+'.jpg',fileId:pid}
 }
@@ -355,6 +381,9 @@ export async function columnDraft(article,report,checkpoint){
   const pending=name+'未确认保存，请核对草稿箱'
   const title=article.title.trim()
   if(!title||!article.html.trim())throw Error(name+'需要标题和正文')
+  const pictureOrder=verifyOnly?undefined:articlePicturePlan(name,{html:article.html,images:article.images??[],cover:wb?article.cover:undefined}).order
+  if(pictureOrder&&!wb&&article.cover&&pictureOrder[0]!==article.cover)
+    throw Error('哔哩哔哩正文首图与封面不一致，请重新选择封面')
   const address=verifyOnly?columnLink(platform,receiptId):editors[platform]
   return withUploadTab(address,async(tab,transfers)=>{
     report(32,'检查'+name+'写作页')
@@ -425,9 +454,9 @@ export async function columnDraft(article,report,checkpoint){
       const step='第 '+(i+1)+'/'+article.images.length+' 张图片'
       report(35+Math.floor(48*i/article.images.length),'上传'+step)
       try{
-        const data=await imageData(item.source,{portable:true,maxBytes:8*1024*1024})
-        if(!wb&&data.startsWith('data:image/gif;')&&(await (await fetch(data)).blob()).size>8*1024*1024)throw Error('GIF 超过 8 MB，请更换原图')
-        const image=await upload(data,i+1,()=>wb?weiboImage(data):transfer(i,()=>invoke(tab,platform,'upload',{uid,image:data})))
+        const {data,file}=await preparedUpload(item.source,{portable:true,maxBytes:8*1024*1024})
+        if(!wb&&file.type==='image/gif'&&file.size>8*1024*1024)throw Error('GIF 超过 8 MB，请更换原图')
+        const image=await upload(data,i+1,()=>wb?weiboImage(file):transfer(i,()=>invoke(tab,platform,'upload',{uid,image:data})))
         images.set(item.marker,image)
       }catch(error){
         if(/^请登录|账号已切换/.test(error.message)||error.pageTimeout||error.stopReads)throw error
@@ -438,7 +467,7 @@ export async function columnDraft(article,report,checkpoint){
     }
     const cover=wb&&article.cover?images.get(article.cover)?.url:''
     if(cover===undefined)throw Error('微博封面未上传')
-    const plan=images.size?await invoke(tab,platform,'plan',{html:article.html,images:[...images]}):{}
+    const plan=images.size?await invoke(tab,platform,'plan',{html:article.html,images:[...images],pictureOrder}):{}
     await confirmBatch()
     checkWriter(await chrome.tabs.get(tab.id))
     upload.assertFresh()

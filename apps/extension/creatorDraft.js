@@ -1,5 +1,5 @@
 import {draftScript,editTab,pageDeadline,withDraftTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 import {checkExcerpt,onEditorOpen,prepareExcerpt} from './draftExcerpt.js'
 import {creatorPage} from './creatorPage.js'
 
@@ -229,9 +229,11 @@ async function creatorAttempt(article,report,checkpoint){
 
   // Keep the exact bytes across a single continuation. Signed source URLs
   // may have expired by the time the editor becomes unresponsive.
+  const pictureOrder=articlePicturePlan(site.name,{html:article.html,images:article.images,cover:article.cover}).order
+  if(article.images.some(({marker})=>!/^linkgoasset[a-f0-9]{32}$/.test(marker)))throw new Error('配图标识无效')
+  if(article.cover&&article.coverFirst&&pictureOrder[0]!==article.cover)throw Error(site.name+'正文首图与封面不一致，请重新选择封面')
   const files=checkpoint.files||{}
   if(!checkpoint.files)for(const [i,{marker,source,formula}] of article.images.entries()){
-    if(!/^linkgoasset[a-f0-9]{32}$/.test(marker))throw new Error('配图标识无效')
     report(32+Math.floor(12*i/article.images.length),'读取配图 '+(i+1)+'/'+article.images.length)
     files[marker]=await imageData(source,{portable:true,maxBytes:5*1024*1024,
       minSide:platform==='douyin'?110:0,formulaWidth:formula?1000:0})
@@ -262,7 +264,12 @@ async function creatorAttempt(article,report,checkpoint){
       if(saved?.owner&&plan.owner!==saved.owner||plan.owner!==undefined&&!validOwner(plan.owner))
         throw Error(site.name+' 无法核对原账号，已停止填写，请核对草稿箱')
       if(data.requireBlank&&creatorAddress('x',plan.url)!==prior)throw Error('X 草稿编号不符，已停止填写')
-      if(!plan.hash||!Array.isArray(plan.pictures)||plan.pictures.some(id=>!files[id])||data.cover&&!files[data.cover])
+      if((data.cover?!['native','firstImage'].includes(plan.coverPlacement):!!plan.coverPlacement)||
+        data.coverPlacement&&plan.coverPlacement!==data.coverPlacement)
+        throw Error(site.name+' 封面位置与稿件不匹配')
+      const expected=plan.coverPlacement==='firstImage'&&!data.coverFirst?[data.cover,...pictureOrder]:pictureOrder
+      if(!plan.hash||!Array.isArray(plan.pictures)||plan.pictures.length!==expected.length||
+        plan.pictures.some((id,i)=>id!==expected[i]||!files[id])||data.cover&&!files[data.cover])
         throw new Error(site.name+' 图片与稿件不匹配')
       if(saved?.hash&&saved.hash!==plan.hash&&saved.hash!==plan.legacyHash)throw new Error(uncertain+'。原稿内容不一致')
       if(recovery&&(!plan.recovered||!plan.hasText||plan.hash!==saved.hash||plan.pictures.length!==saved.count||

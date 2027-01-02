@@ -30,7 +30,9 @@ async function publication(t,platform,options){
   const origin=origins[platform]
   const wb=platform==='weibo',bili=platform==='bilibili'
   const log={uploads:[],writes:[],creates:0,reads:0}
-  const owner=()=>options.changeAfter&&log.writes.length||options.changeDuring&&log.uploads.includes(1)?other:who
+  let profileReads=0
+  const owner=()=>options.changeAfter&&log.writes.length||options.changeDuring&&log.uploads.includes(1)||
+    options.changeDuringRead&&log.reads&&++profileReads>1?other:who
   const cors={'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Credentials':'true',
     'Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST, GET, OPTIONS'}
   const apiHosts=wb?['picupload.weibo.com']:bili?['api.bilibili.com']:[]
@@ -50,6 +52,11 @@ async function publication(t,platform,options){
     }
     log.reads++
     let body=saved.content
+    if(options.cell){
+      const updated=body.replace(/首图<\/td><td>(<img[^>]*>)/,'首图$1</td><td>')
+      assert.notEqual(updated,body)
+      body=updated
+    }
     if(options.swap)body=body.replace(/image-([02])/g,(_,i)=>'image-'+(2-Number(i)))
     if(options.resize){
       if(wb)body=body.replaceAll('wx3.sinaimg.cn/large/','wx4.sinaimg.cn/mw690/')
@@ -73,9 +80,10 @@ async function publication(t,platform,options){
       if(options.fail&&i===(options.long?9:1))return {status:503,headers:cors}
       const n=options.alias&&i===1?0:i
       const pid='image-'+n
-      if(wb)return {json:{data:{pics:{pic_1:{pid}}}}}
-      if(bili)return {headers:cors,json:{code:0,data:{url:'//i0.hdslb.com/'+pid+'.png'}}}
-      return {json:{data:{state:'SUCCESS',web_uri:options.sameUri&&i===1?'image-0.png':pid+'.png',
+      const stale=options.staleUpload&&i===1?{ok:'0'}:{}
+      if(wb)return {json:{data:{pics:{pic_1:{pid,...stale}}}}}
+      if(bili)return {headers:cors,json:{code:0,data:{url:'//i0.hdslb.com/'+pid+'.png',...stale}}}
+      return {json:{data:{...stale,state:'SUCCESS',web_uri:options.sameUri&&i===1?'image-0.png':pid+'.png',
         web_url:origin+'/'+pid+'.png',width:128+i,height:120}}}
     }
     if(path.endsWith('/create')){
@@ -86,6 +94,7 @@ async function publication(t,platform,options){
     log.writes.push(saved)
     const status=options.partial?206:200
     const number=options.listId?'['+id+']':id
+    if(options.staleSave)return {headers:cors,json:{code:wb?100000:0,data:{[wb?'id':bili?'aid':'pgc_id']:id,errors:{writer:'rejected'}}}}
     if(wb){
       assert.equal(path,'/article/v5/aj/editor/draft/save')
       assert.equal(saved.status,'0')
@@ -119,7 +128,38 @@ async function publication(t,platform,options){
   return {client,deliver,log,check,url:origin+paths[platform]}
 }
 
+for(const issue of ['cell','changeDuringRead']){
+  test('toutiao / read back one draft after '+issue,async t=>{
+    const options={[issue]:true}
+    const {client,deliver,log,check,url}=await publication(t,'toutiao',options)
+    const result=await deliver()
+    assert.match(result.error||'',issue==='cell'?/表格/:/账号已切换/,JSON.stringify(result))
+    check()
+    options[issue]=false
+    await client.restart()
+    const checked=await deliver({verifyOnly:true})
+    assert.equal(checked.url,url,JSON.stringify(checked))
+    check()
+    assert.deepEqual(log.uploads,[0,1,2])
+  })
+}
+
 for(const platform of Object.keys(origins)){
+  test(platform+' / a failed upload with a stale photo URL cannot enter the next batch',async t=>{
+    const options={staleUpload:true}
+    const {client,deliver,log,check,url}=await publication(t,platform,options)
+    const result=await deliver()
+    assert.ok(result.error,JSON.stringify(result))
+    assert.deepEqual(log.uploads,[0,1])
+    assert.equal(log.writes.length,0)
+    assert.equal(log.creates,0)
+    options.staleUpload=false
+    await client.restart()
+    const retry=await deliver()
+    assert.equal(retry.url,url,JSON.stringify(retry))
+    check()
+    assert.deepEqual(log.uploads,[0,1,1,2])
+  })
   test(platform+' / resume a long article after an upload interruption',async t=>{
     const options={fail:true,long:true}
     const {client,deliver,log,check,url}=await publication(t,platform,options)
@@ -150,8 +190,8 @@ for(const platform of Object.keys(origins)){
     check()
     assert.deepEqual(log.uploads,[0,1,1,2])
   })
-  test(platform+' / partial HTTP response cannot confirm a saved draft',async t=>{
-    const {deliver,check}=await publication(t,platform,{partial:true})
+  for(const issue of ['partial','staleSave'])test(platform+' / '+issue+' response cannot confirm a saved draft',async t=>{
+    const {deliver,check}=await publication(t,platform,{[issue]:true})
     const result=await deliver()
     assert.match(result.error||'',/核对/,JSON.stringify(result))
     check()

@@ -1,7 +1,7 @@
 import {draftDocumentReady,draftScript,editTab,withUploadTab} from './draftTabs.js'
 import {draftLink,mediaEditor,mediaManagement,sohuWriter,neteaseWriter} from './draftLinks.mjs'
 import {mediaPage} from './mediaPage.js'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 import {checkedArticleUploads,imageDigest,uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {checkExcerpt,onEditorOpen} from './draftExcerpt.js'
 
@@ -184,6 +184,12 @@ export async function mediaDraft(message,report,checkpoint){
           digest=found.digest
         }else fromList=false
       }
+      let pictureOrder
+      if(sohu&&!id&&!verifyOnly){
+        const plan=articlePicturePlan(name,{html,images})
+        if(message.cover&&!plan.inBody(message.cover))throw Error('搜狐号正文缺少封面图片，请重新选择封面')
+        pictureOrder=plan.order
+      }
       if(!id&&!verifyOnly)await visit(message,writer,false,async({tab,until,transferImages})=>{
         const pictures=[]
         let account,upload
@@ -192,9 +198,7 @@ export async function mediaDraft(message,report,checkpoint){
           cache=await uploadCache(platform,taskId,account)
           upload=checkedArticleUploads(cache,name,images.length,(asset,url)=>asset.fileId||url.pathname)
           const transfer=transferImages(account,images.length,report)
-          if(new Set(images.map(item=>item.marker)).size!==images.length)throw Error('搜狐号配图标记重复，请重新检查文章')
           for(const [index,image] of images.entries()){
-            if(!image.marker||!html.includes(image.marker))throw Error('搜狐号未找到配图位置')
             report(38+Math.floor(index*42/images.length),'上传第 '+(index+1)+'/'+images.length+' 张图片')
             const source=await imageData(image.source,{portable:true,maxBytes:5*1024*1024})
             const {url}=await upload(source,index+1,()=>transfer(index,()=>until('upload',{source,index:index+1,account})))
@@ -205,7 +209,7 @@ export async function mediaDraft(message,report,checkpoint){
           if(!word?.startsWith('UEsDB')||word.length>48*1024*1024)throw Error('缺少有效的网易号图文文档')
           await pause(1400)
         }
-        const prepared=await until('prepare',{html,pictures})
+        const prepared=await until('prepare',{html,pictures,pictureOrder})
         if(!prepared.body)throw Error('文章正文为空')
         digest=await proof(title,prepared.body)
         if(sohu){

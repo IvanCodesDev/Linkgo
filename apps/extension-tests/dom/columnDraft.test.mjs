@@ -8,6 +8,11 @@ import {openLinkedDraft} from '../../extension/openLinkedDraft.js'
 function page(t,platform,handler){
   const dom=new JSDOM('<script>var options={config:JSON.parse(\'{"uid":"1234"}\')}</script><body></body>',{url:columnLink(platform,'42')})
   t.after(()=>dom.window.close())
+  // JSDOM does not fetch images. Individual cases below override these
+  // defaults to simulate lazy loading and broken or incomplete downloads.
+  Object.defineProperties(dom.window.HTMLImageElement.prototype,{
+    complete:{configurable:true,get:()=>true},naturalWidth:{configurable:true,get:()=>128}
+  })
   for(const key of ['document','location','NodeFilter'])globalThis[key]=dom.window[key]
   globalThis.FileReader=class {
     async readAsDataURL(blob){
@@ -43,8 +48,76 @@ function page(t,platform,handler){
   return {calls,tabs}
 }
 const source='data:image/png;base64,iVBORw0KGgo='
+
+for(const platform of ['weibo','bilibili']){
+  test(platform+' requests the whole lazy gallery on the first read',async t=>{
+    page(t,platform,()=>assert.fail('unexpected request'))
+    const url=platform==='weibo'?'https://wx3.sinaimg.cn/large/':'https://i0.hdslb.com/bfs/article/'
+    const html='<p>画廊</p>'+Array.from({length:15},(_,i)=>'<img src="pic'+i+'.png">').join('')
+    const title='文章'
+    document.body.innerHTML='<input value="'+title+'"><div class="ProseMirror">'+html.replaceAll('src="','src="'+url)+'</div>'
+    let complete=false
+    for(const img of document.images){
+      img.loading='lazy'
+      Object.defineProperty(img,'complete',{get:()=>complete})
+    }
+    const read=()=>columnPage(platform,'read',{title,html})
+    assert.equal((await read()).matched,false)
+    assert.equal(document.images.length,15)
+    assert.ok(Array.from(document.images).every(img=>img.loading==='eager'))
+    complete=true
+    assert.equal((await read()).matched,true)
+  })
+
+  for(const mode of ['ready','pending','lazy','hidden note','hidden row','hidden column','hidden code','extra blob','extra broken','extra not loaded','other origin','caption','widget','decorative']){
+    test(platform+' checks the entire rendered column / '+mode,async t=>{
+      const {calls}=page(t,platform,()=>assert.fail('unexpected request'))
+      const src=platform==='weibo'?'https://wx3.sinaimg.cn/large/real.jpg':'https://i0.hdslb.com/bfs/article/real.png'
+      const html='<p>第一段</p><table><tbody><tr><td>数据</td><td>总量</td></tr></tbody></table>'+
+        '<img src="marker"><p>关键结论</p><pre>if a:\n    run()</pre><p>结束</p>'
+      const title='图文测试'
+      document.body.innerHTML='<input value="'+title+'"><div class="ProseMirror">'+html.replace('marker',src)+'</div>'
+      const editor=document.querySelector('.ProseMirror')
+      const image=editor.querySelector('img')
+      Object.defineProperties(image,{complete:{get:()=>mode!=='pending'&&(mode!=='lazy'||image.loading==='eager')},naturalWidth:{value:256}})
+      if(mode==='lazy')image.loading='lazy'
+      if(mode==='hidden note')editor.querySelectorAll('p')[1].innerHTML='<span style="display:none">关键结论</span>'
+      if(mode==='hidden row')editor.querySelector('tr').style.visibility='hidden'
+      if(mode==='hidden column')editor.querySelector('td').style.display='none'
+      if(mode==='hidden code')editor.querySelector('pre').style.display='none'
+      if(mode.startsWith('extra')||mode==='other origin'){
+        const second=document.createElement('img')
+        editor.append(second)
+        second.src=mode==='other origin'?'https://example.org/alien.png':mode==='extra blob'?'blob:temporary':src
+        Object.defineProperties(second,{complete:{value:mode!=='extra not loaded'},naturalWidth:{value:mode==='extra broken'?0:256}})
+      }
+      if(mode==='caption')image.insertAdjacentHTML('afterend','<figcaption>主图</figcaption>')
+      if(mode==='widget')editor.insertAdjacentHTML('afterbegin','<div role="toolbar"><button><img src="blob:ignored"></button></div>')
+      if(mode==='decorative')editor.insertAdjacentHTML('afterbegin','<img role="presentation" src="blob:icon">')
+      const expected=['ready','lazy','widget','caption','decorative'].includes(mode)
+      const result=await columnPage(platform,'read',{title,html,address:location.href})
+      assert.equal(result.matched,expected,JSON.stringify(result))
+      if(mode==='lazy')assert.equal(image.loading,'eager')
+      assert.deepEqual(calls,[])
+    })
+  }
+}
+
 const html='<h2>标题</h2><p>段落<strong>加粗</strong></p><p><img src="first"></p><pre><code>print(1)</code></pre>'
 const article={taskId:'demo',title:'标题核对',html,images:[{source,marker:'first'}]}
+
+for(const platform of ['weibo','bilibili']){
+  test(platform+' compares every parsed slot before binding a receipt, including repeated images',async t=>{
+    const {calls}=page(t,platform,()=>assert.fail('Unexpected network request'))
+    const images=['first','second'].map(marker=>[marker,{url:'https://example.org/'+marker+'.png'}])
+    const content=html+'<img src="second"><img src="first">'
+    const plan=pictureOrder=>columnPage(platform,'plan',{html:content,images,pictureOrder})
+    assert.match((await plan(['first','second','first'])).mediaDigest,/^[0-9a-f]{64}$/)
+    for(const order of [['first','second'],['second','first','first']])
+      assert.match((await plan(order)).error,/图片数量或顺序/)
+    assert.deepEqual(calls,[])
+  })
+}
 
 test('Weibo can read the account before images finish loading, without writing during navigation',async t=>{
   const {calls,tabs}=page(t,'weibo',url=>{
@@ -60,6 +133,24 @@ test('Weibo can read the account before images finish loading, without writing d
   assert.ok(polls>1)
   assert.equal(calls.length,2)
 })
+
+for(const mode of ['root','data','image','error number','status','error map']){
+  test('Weibo rejects a stale PID before creating the draft / '+mode,async t=>{
+    const {calls}=page(t,'weibo',url=>{
+      assert.equal(url.host,'picupload.weibo.com')
+      const image={pid:'testphoto123'},data={pics:{pic_1:image}},result={data}
+      if(mode==='root')result.success='0'
+      if(mode==='data')data.ok=false
+      if(mode==='image')image.success='false'
+      if(mode==='error number')result.error_code=502
+      if(mode==='status')result.code=503
+      if(mode==='error map')data.errors={image:'未完成'}
+      return result
+    })
+    await assert.rejects(columnDraft({...article,platform:'weibo'},()=>{}),/微博未接受图片/)
+    assert.deepEqual(calls,['/interface/pic_upload.php'])
+  })
+}
 
 test('Weibo uploads once, keeps large IDs intact, stores the checkpoint before saving and opens only on request',async t=>{
   const id='5633333333333333333'

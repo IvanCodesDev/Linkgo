@@ -42,9 +42,10 @@ for(const platform of Object.keys(writers)){
       assert.equal(saves,1)
     })
   }
-  for(const stage of ['session','layout','save','verify','verify twice','changed','upload',...bjh?['list','user tab','pending']:[]]){
+  for(const stage of ['session','layout','save','verify','verify twice','changed','switch during read','upload',...bjh?['list','user tab','pending']:[]]){
     test(platform+' handles a stalled news editor at '+stage,async t=>{
       const calls=[],tabs=[],closed=[],records={},saved=[]
+      const switched=stage==='changed'||stage==='switch during read'
       let reads=0
       const timer=globalThis.setTimeout
       t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
@@ -83,8 +84,8 @@ for(const platform of Object.keys(writers)){
             return frame(bjh?{ready:true}:{verified:true})
           }
           if(action===stage)return never()
-          if(action==='session')return frame({ready:true,account:stage==='changed'&&reads?'other':'author'})
-          if(action==='layout')return frame(post.html)
+          if(action==='session')return frame({ready:true,account:switched&&reads?'other':'author'})
+          if(action==='layout')return frame(job.html)
           if(action==='slots')return frame({slots:['photo1']})
           if(action==='save')return frame({id})
           if(action==='list')return frame({addresses:[url]})
@@ -105,11 +106,11 @@ for(const platform of Object.keys(writers)){
         assert.equal(result.url,url)
         assert.ok(!result.verificationWarning)
         assert.equal(saved.length,1)
-      }else if(bjh&&['user tab','verify twice','changed'].includes(stage)){
+      }else if(bjh&&(switched||['user tab','verify twice'].includes(stage))){
         const result=await attempt
-        assert.match(result.verificationWarning,stage==='changed'?/账号已切换/:/未响应/)
+        assert.match(result.verificationWarning,switched?/账号已切换/:/未响应/)
       }else{
-        const reason=stage==='changed'?/账号已切换/:stage==='list'?/暂时无法读取草稿箱/:
+        const reason=switched?/账号已切换/:stage==='list'?/暂时无法读取草稿箱/:
           stage==='pending'?/未进入|未就绪|正在导航/:stage==='save'?/未确认保存/:/未响应|连接中断/
         await assert.rejects(attempt,reason)
       }
@@ -117,7 +118,10 @@ for(const platform of Object.keys(writers)){
       if(stage==='user tab')assert.equal(tabs.length,0)
       if(stage==='verify twice')assert.equal(reads,2)
       if(stage==='verify')assert.equal(reads,2)
-      if(stage==='changed')assert.equal(reads,1)
+      if(switched){
+        assert.equal(reads,1)
+        assert.equal(saved.length,1)
+      }
       if(stage==='save')assert.equal(calls.filter(c=>c==='save').length,1)
       if(stage==='upload')assert.equal(calls.filter(c=>c==='upload').length,1)
       assert.ok(calls.filter(c=>c==='save').length<=1)

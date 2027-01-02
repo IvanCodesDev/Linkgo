@@ -1,5 +1,5 @@
 import {draftDocumentReady,draftScript,withDraftTab,withUploadTab} from './draftTabs.js'
-import {imageData} from './imageData.js'
+import {articlePicturePlan,imageData} from './imageData.js'
 import {checkedArticleUploads,imageDigest,uploadCache,verifyDraftAccount} from './uploadCache.js'
 import {prepareToutiaoHtml} from './toutiaoHeadings.js'
 import {checkExcerpt} from './draftExcerpt.js'
@@ -21,8 +21,11 @@ export async function toutiaoEditor(action,payload) {
       (reviewing?ids.length!==1||ids[0]!==payload.receiptId:ids.length>0))
       throw new Error('头条号写作页未就绪')
     async function request(path,options={}) {
-      const response=await fetch(path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),...options})
+      const response=await fetch(path,{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(45000),...options,
+        redirect:options.method==='POST'?'error':'follow'})
+      if(response.redirected&&writing)throw Error('头条号保存请求发生跳转')
       if (response.status===401 || /\/auth\/page\/login/.test(response.url)) throw new Error(loginMessage)
+      if(response.redirected)throw Error('头条号请求发生跳转，请检查创作中心状态')
       if (response.status===403) throw new Error('头条号拒绝操作（HTTP 403）')
       if(response.headers?.has?.('retry-after'))throw Error('头条号暂时限制请求，请稍后再试')
       if(response.headers?.has?.('content-range'))throw Error('头条号未返回完整结果')
@@ -41,15 +44,23 @@ export async function toutiaoEditor(action,payload) {
       const issued=writing&&result.data?.pgc_id!=null
       if(/未登录|请先登录|登录已失效|not logged in/i.test(String(result.message||result.msg||'')))
         throw Error(issued?'头条号返回的草稿编号与登录状态冲突':loginMessage)
-      if(result.error||result.errors?.length)throw Error('头条号返回的操作状态不一致')
-      for(const key of ['code','err_no','error_code']){
+      // The writer can return the previous ID alongside a failed operation.
+      // Check both the envelope and its payload before trusting any field.
+      for(const item of [result,result.data]){
+        if(!item)continue
+        const errors=item.errors
+        if(item.error||errors&&(typeof errors!=='object'||Object.keys(errors).length)||
+          [item.success,item.ok].some(value=>[false,'false',0,'0'].includes(value))||
+          item!==result&&[item.error_code,item.err_no,item.errno,item.errorCode].some(value=>value!=null&&value!==0&&value!=='0'))
+          throw Error('头条号返回的操作状态不一致')
+      }
+      for(const key of ['code','err_no','error_code','errno','errorCode']){
         const value=result[key]
         if(value==null||value===0||value==='0')continue
         if((typeof value!=='string'&&!Number.isSafeInteger(value))||!(/^-?\d+$/.test(value)))throw new Error('头条号返回的操作状态无效')
         if(issued)throw Error('头条号返回的草稿编号与保存状态冲突')
         return value
       }
-      if(result.success===false||result.success==='false')throw new Error('头条号未确认操作')
     }
     if (action==='session') {
       const me=await request('/mp/agw/media/get_media_info')
@@ -65,8 +76,11 @@ export async function toutiaoEditor(action,payload) {
       return {ready:true,localAuthor:local?identifier(author.id):null,account}
     }
     if (action==='upload') {
-      if (!payload.data.startsWith('data:image/')) throw new Error('头条号图片格式无效')
-      const blob=await (await fetch(payload.data)).blob()
+      const format=/^data:(image\/[\w.+-]+)(?:;[^;,]+)*;base64,/i.exec(payload.data)
+      if(!format||payload.data.length===format[0].length)throw Error('头条号图片格式无效')
+      const raw=atob(payload.data.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      const blob=new Blob([bytes],{type:format[1]})
       const form=new FormData()
       form.append('upfile',blob,'linkgo.'+blob.type.split('/')[1].split('+')[0])
       const result=await request('/mp/agw/article_material/photo/upload_picture?type=ueditor&action=uploadimage&encode=utf-8',{method:'POST',body:form})
@@ -152,11 +166,16 @@ export async function verifyInWriter(expected) {
   const normalize=s=>s.replace(/[\s\u200b\ufeff]+/g,'')
   const controls='button,[role=button],[role=toolbar],[role=status],[hidden],[aria-hidden=true],script,style,.ProseMirror-separator,.emoji,[data-emoji]'
   const visible=node=>!node.closest?.(controls)&&(!node.checkVisibility||node.checkVisibility({visibilityProperty:true}))
-  const picture=img=>{
-    if(!visible(img)||img.complete&&img.naturalWidth===0)return
+  const picture=(img,coverUri)=>{
+    if(!visible(img))return
     try{
       const url=new URL(img.currentSrc||img.src)
-      if(url.protocol==='https:'&&!url.username&&!url.password&&url.pathname!=='/')return url.pathname
+      if(url.protocol!=='https:'||url.username||url.password||url.pathname==='/')return
+      if(coverUri&&!url.pathname.split('~')[0].endsWith('/'+coverUri.replace(/^\/+/,'')))return
+      // Only request the actual article or cover in our own review tab.
+      // A valid src can still be a blocked or undecodable resource.
+      if(!img.complete&&img.loading==='lazy')img.loading='eager'
+      if(img.complete&&img.naturalWidth>0)return url.pathname
     }catch{}
   }
   const template=document.createElement('template')
@@ -178,6 +197,16 @@ export async function verifyInWriter(expected) {
   const headingSelector='h1,h2,h3,h4,h5,h6'
   const headings=Array.from(template.content.querySelectorAll(headingSelector))
   const expectedCount=template.content.querySelectorAll('img').length
+  // Flattening adjacent cells preserves both the text and the image list.
+  // Compare the grid after removing editor controls, including empty cells.
+  const grids=root=>JSON.stringify(Array.from(root.querySelectorAll('table'),table=>
+    Array.from(table.rows,row=>Array.from(row.cells,cell=>[cell.colSpan,cell.rowSpan,normalize(cell.textContent)]))))
+  let expectedTables
+  if(template.content.querySelector?.('table')){
+    const source=template.content.cloneNode(true)
+    for(const img of source.querySelectorAll('img'))img.replaceWith('\ufffc')
+    expectedTables=grids(source)
+  }
   let pending='标题和正文编辑器尚未载入'
   for (let i=0;i<80;i++) {
     await new Promise(resolve=>setTimeout(resolve,300))
@@ -186,6 +215,9 @@ export async function verifyInWriter(expected) {
     const body=document.querySelector('.ProseMirror[contenteditable=true]')
     if (title?.value!==expected.title || !body||!visible(title)||!visible(body)) continue
     const clone=body.cloneNode(true)
+    // Keep the live/copy indexes paired even when reading a CodeMirror
+    // document removes a toolbar icon in front of the first article image.
+    const copies=clone.querySelectorAll('img')
     const codeSelector='.CodeMirror,.cm-editor'
     const codeBlocks=clone.querySelectorAll(codeSelector)
     body.querySelectorAll(codeSelector).forEach((node,i)=>{
@@ -193,19 +225,27 @@ export async function verifyInWriter(expected) {
       if(typeof code==='string')codeBlocks[i].textContent=code
     })
     const photos=[]
-    const copies=clone.querySelectorAll('img')
     const images=body.querySelectorAll('img')
     let waiting=false
     for(let n=0;n<images.length;n++){
       const img=images[n]
       if(!visible(img)){copies[n]?.remove();continue}
       const path=picture(img)
-      if(!path){waiting=true;break}
+      if(!path){waiting=true;continue}
       photos.push(path)
       copies[n]?.replaceWith('\ufffc')
     }
     if(waiting||photos.length!==expectedCount){pending='未找到全部正文图片或仍有临时预览';continue}
     for(const item of clone.querySelectorAll(controls))item.remove()
+    if(expectedTables){
+      const cells=body.querySelectorAll('th,td,th [style],td [style]')
+      if(grids(clone)!==expectedTables||Array.from(cells).some(el=>!el.closest(controls)&&
+        (el.matches('td,th')||normalize(el.textContent))&&
+        (!visible(el)||el.style.display==='none'||el.style.visibility==='hidden'))){
+        pending='表格行列、单元格内容或图片位置与原稿不符'
+        continue
+      }
+    }
     const text=normalize(clone.textContent)
     // Links and inline formatting can add decorations between text runs.
     // Match each run in order, retaining all markers and code lines.
@@ -221,13 +261,10 @@ export async function verifyInWriter(expected) {
     if (!complete) {pending='第 '+missing+' 段内容未完整恢复（共 '+blocks.length+' 段）';continue}
     const actual=Array.from(body.querySelectorAll(headingSelector))
     if (headings.some((heading,index)=>normalize(actual[index]?.textContent||'')!==normalize(heading.textContent))) {pending='编辑器未保留完整章节标题';continue}
-    if (expected.coverUri && !Array.from(document.images).some(img=>{
-      if(body.contains(img))return false
-      const path=picture(img)
-      if(!path)return false
-      const uri=expected.coverUri.replace(/^\/+/,'')
-      return path.split('~')[0].endsWith('/'+uri)
-    })) {pending='未找到独立封面';continue}
+    if (expected.coverUri && !Array.from(document.images).some(img=>!body.contains(img)&&picture(img,expected.coverUri))){
+      pending='未找到独立封面或图片仍在加载'
+      continue
+    }
     return photos.length?{verified:true,photos}:{verified:true}
   }
   return {error:pending}
@@ -236,6 +273,8 @@ export async function verifyInWriter(expected) {
 export async function toutiaoDraft(message,report,checkpoint) {
   const title=message.title.trim(),length=Array.from(title).length
   if (length<2 || length>30) throw new Error('头条号文章标题需为 2 至 30 个字')
+  const attachments={images:message.images??[],cover:message.cover}
+  const pictureOrder=message.verifyOnly?undefined:articlePicturePlan('头条号',{html:message.html,...attachments}).order
   // Delivery URLs may change host, size preset or signature on each open.
   // Compare the underlying object paths in order. Retain only the digest.
   const proof=photos=>photos?.length?imageDigest(JSON.stringify(photos.map(path=>path.split('~')[0]))):undefined
@@ -278,7 +317,11 @@ export async function toutiaoDraft(message,report,checkpoint) {
     report(34,'检查头条号登录状态')
     await loaded(tab.id,writer)
     const {localAuthor,account}=await run('session')
-    const assets=new Map(),images=message.images||[]
+    const html=await articleHtml(tab.id)
+    const slots=articlePicturePlan('头条号',{html,...attachments}).order
+    if(slots.length!==pictureOrder.length||slots.some((key,i)=>pictureOrder[i]!==key))
+      throw Error('头条号正文转换后图片数量或顺序已变化，已停止写入')
+    const assets=new Map(),images=attachments.images
     const cache=await uploadCache('toutiao',message.taskId,account,false,{deferWrites:true})
     const upload=checkedArticleUploads(cache,'头条号',images.length,asset=>asset.uri)
     async function confirmBatch(){
@@ -304,7 +347,6 @@ export async function toutiaoDraft(message,report,checkpoint) {
       if(error.message!==login&&!error.stopReads&&!error.pageTimeout&&!/未响应|限制请求/.test(error.message))await confirmBatch()
       throw error
     }
-    const html=await articleHtml(tab.id)
     await confirmBatch()
     upload.assertFresh()
     report(90,'保存头条号草稿')
@@ -328,6 +370,9 @@ export async function toutiaoDraft(message,report,checkpoint) {
         45000,'头条号核对页面未响应')
       if (!frame?.result?.verified) throw new Error(frame?.result?.error||'未确认完整稿件')
       if(mediaDigest&&await proof(frame.result.photos)!==mediaDigest)throw new Error('正文图片或图片顺序与原稿不符')
+      // The writer can take several seconds to hydrate a draft. Do not
+      // confirm an old account's cached DOM after the user switched.
+      await verifyDraftAccount('toutiao',message.taskId,account)
       return checkExcerpt(tab,address,title,message.excerpt)
     })
     const review=await read().catch(error=>{

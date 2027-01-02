@@ -12,6 +12,7 @@ const second='7121200000000000002'
 const title='技术稿的正文与图片'
 async function setup(t,opts){
   const log={writes:[],uploads:[],reads:0,checks:0}
+  let profileReads=0
   const client=await browserWriter(t,{origin,pages(url){
     if(url.href===origin+path)return '<script>window.__BJH__INIT__AUTH__="mock-only"</script><main>编辑页</main>'+
       (opts.limit?'<textarea maxlength="'+opts.limit+'" data-testid="news-title-input" placeholder="标题"></textarea>':'')
@@ -19,6 +20,11 @@ async function setup(t,opts){
       log.reads++
       const saved=log.writes[0]
       let body=saved.content
+      if(opts.cell){
+        const updated=body.replace(/首图<\/td><td>(<img[^>]*>)/,'首图$1</td><td>')
+        assert.notEqual(updated,body)
+        body=updated
+      }
       if(opts.swap)body=body.replace(/image-([02])/g,(_,n)=>'image-'+(2-Number(n)))
       if(opts.extra)body+='<p><img src="/image-3.png"></p>'
       if(opts.move)body=body.replace('结束段落','').replace('参考资料','参考资料结束段落')
@@ -32,7 +38,8 @@ async function setup(t,opts){
     const path=req.url.pathname
     if(path==='/builder/app/appinfo'){
       log.checks++
-      const switched=opts.changeAfter&&log.writes.length||opts.switch&&log.uploads.includes(1)
+      const switched=opts.changeAfter&&log.writes.length||opts.switch&&log.uploads.includes(1)||
+        opts.changeDuringRead&&log.reads&&++profileReads>1
       return {text:'{"errno":0,"errmsg":"success","data":{"user":{"userid":'+(switched?second:first)+'}}}'}
     }
     assert.equal(req.method,'POST')
@@ -41,12 +48,14 @@ async function setup(t,opts){
       log.uploads.push(i)
       if(opts.fail&&i===(opts.long?9:1))return {status:503}
       const asset='/image-'+(opts.alias&&i===1?0:i)+'.png'
-      return {json:{errno:0,errmsg:'success',ret:{https_url:origin+asset}}}
+      const stale=opts.staleUpload&&i===1?{success:'false'}:{}
+      return {json:{errno:0,errmsg:'success',ret:{https_url:origin+asset,...stale}}}
     }
     assert.equal(path,'/pcui/article/save')
     const saved=Object.fromEntries(new URLSearchParams(req.body.toString()))
     log.writes.push(saved)
     if(opts.interrupt)return {partial:true}
+    if(opts.staleSave)return {json:{errno:0,errmsg:'success',ret:{article_id:number,errors:{writer:'rejected'}}}}
     return {text:'bjhdraft({"errno":0,"errmsg":"success","ret":{"article_id":'+number+'}});'}
   }})
   const article={...technicalPost(client,'baijiahao',opts.long),title}
@@ -64,11 +73,11 @@ async function setup(t,opts){
   return {log,client,check,deliver}
 }
 
-for(const issue of ['fail','alias','switch'])test('baijiahao / before saving: '+issue+' then restart',async t=>{
+for(const issue of ['fail','alias','switch','staleUpload'])test('baijiahao / before saving: '+issue+' then restart',async t=>{
   const options={[issue]:true,long:issue==='fail'}
   const {log,client,check,deliver}=await setup(t,options)
   const result=await deliver()
-  assert.match(result.error||'',issue==='fail'?/上传失败/:issue==='alias'?/重复/:/账号已切换/,JSON.stringify(result))
+  assert.match(result.error||'',issue==='fail'||issue==='staleUpload'?/上传失败/:issue==='alias'?/重复/:/账号已切换/,JSON.stringify(result))
   assert.equal(log.writes.length,0)
   options[issue]=false
   await client.restart()
@@ -80,12 +89,14 @@ for(const issue of ['fail','alias','switch'])test('baijiahao / before saving: '+
   else assert.deepEqual(log.uploads,issue==='fail'?resumedUploads:[0,1,1,2])
 })
 
-for(const issue of ['swap','move','extra','changeAfter','hide'])test('baijiahao / read back a numbered draft after '+issue,async t=>{
+for(const issue of ['swap','move','extra','changeAfter','hide','cell','changeDuringRead'])test('baijiahao / read back a numbered draft after '+issue,async t=>{
   const options={[issue]:true}
   const {log,client,check,deliver}=await setup(t,options)
   const result=await deliver()
   assert.equal(result.url,address,JSON.stringify(result))
   assert.ok(result.verificationWarning,JSON.stringify(result))
+  if(issue==='cell')assert.match(result.verificationWarning,/表格/)
+  if(issue==='changeDuringRead')assert.match(result.verificationWarning,/账号已切换/)
   check()
   await client.restart()
   if(issue==='swap'){
@@ -114,8 +125,8 @@ test('baijiahao / a visible editor limit stops the article before uploading',asy
   check()
 })
 
-test('baijiahao / lost response with same title and swapped photos cannot confirm a draft after restart',async t=>{
-  const options={interrupt:true,swap:true}
+for(const issue of ['interrupt','staleSave'])test('baijiahao / '+issue+' response with same title and swapped photos cannot confirm a draft after restart',async t=>{
+  const options={[issue]:true,swap:true}
   const {log,client,check,deliver}=await setup(t,options)
   const result=await deliver()
   assert.match(result.error||'',/未确认保存/,JSON.stringify(result))

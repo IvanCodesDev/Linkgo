@@ -875,7 +875,16 @@ export async function creatorPage(platform,mode,data){
       check()
       if(!/^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(data.file))fail('配图格式不受支持')
       const type=data.file.slice(5,data.file.indexOf(';'))
-      const blob=new Blob([Uint8Array.from(atob(data.file.split(',')[1]),c=>c.charCodeAt(0))],{type})
+      const encoded=data.file.slice(data.file.indexOf(',')+1)
+      let bytes
+      if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
+      else{
+        const raw=atob(encoded)
+        bytes=new Uint8Array(raw.length)
+        for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+      }
+      if(!bytes.length)fail('配图内容为空')
+      const blob=new Blob([bytes],{type})
       let source=blob
       if(!x&&mode==='cover'){
         const bitmap=await createImageBitmap(blob)

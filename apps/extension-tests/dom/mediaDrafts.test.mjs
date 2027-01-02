@@ -153,6 +153,41 @@ function fixture(t,platform){
 }
 
 const distinct=[{marker:'cover',source:image},{marker:'body',source:image.replace('YQ==','Yg==')}]
+for(const [mode,content,files] of [
+  ['single',html.replace('src="body"', "src='body'"),distinct],
+  ['no image','<p>cover body</p>',distinct],
+  ['comment','<p>正文</p><!-- <img src="cover"><img src="body"> -->',distinct],
+  ['duplicate marker',html,[distinct[0],{...distinct[1],marker:'cover'}]],
+  ['attribute','<p title=\' src="cover"\'>body</p><img src="body">',distinct],
+  ['detached',html.replace('<img src="body">','<p>body</p>'),distinct],
+  ['missing second',html,distinct.slice(0,1)],
+  ['ambiguous',html.replace('src="body"','src="body" src="cover"'),distinct],
+  ['extra','<img src="xtra">'+html,distinct],
+  ['late missing',html.replace('<img src="body">',''),distinct],
+  ['unused cover',html.replace('<img src="cover">','<span>cover</span>'),distinct]
+]){
+  test('sohu / picture plan '+mode,async t=>{
+    const ctx=fixture(t,'sohu')
+    ctx.urls=['https://img.itc.cn/first.png','https://img.itc.cn/second.png']
+    const res=await ctx.send({html:content,images:files,cover:'cover'})
+    if(mode==='single'){
+      assert.ok(res.url,res.error)
+      assert.deepEqual([ctx.uploads,ctx.writes,ctx.posts],[2,1,0])
+    }else{
+      assert.deepEqual([ctx.tabs.length,ctx.uploads,ctx.writes,ctx.posts],[0,0,0,0],JSON.stringify(res))
+      assert.ok(res.error)
+    }
+  })
+}
+test('Sohu does not save if the editor moved a picture while parsing a malformed table',async t=>{
+  const ctx=fixture(t,'sohu')
+  ctx.urls=['https://img.itc.cn/first.png','https://img.itc.cn/second.png']
+  const html='<table><tr><td><img src="cover"></td></tr><img src="body"></table>'
+  const result=await ctx.send({html,images:distinct})
+  assert.match(result.error||'',/图片位置/)
+  assert.deepEqual([ctx.writes,ctx.posts],[0,0])
+})
+
 function flipPictures(body){
   const [first,second]=body.querySelectorAll('img')
   const url=first.src

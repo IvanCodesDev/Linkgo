@@ -27,7 +27,7 @@ const html='<h2>记录</h2><p>出发</p><img src="a"><p>广场</p><img src="b"><
 const src=n=>'https://tt.example.org/obj/asset-'+n+'.png'
 const rendered=html.replace('src="a"','src="'+src(1)+'"').replace('src="b"','src="'+src(2)+'"')
 
-for(const issue of ['stable','moved','missing','duplicate','blob','hidden','failed','cover','heading','end','title','address']){
+for(const issue of ['stable','moved','missing','duplicate','blob','hidden','failed','cover','pending','pending cover','lazy','code icon','heading','end','title','address']){
   test('Toutiao readback / '+issue,async t=>{
     fixture(t,address)
     const expected={html,title,coverUri:'asset-1.png',address}
@@ -35,6 +35,21 @@ for(const issue of ['stable','moved','missing','duplicate','blob','hidden','fail
       rendered+'<button><img src="'+src(1)+'">插图</button></main><img id="cover" src="'+src(1)+'~tplv-small.png?exp=4">'
     const editor=document.querySelector('main')
     const [first,second]=editor.querySelectorAll('img')
+    const cover=document.querySelector('#cover')
+    for(const img of [first,second,cover])Object.defineProperties(img,{
+      complete:{configurable:true,value:true},naturalWidth:{configurable:true,value:512}
+    })
+    if(issue==='code icon'){
+      editor.insertAdjacentHTML('afterbegin','<div class="cm-editor"><button><img src="'+src(4)+'"></button><div class="cm-content"></div></div>')
+      editor.querySelector('.cm-content').cmTile={root:{view:{state:{doc:'代码'}}}}
+      expected.html='<pre>代码</pre>'+html
+    }
+    if(issue==='pending'||issue==='pending cover')
+      Object.defineProperty(issue==='pending'?second:cover,'complete',{value:false})
+    if(issue==='lazy'){
+      second.loading='lazy'
+      Object.defineProperty(second,'complete',{get:()=>second.loading==='eager'})
+    }
     if(issue==='moved')editor.prepend(first)
     if(issue==='missing')second.remove()
     if(issue==='duplicate')editor.append(second.cloneNode())
@@ -47,11 +62,65 @@ for(const issue of ['stable','moved','missing','duplicate','blob','hidden','fail
     if(issue==='title')document.querySelector('textarea').value='另一篇文章'
     if(issue==='address')expected.address+='7'
     const result=await verifyInWriter(expected)
-    if(issue==='stable'){
+    if(['stable','lazy','code icon'].includes(issue)){
       assert.equal(result.verified,true,JSON.stringify(result))
       assert.deepEqual(result.photos,['/obj/asset-1.png','/obj/asset-2.png'])
+      if(issue==='lazy')assert.equal(second.loading,'eager')
     }else assert.ok(result.error,JSON.stringify(result))
-    assert.equal(editor.querySelectorAll('button img').length,1)
+    assert.equal(editor.querySelectorAll('button img').length,issue==='code icon'?2:1)
+  })
+}
+
+test('Toutiao wakes the whole gallery even when the first image is still waiting',async t=>{
+  fixture(t,address)
+  document.body.innerHTML='<textarea placeholder="标题">'+title+'</textarea><main class="ProseMirror" contenteditable="true">'+rendered+'</main>'
+  const [first,second]=document.images
+  first.loading=second.loading='lazy'
+  for(const img of document.images)Object.defineProperties(img,{
+    complete:{get:()=>first.loading==='eager'&&second.loading==='eager'},naturalWidth:{value:512}
+  })
+  assert.equal((await verifyInWriter({html,title,address})).verified,true)
+})
+
+const table='<table><tbody><tr><th colspan="2">设备</th><th>位置</th></tr>'+
+  '<tr><td>主机</td><td>图片</td><td><img src="a"></td></tr>'+
+  '<tr><td>电源</td><td><img src="b"></td><td></td></tr></tbody></table>'
+const tableHtml='<p>观察</p>'+table+'<p>记录完毕</p>'
+const tableLive=tableHtml.replace('src="a"','src="'+src(1)+'"').replace('src="b"','src="'+src(2)+'"')
+for(const platform of ['toutiao','baijiahao'])for(const scenario of ['same','with controls','flatten','shift text','change span','rowspan','move image','hide text','hide row','hide content','cell icon','moved caption','extra column']){
+  test(platform+' validates table structure and per-cell pictures / '+scenario,async t=>{
+    const bjh=platform==='baijiahao'
+    fixture(t,bjh?'https://baijiahao.baidu.com/builder/rc/edit?type=news&article_id='+id:address)
+    document.body.innerHTML='<textarea placeholder="标题">'+title+'</textarea><main class="ProseMirror" contenteditable="true">'+tableLive+'</main>'
+    const editor=document.querySelector('main'),live=editor.querySelector('table')
+    for(const img of live.querySelectorAll('img'))Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:512}})
+    const [heading,first,last]=live.rows
+    if(scenario==='with controls'){
+      first.cells[0].innerHTML='<p>主<b>机</b><button><img src="'+src(3)+'">删除行</button></p>'
+      first.cells[1].innerHTML='<p>图片</p><div role="toolbar">操作</div>'
+      last.cells[2].innerHTML='<br>'
+    }
+    if(scenario==='flatten')live.replaceWith(...Array.from(live.querySelectorAll('th,td')).flatMap(cell=>[...cell.childNodes]))
+    if(scenario==='shift text'){
+      first.cells[0].textContent='主'
+      first.cells[1].textContent='机图片'
+    }
+    if(scenario==='change span')heading.cells[0].colSpan=1
+    if(scenario==='rowspan')first.cells[0].rowSpan=2
+    if(scenario==='cell icon')first.cells[0].innerHTML='<div role="toolbar"><button><img src="'+src(4)+'">选中</button></div>主机'
+    if(scenario==='moved caption')first.cells[2].prepend('插图')
+    if(scenario==='hide content')first.cells[0].innerHTML='主<span style="visibility:hidden">机</span>'
+    if(scenario==='move image')last.cells[2].append(last.cells[1].querySelector('img'))
+    if(scenario==='hide text')first.cells[1].style.display='none'
+    if(scenario==='hide row')heading.hidden=true
+    if(scenario==='extra column')last.insertCell()
+    const snapshot=editor.innerHTML
+    const result=bjh?await baijiahaoPage('verify',{html:tableHtml,title,id,strict:true,checkPhotos:true}):
+      await verifyInWriter({html:tableHtml,title,address})
+    if(['same','with controls','cell icon'].includes(scenario))assert.equal(bjh?result.ready:result.verified,true,JSON.stringify(result))
+    else if(bjh)assert.equal(result.ready,false,JSON.stringify(result))
+    else assert.ok(result.error,JSON.stringify(result))
+    assert.equal(editor.innerHTML,snapshot)
   })
 }
 

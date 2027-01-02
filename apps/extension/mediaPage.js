@@ -141,7 +141,11 @@ export async function mediaPage(action,input){
       if(el.hasAttribute('href')&&(el.tagName!=='A'||!/^https?:\/\//i.test(el.getAttribute('href'))))el.removeAttribute('href')
     }
     const pictures=new Map(input.pictures||[])
-    for(const img of fragment.content.querySelectorAll('img')){
+    const slots=[...fragment.content.querySelectorAll('img')]
+    if(input.pictureOrder&&(slots.length!==input.pictureOrder.length||
+      slots.some((img,i)=>img.getAttribute('src')!==input.pictureOrder[i])))
+      return {error:'搜狐号正文图片位置已变化，请返回编辑器检查图片'}
+    for(const img of slots){
       const key=img.getAttribute('src')
       if(!key)return {error:'文章缺少图片地址'}
       if(sohu&&!input.read){
@@ -204,7 +208,11 @@ export async function mediaPage(action,input){
       if(action==='account')return {account:await accounts()}
       if(input.read||!input.account||await accounts()!==input.account)return {error:'搜狐号账号已变化，已停止写入'}
       if(action==='upload'){
-        const blob=await (await fetch(input.source)).blob()
+        const format=/^data:(image\/(?:png|jpeg|gif));base64,/i.exec(input.source)
+        if(!format||input.source.length===format[0].length)throw Error('图片为空或格式无效')
+        const raw=atob(input.source.slice(format[0].length)),bytes=new Uint8Array(raw.length)
+        for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+        const blob=new Blob([bytes],{type:format[1]})
         if(input.href&&location.href!==input.href)return {error:'搜狐号写作页已切换，已停止写入'}
         const form=new FormData()
         form.append('accountId',input.account)
@@ -247,7 +255,14 @@ export async function mediaPage(action,input){
     if(title.maxLength>0&&input.title.length>title.maxLength)return {error:'网易号标题超过 '+title.maxLength+' 字符'}
     const fields=all('input[type=file]').filter(el=>!el.disabled&&/\.docx?\b|wordprocessingml|msword/i.test(el.accept))
     if(fields.length!==1)return {error:'网易号未找到唯一的 Word 导入入口，请确认账号具有图文导入权限'}
-    const bytes=Uint8Array.from(atob(input.word),ch=>ch.charCodeAt(0))
+    const encoded=input.word
+    let bytes
+    if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded)
+    else{
+      const raw=atob(encoded)
+      bytes=new Uint8Array(raw.length)
+      for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i)
+    }
     const transfer=new DataTransfer()
     transfer.items.add(new File([bytes],fileTitle+'.docx',
       {type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}))

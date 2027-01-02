@@ -156,6 +156,10 @@ test('a numbered editor permits read-only account checks but never another save'
   location.searchParams.set('article_id','987')
   delete window.__BJH__INIT__AUTH__
   assert.equal((await baijiahaoPage('session',{readOnly:true})).account,'42')
+  assert.equal((await baijiahaoPage('session',{readOnly:true,receiptId:'987'})).account,'42')
+  assert.match((await baijiahaoPage('session',{readOnly:true,receiptId:'123'})).error,/指定稿件/)
+  location.searchParams.append('article_id','987')
+  assert.match((await baijiahaoPage('session',{readOnly:true,receiptId:'987'})).error,/指定稿件/)
   assert.match((await baijiahaoPage('save',article)).error,/已有稿件/)
 })
 
@@ -275,12 +279,11 @@ test('distinguishes session expiry from denied writing permission',async t=>{
   assert.match((await baijiahaoPage('session',{})).error,/HTTP 403/)
 })
 test('uploads a clipboard image as multipart and requires a hosted image receipt',async t=>{
-  const fetchData=globalThis.fetch
   let accepted=true
   setup(t,async(path,options)=>{
-    if(path.startsWith('data:'))return fetchData(path)
     assert.equal(path,'/pcui/picture/uploadproxy')
     assert.equal(options.body.get('media').type,'image/png')
+    assert.equal(await options.body.get('media').text(),'a')
     return Response.json({errno:0,errmsg:'success',ret:accepted?{https_url:'https://example.org/photo.png'}:{}})
   })
   const img={data:'data:image/png;base64,YQ=='}
@@ -320,6 +323,7 @@ for(const scenario of ['transient','switched','denied','outage']){
         if(action==='verify')return [{result:{ready:true}}]
         assert.equal(action,'session')
         assert.equal(payload.readOnly,true)
+        assert.equal(payload.receiptId,id)
         if(scenario==='denied')return [{result:{error:'百家号请求失败（HTTP 403）'}}]
         if(actions.length===1||scenario==='outage')return [{result:{error:'百家号请求失败（HTTP 504）'}}]
         return [{result:{account:scenario==='switched'?'99':'42'}}]
@@ -330,7 +334,7 @@ for(const scenario of ['transient','switched','denied','outage']){
     assert.equal(result.url,url)
     if(scenario==='transient')assert.deepEqual(result,{url})
     else assert.match(result.verificationWarning,scenario==='switched'?/账号已切换/:scenario==='denied'?/403/:/504/)
-    assert.deepEqual(actions,scenario==='denied'?['session']:scenario==='transient'?['session','session','verify']:['session','session'])
+    assert.deepEqual(actions,scenario==='denied'?['session']:scenario==='transient'?['session','session','verify','session']:['session','session'])
   })
 }
 
