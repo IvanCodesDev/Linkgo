@@ -11,6 +11,16 @@ const owners='linkgo:owner:v1:'
 const switched='当前账号已切换，请切回原账号后重试'
 let pruning
 const claims=new Map()
+const writers=new Map()
+
+// Only order local storage operations for the same platform and task.
+// Network calls, including verification of the account, stay outside.
+async function withTaskStorage(key,work){
+  const previous=claims.get(key)
+  const claim=previous?previous.then(work,work):work()
+  claims.set(key,claim)
+  try{return await claim}finally{if(claims.get(key)===claim)claims.delete(key)}
+}
 
 // Account identity belongs to the task, not to the short-lived upload cache.
 // Retain only the digest. A read-only verification never claims a new owner.
@@ -19,20 +29,21 @@ export async function bindDraftAccount(platform,taskId,account,verifyOnly){
   if(pruning)await pruning.catch(()=>{})
   await checkOwner(platform,taskId,account?await imageDigest(platform+':'+account):null,verifyOnly)
 }
-async function checkOwner(platform,taskId,owner,verifyOnly){
+async function checkOwner(platform,taskId,owner,verifyOnly,open){
   const key=owners+platform+':'+taskId
+  const legacy=prefix+platform+':'+taskId
   const storage=chrome.storage.local
-  // A second tab can resume while the first storage.set is still in flight.
-  // Serialize only the short ownership check, not uploads or unrelated tasks.
-  const previous=claims.get(key)
-  const claim=(async()=>{
-    if(previous)await previous.catch(()=>{})
+  return withTaskStorage(key,async()=>{
     const bound=(await storage.get(key))[key]
     if(bound&&bound!==owner)throw new Error(switched)
+    // Older tasks kept their only owner in the upload record. A direct
+    // readback or repair can run before startup cleanup promotes that ID.
+    // Read it under the same task lock and never claim it on verification.
+    const saved=open||!bound?(await storage.get(legacy))[legacy]:undefined
+    if(saved?.owner&&saved.owner!==owner)throw new Error(switched)
     if(owner&&!bound&&!verifyOnly)await storage.set({[key]:owner})
-  })()
-  claims.set(key,claim)
-  try{await claim}finally{if(claims.get(key)===claim)claims.delete(key)}
+    if(owner&&!verifyOnly&&open)return open(saved)
+  })
 }
 
 // Older drafts have no binding. Readback must not register the current user
@@ -41,10 +52,10 @@ export async function verifyDraftAccount(platform,taskId,read){
   if(!taskId||!globalThis.chrome?.storage?.local)return
   if(pruning)await pruning.catch(()=>{})
   const key=owners+platform+':'+taskId
-  await claims.get(key)?.catch(()=>{})
   const legacy=prefix+platform+':'+taskId
   const storage=chrome.storage.local
-  const bound=(await storage.get(key))[key]??(await storage.get(legacy))[legacy]?.owner
+  const bound=await withTaskStorage(key,async()=>
+    (await storage.get(key))[key]??(await storage.get(legacy))[legacy]?.owner)
   if(!bound)return
   const account=await read()
   if(!account||await imageDigest(platform+':'+account)!==bound)throw new Error(switched)
@@ -69,6 +80,24 @@ export function mediaLinkReady(url){
   return true
 }
 
+export function privateMediaParameter(name){
+  return /token|credential|signature|authorization|accesskey|secret|^(?:x-(?:orig-)?)?(?:sign|authkey)$|^(?:auth_key|q-ak)$/i.test(name)
+}
+
+// WeChat and CSDN embed these URLs verbatim in a draft. A valid preview
+// can still expire before publication. Inspect fragments too, without ever
+// stripping a signature or changing a public resize/format parameter.
+export function temporaryMediaLink(url){
+  const temporary=key=>privateMediaParameter(key)||
+    /^(?:sig|(?:x-(?:(?:orig|oss|amz|goog)-)?)?expires|q-(?:key|sign)-time)$/i.test(key)
+  for(const key of url.searchParams.keys())if(temporary(key))return true
+  if(url.hash){
+    const fragment=new URLSearchParams(url.hash.slice(1).replaceAll('?','&'))
+    for(const key of fragment.keys())if(temporary(key))return true
+  }
+  return false
+}
+
 // Within one submission a repeated image may share an upload. A delayed
 // callback for a *different* file must not silently duplicate a previous
 // photo. Restrict path-only comparisons to the known object CDNs.
@@ -78,9 +107,11 @@ export function articleImageBatch(name,total,objectId){
     get:digest=>files.get(digest),
     // A slow later upload can outlive an earlier signed receipt. Check the
     // original URLs just before committing the body, without logging them.
-    assertFresh(){
+    assertFresh({permanent=false}={}){
       for(const [position,src] of timed){
-        if(!mediaLinkReady(new URL(src)))throw Error(name+'第 '+position+'/'+total+' 张图片地址即将失效，请重试此平台')
+        const url=new URL(src)
+        if(!mediaLinkReady(url))throw Error(name+'第 '+position+'/'+total+' 张图片地址即将失效，请重试此平台')
+        if(permanent&&temporaryMediaLink(url))throw Error(name+'第 '+position+'/'+total+' 张图片仅收到临时地址，已停止写入，请稍后重试此平台')
       }
     },
     record(digest,asset,position){
@@ -90,12 +121,13 @@ export function articleImageBatch(name,total,objectId){
       if(typeof asset.url!=='string'||!url||!['http:','https:'].includes(url.protocol)||
         url.username||url.password||url.pathname==='/'||!mediaLinkReady(url))
         throw Error(label+'地址无效或已过期，请重试此平台')
-      const hasQuery=!!url.search
+      const hasParameters=!!(url.search||url.hash)
       url.hash=''
       // A different expiry or temporary signature does not indicate a
       // different file. Preserve identifiers on query-based image services.
       for(const param of [...url.searchParams.keys()]){
-        if(/^(?:x-(?:oss|amz)-.+|signature|expires|sign|token|auth_key)$/i.test(param))url.searchParams.delete(param)
+        if(/^(?:x-(?:oss|amz)-.+|(?:x-(?:orig-)?)?(?:expires|sign|authkey)|signature|token|auth_key|q-(?:ak|signature|sign-time|key-time|sign-algorithm|header-list|url-param-list))$/i.test(param))
+          url.searchParams.delete(param)
       }
       const key=/(^|\.)(csdnimg\.cn|qpic\.cn|qlogo\.cn)$/i.test(url.hostname)?
         url.host+url.pathname:url.href
@@ -113,7 +145,7 @@ export function articleImageBatch(name,total,objectId){
           throw Error(label+'与第 '+prior.position+' 张地址重复，已停止写入')
       }
       for(const value of keys)if(!objects.has(value))objects.set(value,{digest,position})
-      if(hasQuery)timed.set(position,asset.url)
+      if(hasParameters)timed.set(position,asset.url)
       else timed.delete(position)
       files.set(digest,asset)
     }
@@ -151,6 +183,8 @@ export function checkedArticleUploads(cache,name,total,objectId){
   return Object.assign(transfer,{assertFresh:batch.assertFresh})
 }
 
+const requiresPermanentLinks=platform=>platform==='wechat'||platform==='csdn'||platform==='huawei'||platform==='aliyun'
+
 function reusable(image,platform){
   if(platform==='notion')return typeof image?.fileId==='string'&&
     /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(image.fileId)&&
@@ -159,9 +193,10 @@ function reusable(image,platform){
   try{
     const url=new URL(image.url)
     if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.href.length>4096)return false
+    if(requiresPermanentLinks(platform))return !temporaryMediaLink(url)&&mediaLinkReady(url)
     // Never persist signed upload requests or private session parameters.
     for(const name of url.searchParams.keys()){
-      if(/token|credential|signature|authorization|accesskey|secret|^(?:x-orig-)?sign$|^x-orig-authkey$|^auth_key$/i.test(name))return false
+      if(privateMediaParameter(name))return false
     }
     return mediaLinkReady(url)
   }catch{return false}
@@ -173,27 +208,42 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false,{defe
   if(!taskId||!globalThis.chrome?.storage?.local)return uncached
   const storage=chrome.storage.local
   const key=prefix+platform+':'+taskId
+  const lock=owners+platform+':'+taskId
   if(pruning)await pruning.catch(()=>{})
   const owner=account?await imageDigest(platform+':'+account):null
-  const saved=(await storage.get(key))[key]
-  const last=saved?.updatedAt??saved?.startedAt
-  const fresh=saved?.owner===owner&&saved?.entries&&Number.isFinite(last)&&last<=Date.now()&&Date.now()-last<lifetime
-  if(saved?.owner&&saved.owner!==owner)throw new Error(switched)
-  await checkOwner(platform,taskId,owner,verifyOnly)
-  if(!owner||verifyOnly)return uncached
-  const record=fresh?(deferWrites?structuredClone(saved):saved):{owner,startedAt:Date.now(),entries:{}}
-  // The durable owner is already bound. Writers with a separate account
-  // recheck keep unverified URLs in this invocation until they call flush.
-  if(!fresh&&!deferWrites)await storage.set({[key]:record})
+  const record=await checkOwner(platform,taskId,owner,verifyOnly,async saved=>{
+    const last=saved?.updatedAt??saved?.startedAt
+    const fresh=saved?.owner===owner&&saved?.entries&&Number.isFinite(last)&&last<=Date.now()&&Date.now()-last<lifetime
+    const next=fresh?structuredClone(saved):{owner,startedAt:Date.now(),entries:{}}
+    // Do not copy unsafe references from a previous version into a later
+    // checkpoint, even when the next upload is for a different image.
+    if(fresh&&requiresPermanentLinks(platform)){
+      for(const [id,image] of Object.entries(next.entries)){
+        if(reusable(image,platform))continue
+        delete next.entries[id]
+        if(next.times)delete next.times[id]
+      }
+    }
+    if(!fresh&&!deferWrites)await storage.set({[key]:next})
+    // A resumed writer takes over only after the owner and checkpoint are
+    // ready. Never keep an interrupted writer's media alive for this guard.
+    for(const [task,ref] of writers)if(!ref.deref())writers.delete(task)
+    writers.set(lock,new WeakRef(next))
+    return next
+  })
+  if(!record)return uncached
+  const currentWriter=()=>writers.get(lock)?.deref()===record
   const uploading=new Map()
   let writes=Promise.resolve(),cleared=false,dirty=false
   async function flush(){
-    if(cleared||!dirty)return
+    if(cleared||!dirty||!currentWriter())return writes
     dirty=false
     // A later upload can finish before an earlier disk write settles.
     // Only the verified batch is allowed in a deferred snapshot.
     const snapshot=deferWrites?structuredClone(record):record
-    writes=writes.then(()=>cleared?undefined:storage.set({[key]:snapshot})).catch(()=>{})
+    writes=withTaskStorage(lock,async()=>{
+      if(!cleared&&currentWriter())await storage.set({[key]:snapshot})
+    }).catch(()=>{})
     await writes
   }
   async function save(id,upload){
@@ -201,7 +251,7 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false,{defe
     if(!reusable(result,platform))return result
     const {url,uri,width,height,fileId,objectDigest}=result
     record.entries[id]=platform==='notion'?{fileId,expiresAt:result.expiresAt}:{url,uri,width,height,fileId}
-    if(platform==='modelscope'&&typeof objectDigest==='string'&&/^[a-f0-9]{64}$/.test(objectDigest))
+    if((platform==='modelscope'||platform==='aliyun')&&typeof objectDigest==='string'&&/^[a-f0-9]{64}$/.test(objectDigest))
       record.entries[id].objectDigest=objectDigest
     if(cleared)return result
     record.times??={}
@@ -245,8 +295,11 @@ export async function uploadCache(platform,taskId,account,verifyOnly=false,{defe
     },
     async clear(){
       cleared=true
-      await writes
-      if(storage.remove)await storage.remove(key).catch(()=>{})
+      await withTaskStorage(lock,async()=>{
+        if(!currentWriter())return
+        writers.delete(lock)
+        if(storage.remove)await storage.remove(key).catch(()=>{})
+      })
     }
   }
 }

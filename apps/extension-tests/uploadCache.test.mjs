@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {articleImageBatch,mediaLinkReady,uploadCache,pruneUploadCache,verifyDraftAccount,imageDigest} from '../extension/uploadCache.js'
+import {articleImageBatch,mediaLinkReady,uploadCache,pruneUploadCache,verifyDraftAccount,bindDraftAccount,imageDigest} from '../extension/uploadCache.js'
 import {communityDraft} from '../extension/communityDraft.js'
 import {aliyunDraft} from '../extension/aliyunDraft.js'
 import {primebotDraft} from '../extension/primebotDraft.js'
@@ -40,6 +40,22 @@ test('uploaded object ownership is scoped to one article and known object CDN pa
   assert.throws(()=>group.record('a',{url:'https://cdn.example/image?X-Amz-Signature=other&file=2'},1),/地址重复/)
 })
 
+test('changing only CDN delivery parameters cannot assign one uploaded object to two different images',()=>{
+  for(const [first,second] of [
+    ['X-Expires=9000000000&X-Sign=first','x-expires=9100000000&x-sign=second'],
+    ['x-orig-expires=9000000000&x-orig-sign=first','x-orig-expires=9100000000&x-orig-authkey=second'],
+    ['q-sign-time=1%3B9000000000&q-signature=first','q-key-time=1%3B9100000000&q-signature=second'],
+  ]){
+    const group=articleImageBatch('测试',3)
+    const url='https://cdn.example/preview?file=1&'+first
+    group.record('a',{url},1)
+    group.record('b',{url:'https://cdn.example/preview?file=2&'+second},2)
+    assert.throws(()=>group.record('c',{url:'https://cdn.example/preview?file=1&'+second},3),/第 3\/3 张图片与第 1 张地址重复/)
+    assert.equal(group.get('a').url,url)
+    assert.equal(group.get('c'),undefined)
+  }
+})
+
 test('private CDN links check every original and delivery deadline and never cache signed parameters',async t=>{
   const db=setup(t)
   const now=1800000000
@@ -54,10 +70,56 @@ test('private CDN links check every original and delivery deadline and never cac
     assert.equal(read('x-expires=1900000000&'+tail),false,tail)
   }
   const cache=await uploadCache('huawei','test','owner')
-  for(const key of ['x-orig-sign','x-orig-authkey']){
+  for(const key of ['x-orig-sign','x-orig-authkey','X-Sign','authkey','q-signature','q-ak']){
     await cache.use(key,async()=>({url:'https://cdn.example/picture?'+key+'=private-placeholder'}))
   }
   assert.doesNotMatch(JSON.stringify(db),/private-placeholder/)
+})
+
+for(const platform of ['wechat','csdn']){
+  test(platform+' / temporary image addresses never enter the next upload snapshot',async t=>{
+    const db=setup(t)
+    const host=platform==='wechat'?'mmbiz.qpic.cn':'i-blog.csdnimg.cn'
+    const base='https://'+host+'/picture.png'
+    const open=()=>uploadCache(platform,'retry','alice',false,{deferWrites:true})
+    const temporary=['?token=test','?Expires=4102444800&Signature=test','?X-OSS-Expires=3600',
+      '?x-amz-expires=600','?x-goog-expires=180','?q-key-time=1;4102444800','?sig=test',
+      '#token=test','#?auth_key=test','#preview?%74oken=test','?wx_fmt=png#imgIndex=1&x-sign=test']
+    const normal=['?wx_fmt=png&from=appmsg&wx_lazy=1','?wx_fmt=jpeg#imgIndex=1','?x-oss-process=image/resize,w_1600']
+    const first=await open()
+    for(const key of [...temporary,...normal]){
+      await first.use(key,async()=>({url:base+key}))
+      await first.flush()
+    }
+    const storageKey='linkgo:uploads:v1:'+platform+':retry'
+    assert.deepEqual(Object.values(db[storageKey].entries).map(item=>item.url),normal.map(key=>base+key))
+    // An older build could have cached a URL with the token in a fragment.
+    const old='body:'+await imageDigest('legacy')
+    db[storageKey].entries[old]={url:base+'#token=legacy'}
+    db[storageKey].times[old]=Date.now()
+    const next=await open()
+    for(const key of normal)assert.equal((await next.use(key,()=>assert.fail('reused'))).url,base+key)
+    for(const key of [...temporary,'legacy']){
+      const asset=await next.use(key,async()=>({url:base}))
+      assert.equal(asset.url,base)
+      await next.flush()
+      assert.doesNotMatch(JSON.stringify(db),/token=legacy/)
+    }
+  })
+}
+
+test('a draft requiring permanent media rejects temporary URLs without changing other writers',()=>{
+  for(const suffix of ['?sig=test','#token=test','?X-OSS-Expires=2400','?q-sign-time=1;4102444800']){
+    const batch=articleImageBatch('公众号',3)
+    batch.record('first',{url:'https://mmbiz.qpic.cn/photo1?wx_fmt=png#imgIndex=1'},1)
+    batch.record('second',{url:'https://mmbiz.qpic.cn/photo2'+suffix},2)
+    assert.doesNotThrow(()=>batch.assertFresh())
+    assert.throws(()=>batch.assertFresh({permanent:true}),error=>{
+      assert.match(error.message,/第 2\/3 张图片.*临时/)
+      assert.doesNotMatch(error.message,/https|test|qpic/)
+      return true
+    })
+  }
 })
 
 test('upload cache scopes committed media to the same account, platform, job, role and image bytes',async t=>{
@@ -141,6 +203,138 @@ test('a slow checkpoint cannot overwrite a newer image and clear waits for stora
   assert.ok(db['linkgo:owner:v1:wechat:draft'])
 })
 
+for(const deferWrites of [false,true]){
+  const key='linkgo:uploads:v1:primebot:draft'
+  const open=(id='draft',account='owner',verify=false)=>uploadCache('primebot',id,account,verify,{deferWrites})
+  const picture=name=>({url:'https://cdn.example/'+name+'.png'})
+  const send=async(cache,name)=>{
+    const result=await cache.use('picture',async()=>picture(name))
+    await cache.flush()
+    return result.url
+  }
+  test('resuming waits for the last photo checkpoint but not unrelated uploads, deferred='+deferWrites,{timeout:3000},async t=>{
+    const db=setup(t),first=await open()
+    const writing=Promise.withResolvers(),resume=Promise.withResolvers()
+    const set=chrome.storage.local.set
+    t.mock.method(chrome.storage.local,'set',async data=>{
+      if(data[key]){
+        writing.resolve()
+        await resume.promise
+      }
+      await set(data)
+    })
+    const previous=send(first,'first')
+    await writing.promise
+    const retry=open()
+    await send(await open('other'),'unrelated')
+    resume.resolve()
+    await previous
+    const next=await retry
+    const found=await next.use('picture',()=>assert.fail('the stored image should not upload twice'))
+    assert.equal(found.url,picture('first').url)
+    await first.clear()
+    assert.equal(Object.values(db[key].entries)[0].url,found.url)
+    await next.clear()
+    assert.equal(db[key],undefined)
+  })
+
+  test('a late image upload cannot replace or clear a resumed checkpoint, deferred='+deferWrites,{timeout:3000},async t=>{
+    const db=setup(t),first=await open()
+    const started=Promise.withResolvers(),late=Promise.withResolvers()
+    const pending=first.use('picture',async()=>{started.resolve();return late.promise})
+    await started.promise
+    const retry=await open()
+    await open('draft','owner',true)
+    await assert.rejects(open('draft','other'),/账号已切换/)
+    await bindDraftAccount('primebot','draft','owner',false)
+    await verifyDraftAccount('primebot','draft',async()=>'owner')
+    await send(retry,'resumed')
+    late.resolve(picture('late'))
+    await pending
+    await first.flush()
+    assert.equal(Object.values(db[key].entries)[0].url,picture('resumed').url)
+    await first.clear()
+    assert.equal(Object.values(db[key].entries)[0].url,picture('resumed').url)
+    await retry.clear()
+    assert.equal(db[key],undefined)
+    assert.equal(db['linkgo:owner:v1:primebot:draft'],await imageDigest('primebot:owner'))
+  })
+}
+
+test('a new upload cannot read a discarded image during slow storage cleanup',{timeout:3000},async t=>{
+  const db=setup(t)
+  const key='linkgo:uploads:v1:wechat:expired'
+  const open=()=>uploadCache('wechat','expired','owner')
+  const first=await open()
+  const picture=version=>({url:'https://cdn.example/'+version})
+  await first.use('same',async()=>picture('old'))
+  const remove=chrome.storage.local.remove
+  const removing=Promise.withResolvers(),resume=Promise.withResolvers()
+  t.mock.method(chrome.storage.local,'remove',async name=>{
+    removing.resolve()
+    await resume.promise
+    await remove(name)
+  })
+  const clearing=first.clear()
+  await removing.promise
+  const retry=open()
+  await uploadCache('wechat','unrelated','owner')
+  resume.resolve()
+  await clearing
+  const result=await (await retry).use('same',async()=>picture('new'))
+  assert.equal(result.url,picture('new').url)
+  assert.equal(Object.values(db[key].entries)[0].url,result.url)
+})
+
+test('a failed checkpoint read does not retire the writer that is still uploading',async t=>{
+  const db=setup(t)
+  const key='linkgo:uploads:v1:wechat:interrupted'
+  const open=()=>uploadCache('wechat','interrupted','owner',false,{deferWrites:true})
+  const first=await open()
+  const read=chrome.storage.local.get
+  const get=t.mock.method(chrome.storage.local,'get',async name=>{
+    if(name===key)throw Error('disk unavailable')
+    return read(name)
+  })
+  await assert.rejects(open(),/disk unavailable/)
+  get.mock.restore()
+  const image=await first.use('photo',async()=>({url:'https://cdn.example/photo'}))
+  await first.flush()
+  assert.equal(Object.values(db[key].entries)[0].url,image.url)
+  const retry=await open()
+  assert.equal((await retry.use('photo',()=>assert.fail('already stored'))).url,image.url)
+})
+
+test('a deferred snapshot cannot reappear after a resumed draft has finished',async t=>{
+  const db=setup(t)
+  const open=()=>uploadCache('wechat','task','owner',false,{deferWrites:true})
+  const first=await open()
+  await first.use('a',async()=>({url:'https://cdn.example/image.png'}))
+  await (await open()).clear()
+  await first.flush()
+  assert.deepEqual(db,{'linkgo:owner:v1:wechat:task':await imageDigest('wechat:owner')})
+})
+
+test('a second flush still waits for the same approved batch to reach the disk',{timeout:3000},async t=>{
+  setup(t)
+  const cache=await uploadCache('wechat','task','owner',false,{deferWrites:true})
+  const writing=Promise.withResolvers(),resume=Promise.withResolvers()
+  const events=[]
+  t.mock.method(chrome.storage.local,'set',async()=>{
+    writing.resolve()
+    await resume.promise
+    events.push('stored')
+  })
+  await cache.use('a',async()=>({url:'https://cdn.example/image.png'}))
+  const first=cache.flush()
+  await writing.promise
+  const barrier=cache.flush().then(()=>events.push('ready'))
+  await new Promise(resolve=>setImmediate(resolve))
+  resume.resolve()
+  await Promise.all([first,barrier])
+  assert.deepEqual(events,['stored','ready'])
+})
+
 test('expired entries, signed requests and interrupted uploads never count as reusable assets',async t=>{
   const db=setup(t)
   db['delivery:untouched']={result:{url:'https://example.org/1'}}
@@ -189,6 +383,26 @@ test('read-only checks neither create bindings nor let a different account reuse
   await assert.rejects(verify(async()=>null),/账号已切换/)
   await assert.rejects(uploadCache('toutiao','read','first',true),/账号已切换/)
   assert.deepEqual(db,{'linkgo:owner:v1:toutiao:read':await imageDigest('toutiao:second')})
+})
+
+test('direct verification and repair inherit legacy upload ownership, even before expired links are pruned',async t=>{
+  const db=setup(t)
+  for(const platform of ['yuque','cnblogs','modelscope','aistudio']){
+    const key='linkgo:uploads:v1:'+platform+':saved'
+    const bound='linkgo:owner:v1:'+platform+':saved'
+    const original=await imageDigest(platform+':first')
+    db[key]={owner:original,startedAt:Date.now()-3600000,entries:{}}
+    const check=(account,readOnly)=>bindDraftAccount(platform,'saved',account,readOnly)
+    await assert.rejects(check('second',true),/账号已切换/)
+    await assert.rejects(check(null,true),/账号已切换/)
+    await assert.rejects(check('second',false),/账号已切换/)
+    await check('first',true)
+    assert.equal(db[bound],undefined)
+    await check('first',false)
+    assert.equal(db[bound],original)
+    delete db[key]
+    await assert.rejects(check('second',true),/账号已切换/)
+  }
 })
 
 test('a second tab cannot race a pending first account binding or block unrelated tasks',async t=>{
@@ -362,7 +576,7 @@ test('Tencent verifies each checkpoint before skipping it, even when image count
   }}
   function run(text){
     const images=Array.from(text,(value,i)=>({marker:'asset'+i,source:'data:image/png;base64,'+btoa(value)}))
-    return communityDraft({platform:'tencent',taskId:'demo',title:'例子',images,markdown:images.map(i=>i.marker).join(' ')},()=>{})
+    return communityDraft({platform:'tencent',taskId:'demo',title:'例子',images,markdown:images.map(i=>'![]('+i.marker+')').join(' ')},()=>{})
   }
   db['community:tencent:demo']={startedAt:Date.now(),pendingUrls:['https://cdn.example/unknown'],
     digests:[await imageDigest('data:image/png;base64,'+btoa('a'))]}
@@ -378,7 +592,7 @@ test('Tencent verifies each checkpoint before skipping it, even when image count
   account='author'
   await run('adc')
   assert.deepEqual(attempts,['a','b','c','d','c'])
-  assert.equal(saved,'https://cdn.example/a https://cdn.example/d https://cdn.example/c')
+  assert.equal(saved,'![](https://cdn.example/a) ![](https://cdn.example/d) ![](https://cdn.example/c)')
   assert.equal(db['community:tencent:demo'].owner,await imageDigest('tencent:author'))
   account='other'
   await assert.rejects(run('adc'),/账号已切换/)
@@ -404,13 +618,13 @@ test('51CTO keeps two markers for an identical picture but uploads it just once'
     if(func.name==='readCtoBlock')return [{result:null}]
     if(args[0]==='ready')return [{result:{ready:true,account:'35'}}]
     if(args[0]==='save'){
-      assert.equal(args[2],url+' 前后 '+url)
+      assert.equal(args[2],'![]('+url+') 前后 ![]('+url+')')
       return [{result:{url:'https://blog.51cto.com/blogger/draft/7812'}}]
     }
     uploads++
     return [{result:{url}}]
   }}
-  await communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'picA 前后 picB'},()=>{})
+  await communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'![](picA) 前后 ![](picB)'},()=>{})
   assert.equal(uploads,1)
 })
 
@@ -425,13 +639,13 @@ test('51CTO renews only the expired photo on retry and never writes an expired l
     if(args[0]==='ready')return [{result:{ready:true,account:'35'}}]
     if(args[0]==='save'){
       saves++
-      assert.equal(args[2],'https://s2.51cto.com/3.png https://s2.51cto.com/2.png')
+      assert.equal(args[2],'![](https://s2.51cto.com/3.png) ![](https://s2.51cto.com/2.png)')
       return [{result:{url:'https://blog.51cto.com/blogger/draft/7812'}}]
     }
     if(++uploads===2)now+=90000
     return [{result:{url:'https://s2.51cto.com/'+uploads+'.png'+(uploads===1?'?Expires=1800000100':'')}}]
   }}
-  const send=()=>communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'picA picB'},()=>{})
+  const send=()=>communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'![](picA) ![](picB)'},()=>{})
   await assert.rejects(send(),/1\/2 张图片链接已过期/)
   assert.equal(saves,0)
   await send()
@@ -449,13 +663,13 @@ test('51CTO uses confirmed image addresses only when the same author resumes',as
     if(func.name==='readCtoBlock')return [{result:null}]
     if(args[0]==='ready')return [{result:{ready:true,account:author}}]
     if(args[0]==='save'){
-      assert.equal(args[2],'https://s2.51cto.com/1.png https://s2.51cto.com/3.png')
+      assert.equal(args[2],'![](https://s2.51cto.com/1.png) ![](https://s2.51cto.com/3.png)')
       return [{result:{url:'https://blog.51cto.com/blogger/draft/7812'}}]
     }
     ++attempts
     return [{result:attempts===2?{error:'上传中断'}:{url:'https://s2.51cto.com/'+attempts+'.png'}}]
   }}
-  const send=()=>communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'picA picB'},()=>{})
+  const send=()=>communityDraft({platform:'51cto',taskId:'test',title:'测试',images,markdown:'![](picA) ![](picB)'},()=>{})
   await assert.rejects(send(),/2\/2/)
   author='36'
   await assert.rejects(send(),/账号已切换/)

@@ -1,7 +1,105 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {imageData,expandTaskPictures} from '../extension/imageData.js'
+import {articlePicturePlan,imageData,expandTaskPictures} from '../extension/imageData.js'
 import {createHash} from 'node:crypto'
+import {runInNewContext} from 'node:vm'
+import {uploadCto} from '../extension/upload51cto.js'
+import {oscRequest} from '../extension/oschinaDraft.js'
+import {primebotEditor} from '../extension/primebotDraft.js'
+
+const key='linkgoasset'+'a'.repeat(32)
+const tag='<img alt="sample" src="'+key+'">'
+const literal='![demo]('+key+')'
+const hosted='https://example.org/new.png'
+const urls=new Map([[key,hosted]])
+const planFor=(markdown,html=tag)=>articlePicturePlan('测试',{html,markdown,images:[{marker:key}]})
+for(const [name,prefix] of Object.entries({
+  fenced:'~~~md\n'+literal+'\n~~~',
+  listFence:'12. ~~~md\n    '+literal+'\n    ~~~',
+  indentedListCode:'- item\n\n      '+literal,
+  tableSample:'<table><tr><td>'+literal+'</td></tr></table>',
+  quoted:'> \x60\x60\x60html\r\n> '+tag+'\r\n> \x60\x60\x60',
+  indent:'    '+literal,
+  inline:'\x60'+literal+'\x60',
+  multiline:'示例 \x60\x60开头\n'+tag+' '+literal+'\x60\x60 结束',
+  escaped:'\\'+literal,
+  escapedTag:'\\'+tag,
+  comment:'<!-- '+tag+' '+literal+' -->',
+  raw:'<pre><code>'+literal+'</code></pre>',
+  attribute:'<div data-label="'+literal+'">正文</div>',
+  title:'[网址](https://example.org/ "'+literal+'")',
+  link:'[图示]('+key+')'
+})){
+  test('literal image syntax in '+name+' cannot supply an attachment or steal one from the next paragraph',()=>{
+    assert.throws(()=>planFor(prefix,''),/图片位置/)
+    const markdown=prefix+'\r\n\r\n'+literal
+    const plan=planFor(markdown)
+    assert.deepEqual(plan.order,[key])
+    assert.equal(plan(urls).markdown,prefix+'\r\n\r\n'+literal.replace(key,hosted))
+  })
+}
+
+test('unclosed image destinations and stray brackets cannot stand in for an uploaded file',()=>{
+  for(const target of [key+' ','<'+key+')',key+'>)',key+' text)',key+' "title)',key+'\n\n)']){
+    assert.throws(()=>planFor('![alt]('+target),/不一致/,target)
+  }
+})
+
+test('valid image destinations survive nested labels, code spans, escaped characters and titles',()=>{
+  for(const syntax of ['\\\\'+literal,'sample \x60 '+literal,'1. Intro\n\n    '+literal,
+    '\x60\x60\x60inline\x60\x60\x60 '+literal,'- intro\n  details\n\n    '+literal,
+    '> ~~~md\n> code\n'+literal,'- ~~~md\n  code\n\n'+literal,
+    'foo\x60\n'+literal+'\n# title\x60','text \x60 '+literal+'\n~~~txt\n\x60\n~~~',
+    '<table><tr><td>\x60</td><td>'+tag+'</td><td>\x60</td></tr></table>',
+    '![text [nested] label](<'+key+'> "hello")','![label \x60]\x60]('+key+' (a title))',
+    '![line\r\ncaption]('+key+' "a \\"quoted\\" title")',"![alt]("+key+" 'title words')",
+    '[![photo]('+key+')](https://example.org/)','<table><tr><td><img alt="a > b"\r\nsrc="'+key+'"></td></tr></table>']){
+    const result=planFor(syntax)(urls)
+    assert.equal(result.markdown,syntax.replace(key,hosted),syntax)
+  }
+})
+
+for(const [platform,url,fn] of [
+  ['51cto','https://blog.51cto.com/blogger/publish',uploadCto],
+  ['oschina','https://my.oschina.net/',oscRequest],
+  ['primebot','https://dev.primebot.com/submit/article',primebotEditor],
+])for(const native of [false,true]){
+  test(platform+' uploads a large local picture without a per-byte JS array, native='+native,async()=>{
+    const image=Buffer.alloc(2*1024*1024+1)
+    for(let i=0;i<image.length;i++)image[i]=i%251
+    const data='data:image/png;base64,'+image.toString('base64')
+    const files=[]
+    const hosted='https://cdn.example/picture.png'
+    class Bytes extends Uint8Array{
+      static from(input,...args){
+        assert.notEqual(typeof input,'string','avoid expanding every byte into an iterator element')
+        return super.from(input,...args)
+      }
+    }
+    Bytes.fromBase64=native?input=>new Bytes(Buffer.from(input,'base64')):undefined
+    const writer=runInNewContext('('+fn.toString()+')',{
+      URL,URLSearchParams,File,Blob,FormData,AbortSignal,crypto,Uint8Array:Bytes,
+      location:new URL(url),atob:native?()=>assert.fail('use the native base64 decoder'):atob,
+      window:{__QIYUAN_USER__:{userId:'author'},__QIYUAN_API__:async(_path,{body})=>{
+        files.push(body.get('file'))
+        return {code:200,data:{url:hosted}}
+      }},
+      fetch:async(path,{body})=>{
+        if(path==='/getUploadSign')return Response.json({code:0,data:{sign:'test'}})
+        if(path==='/getUploadConfig')return Response.json({code:0,data:{url:'https://example.org/upload',
+          fields:{key:'img/photo.png',policy:'fixture','x-amz-signature':'fixture'}}})
+        files.push(body.get('file'))
+        return Response.json({success:true,result:{url:hosted}})
+      },
+    })
+    const result=platform==='51cto'?await writer(data,0):
+      await writer(platform==='oschina'?'image':'upload',{data,index:1,marker:'photo'})
+    assert.ok(result.url||result.src,result.error)
+    assert.equal(files.length,1)
+    assert.equal(files[0].type,'image/png')
+    assert.deepEqual(Buffer.from(await files[0].arrayBuffer()),image)
+  })
+}
 
 test('task image keys can only resolve complete, byte-identical local files and never reach a writer',async t=>{
   fixture(t,[])
@@ -36,6 +134,49 @@ test('task image keys can only resolve complete, byte-identical local files and 
     await assert.rejects(expandTaskPictures({images:[{cachedHash,source:''}]}),/引用无效/)
   }
   assert.equal(reads,3)
+})
+
+test('a cold local read is retried once inside the shared worker lookup without sending the key to a server',async t=>{
+  fixture(t,[])
+  const cachedHash=createHash('sha256').update('picture').digest('hex')
+  const row={cachedHash,source:'',marker:'body'}
+  const job={images:[row,{...row,marker:'cover'}]}
+  t.mock.method(globalThis,'fetch',()=>assert.fail('no network fallback'))
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  t.after(()=>{delete globalThis.caches})
+  for(const failure of ['open','match','body','offline','denied','missing','changed']){
+    let attempts=0
+    globalThis.caches={open:async()=>{
+      attempts++
+      if(failure==='open'&&attempts===1)throw new DOMException('cold cache','AbortError')
+      if(failure==='denied')throw new DOMException('secret','SecurityError')
+      return {match:async key=>{
+        assert.equal(key,'https://linkgo.invalid/_linkgo/files/image/'+cachedHash)
+        if(failure==='missing')return undefined
+        if(failure==='match'&&attempts===1||failure==='offline')throw new TypeError('secret '+key)
+        const bytes=failure==='body'&&attempts===1?
+          new ReadableStream({start(controller){controller.error(new TypeError('closed'))}}):
+          failure==='changed'?'different':'picture'
+        return new Response(bytes,{headers:{'Content-Type':'image/png'}})
+      }}
+    }}
+    const results=await Promise.allSettled([expandTaskPictures(job),expandTaskPictures(job)])
+    assert.equal(attempts,['denied','missing','changed'].includes(failure)?1:2,failure)
+    for(const result of results){
+      if(['open','match','body'].includes(failure)){
+        assert.equal(result.status,'fulfilled',failure)
+        const [body,cover]=result.value.images
+        assert.equal(await body.source.text(),'picture')
+        assert.equal(body.source,cover.source)
+        assert.ok(!('cachedHash' in body))
+      }else{
+        assert.equal(result.status,'rejected')
+        assert.match(result.reason.message,failure==='offline'?/本机图片读取中断/:
+          failure==='denied'?/无法访问本机图片/:/本机图片缺失或已损坏/)
+        assert.doesNotMatch(result.reason.message,/secret|https:|[a-f0-9]{64}/)
+      }
+    }
+  }
 })
 
 function fixture(t,sizes){
@@ -121,6 +262,25 @@ test('a disrupted body, HTTP 206 or empty image retries only the source read wit
   assert.equal(read.length,9)
 })
 
+test('cold HTTP 500 reads recover within one deadline while denial and backoff never trigger a second fetch',async t=>{
+  fixture(t,[])
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  const queue=[],calls=[]
+  t.mock.method(globalThis,'fetch',async(_,options)=>{calls.push(options);return queue.shift()})
+  const source='https://cdn.example/one.png'
+  queue.push(new Response('busy',{status:500}),new Response('ok',{headers:{'content-type':'image/png'}}))
+  assert.equal(await (await imageData(source)).text(),'ok')
+  assert.equal(calls.length,2)
+  assert.equal(calls[0].signal,calls[1].signal)
+  assert.equal(calls[1].cache,'reload')
+  for(const status of [401,403,429,500]){
+    const count=calls.length
+    queue.push(new Response('denied',{status,headers:status===500?{'Retry-After':'90'}:{}}))
+    await assert.rejects(imageData(source),new RegExp('HTTP '+status))
+    assert.equal(calls.length,count+1)
+  }
+})
+
 test('canvas conversion never silently turns WebP, AVIF or APNG animations into one frame',async t=>{
   const {frames}=fixture(t,[2])
   const data=(format,hex)=>'data:image/'+format+';base64,'+Buffer.from(hex,'hex').toString('base64')
@@ -143,6 +303,57 @@ test('canvas conversion never silently turns WebP, AVIF or APNG animations into 
 
 const gifBytes='R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
 const pngBytes='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+
+test('blocked data URL reads decode canonical local raster bytes without another fetch or losing GIF animation',async t=>{
+  const {frames}=fixture(t,[])
+  let attempts=0
+  t.mock.method(globalThis,'fetch',async()=>{
+    attempts++
+    throw new TypeError('Failed to fetch')
+  })
+  const run=async()=>{
+    const png=Buffer.concat([Buffer.from(pngBytes,'base64'),Buffer.alloc(300000,17)])
+    for(const [payload,type] of [[png.toString('base64'),'image/png'],[gifBytes,'image/gif']]){
+      const result=await imageData('data:image/png;base64,'+payload,{portable:true})
+      assert.equal(result.type,type)
+      assert.equal(Buffer.from(await result.arrayBuffer()).toString('base64'),payload)
+    }
+  }
+  await run()
+  if(Uint8Array.fromBase64)t.mock.property(Uint8Array,'fromBase64',undefined)
+  else{
+    Uint8Array.fromBase64=block=>new Uint8Array(Buffer.from(block,'base64'))
+    t.after(()=>{delete Uint8Array.fromBase64})
+  }
+  await run()
+  assert.deepEqual(frames,[])
+  for(const bad of ['%%%','',Buffer.from('<html>login</html>').toString('base64'),pngBytes+'A']){
+    await assert.rejects(imageData('data:image/png;base64,'+bad),/原图/)
+  }
+  assert.equal(attempts,8)
+  t.mock.method(globalThis,'createImageBitmap',async()=>{throw Error('invalid raster')})
+  await assert.rejects(imageData('data:image/png;base64,iVBORw0KGgo='),/本机原图读取失败/)
+  assert.equal(attempts,9)
+})
+
+test('interrupted network streams recover once, retain their deadline and honor a retry delay',async t=>{
+  fixture(t,[])
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn))
+  const headers={'content-type':'image/png'}
+  const reads=[]
+  const queue=[]
+  t.mock.method(globalThis,'fetch',async(_url,options)=>{reads.push(options);return queue.shift()()})
+  const broken=name=>()=>{throw new DOMException('connection interrupted',name)}
+  const read=()=>imageData('https://cdn.example/image.png')
+  for(const error of ['NetworkError','AbortError','NotReadableError']){
+    queue.push(broken(error),()=>new Response('whole',{headers}))
+    assert.equal(await (await read()).text(),'whole')
+    assert.equal(reads.at(-1).signal,reads.at(-2).signal)
+  }
+  queue.push(()=>({ok:true,headers:new Headers({'Retry-After':'4'}),blob:broken('AbortError')}))
+  await assert.rejects(read(),/受限/)
+  assert.equal(reads.length,7)
+})
 
 test('parameters on a raster MIME type never force a compatible GIF, PNG or JPEG through canvas',async t=>{
   const {frames}=fixture(t,[150,150,150])
